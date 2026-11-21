@@ -132,7 +132,7 @@ type ui struct {
 func newUI(shaper *text.Shaper, initialFile string) *ui {
 	theme := material.NewTheme()
 	theme.Shaper = shaper
-	colors := phoneColors(systemPrefersDark())
+	colors := themeColors(systemPrefersDark())
 	theme.Palette = material.Palette{
 		Bg:         colors.surface,
 		Fg:         colors.text,

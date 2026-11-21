@@ -1,10 +1,11 @@
 package org.lumenfolio.android
 
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,22 +14,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,6 +43,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalFocusManager
@@ -239,27 +239,31 @@ internal fun DevicePicturesScreen(
                         },
                         onBluetooth = onBluetooth,
                     )
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        for (option in PictureSource.entries) {
-                            FilterChip(
-                                selected = source == option,
-                                onClick = { source = option },
-                                label = { Text(option.label) },
-                            )
-                        }
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        PictureMessage("Flash artifacts $flashCapacity")
-                        PictureMessage("SD 卡 $sdCapacity")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LumenToneTile(
+                            title = "Flash 空间",
+                            subtitle = flashCapacity,
+                            tone = apricotTone(),
+                            onClick = { source = PictureSource.ARTIFACTS },
+                            selected = source == PictureSource.ARTIFACTS,
+                            modifier = Modifier.weight(1f),
+                            icon = R.drawable.ic_flash,
+                        )
+                        LumenToneTile(
+                            title = "SD 存储卡",
+                            subtitle = sdCapacity,
+                            tone = MaterialTheme.colorScheme.tertiaryContainer,
+                            onClick = { source = PictureSource.SD },
+                            selected = source == PictureSource.SD,
+                            modifier = Modifier.weight(1f),
+                            icon = R.drawable.ic_sd,
+                        )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Button(
+                        LumenButton(
                             onClick = {
                                 focusManager.clearFocus()
                                 target = connection
@@ -267,14 +271,16 @@ internal fun DevicePicturesScreen(
                             },
                             enabled = session != null && result != PictureRead.Loading,
                             modifier = Modifier.weight(1f),
+                            icon = R.drawable.ic_refresh,
                         ) {
                             Text(if (target == null) "读取列表" else "刷新列表")
                         }
                         if (target != null) {
-                            OutlinedButton(
+                            LumenOutlinedButton(
                                 onClick = { infoRefresh++ },
                                 enabled = storage != PictureRead.Loading && status != PictureRead.Loading,
                                 modifier = Modifier.weight(1f),
+                                icon = R.drawable.ic_refresh,
                             ) {
                                 Text("刷新状态")
                             }
@@ -289,31 +295,14 @@ internal fun DevicePicturesScreen(
                 is PictureRead.Failure -> item { PictureMessage("读取列表失败：${result.message}", error = true) }
                 is PictureRead.Success -> {
                     if (pictures.isEmpty() && next.isEmpty()) item { PictureMessage("${source.label}中没有图片。") }
-                    items(pictures, key = { it.id }) { picture ->
-                        ListItem(
-                            leadingContent = {
-                                Box(
-                                    modifier = Modifier.size(54.dp, 72.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    val thumbnail = thumbnails[picture]
-                                    if (thumbnail != null) {
-                                        Image(thumbnail, contentDescription = null, modifier = Modifier.fillMaxSize())
-                                    } else {
-                                        Text(
-                                            if (thumbnails.containsKey(picture)) "—" else "…",
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            },
-                            headlineContent = {
-                                Text(picture.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            },
-                            trailingContent = { Text("预览") },
-                            modifier = Modifier.clickable { selected = picture },
+                    itemsIndexed(pictures, key = { _, picture -> picture.id }) { index, picture ->
+                        DevicePictureRow(
+                            picture = picture,
+                            meta = if (source == PictureSource.SD) "SD 根目录帧文件" else "Flash 上传槽",
+                            thumbnail = thumbnails[picture],
+                            loaded = thumbnails.containsKey(picture),
+                            tone = pictureTone(index),
+                            onClick = { selected = picture },
                         )
                     }
                     if (loadingMore) item { PictureLoading("正在读取下一页…") }
@@ -429,7 +418,10 @@ private fun DevicePicturePreview(
                     is PictureRead.Success -> Image(
                         bitmap = result.value.asImageBitmap(),
                         contentDescription = picture.name,
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 480.dp)
+                            .border(2.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp)),
                     )
                 }
                 when (val state = display) {
@@ -486,7 +478,78 @@ private fun DevicePicturePreview(
 private fun PictureLoading(message: String) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PictureMessage(message)
-        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        LinearProgressIndicator(
+            modifier = Modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.primary,
+            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+        )
+    }
+}
+
+/** 列表行沿用小程序的任务条：色块、墨线、缩略图、右侧胶囊。 */
+@Composable
+private fun DevicePictureRow(
+    picture: DevicePicture,
+    meta: String,
+    thumbnail: ImageBitmap?,
+    loaded: Boolean,
+    tone: Color,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(ControlShape)
+            .background(tone)
+            .border(2.dp, colors.outline, ControlShape)
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(54.dp, 72.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.surfaceVariant)
+                .border(2.dp, colors.outline, RoundedCornerShape(8.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (thumbnail != null) {
+                Image(thumbnail, contentDescription = null, modifier = Modifier.fillMaxSize())
+            } else {
+                Text(if (loaded) "—" else "…", color = colors.onSurfaceVariant)
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(picture.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+            Text(meta, style = MaterialTheme.typography.bodySmall, color = colors.onSurface.copy(alpha = 0.75f))
+        }
+        Surface(
+            color = colors.surface,
+            contentColor = colors.onSurface,
+            shape = PillShape,
+            border = BorderStroke(2.dp, colors.outline),
+        ) {
+            Text(
+                "预览",
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelSmall,
+            )
+        }
+    }
+}
+
+/** 列表色块按 mint、blue、yellow、coral 轮换。 */
+@Composable
+private fun pictureTone(index: Int): Color {
+    val colors = MaterialTheme.colorScheme
+    return when (index % 4) {
+        0 -> colors.primaryContainer
+        1 -> colors.tertiaryContainer
+        2 -> colors.secondaryContainer
+        else -> colors.errorContainer
     }
 }
 

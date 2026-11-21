@@ -53,7 +53,11 @@ func (u *ui) connectLayout(gtx layout.Context) layout.Dimensions {
 			return layout.UniformInset(unit.Dp(24)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 					layout.Rigid(u.connectBrand),
-					layout.Rigid(gap(20)),
+					layout.Rigid(gap(16)),
+					layout.Rigid(u.title("连接你的相框")),
+					layout.Rigid(gap(4)),
+					layout.Rigid(u.section("六色电子纸相框 · 选择连接方式或离线取景")),
+					layout.Rigid(gap(16)),
 					layout.Rigid(u.connectChoices),
 					layout.Rigid(gap(12)),
 					layout.Rigid(u.connectDetail),
@@ -89,14 +93,14 @@ func (u *ui) connectChoices(gtx layout.Context) layout.Dimensions {
 		gtx = gtx.Disabled()
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(u.button("Wi-Fi", &u.connect.wifiButton, func() {
+		layout.Rigid(u.toneIconButton("Wi-Fi 连接", &u.connect.wifiButton, func() {
 			u.connect.step = "wifi"
 			u.connect.status = "填写相框地址后连接。"
-		})),
+		}, u.colors.mint, u.connect.step == "wifi", iconWiFi)),
 		layout.Rigid(gap(8)),
-		layout.Rigid(u.button("蓝牙", &u.connect.bluetoothButton, u.startBluetoothEntry)),
+		layout.Rigid(u.toneIconButton("蓝牙连接", &u.connect.bluetoothButton, u.startBluetoothEntry, u.colors.yellow, u.connect.step == "bluetooth", iconBluetooth)),
 		layout.Rigid(gap(8)),
-		layout.Rigid(u.button("离线", &u.connect.offlineButton, u.enterOffline)),
+		layout.Rigid(u.toneIconButton("离线取景", &u.connect.offlineButton, u.enterOffline, u.colors.blue, false, iconCrop)),
 	)
 }
 
@@ -110,11 +114,11 @@ func (u *ui) connectDetail(gtx layout.Context) layout.Dimensions {
 				if u.connect.cancel != nil {
 					gtx = gtx.Disabled()
 				}
-				return u.primaryButton("连接", &u.connect.connectButton, u.connectTypedWiFi)(gtx)
+				return u.primaryIconButtonFull("连接", &u.connect.connectButton, u.connectTypedWiFi, iconCheck)(gtx)
 			}),
 		)
 	case "bluetooth":
-		return u.section("正在查找附近的相框。只有一台时会直接连接。")(gtx)
+		return u.sectionIcon("正在查找附近的相框。只有一台时会直接连接。", iconBluetooth)(gtx)
 	default:
 		return layout.Dimensions{}
 	}
@@ -236,7 +240,7 @@ func (u *ui) entryBar(gtx layout.Context) layout.Dimensions {
 			if u.fileBusy {
 				gtx = gtx.Disabled()
 			}
-			return u.uploadChoice("更换连接", &u.connect.leaveButton, false, !u.fileBusy, u.returnToGate)(gtx)
+			return u.uploadChoice("更换连接", &u.connect.leaveButton, false, !u.fileBusy, u.returnToGate, iconBack)(gtx)
 		}),
 	)
 }

@@ -234,7 +234,7 @@ func (u *ui) uploadLayout(gtx layout.Context) layout.Dimensions {
 				layout.Rigid(u.section(status)),
 				layout.Rigid(u.uploadChoice(detect, &p.probeButton, false, available, func() {
 					u.checkUploadStorage(0)
-				})),
+				}, iconRefresh)),
 			)
 		}),
 		layout.Rigid(gap(4)),
@@ -242,11 +242,11 @@ func (u *ui) uploadLayout(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 				layout.Rigid(u.uploadChoice("Flash", &p.flashButton, p.target() == frame.Flash, available, func() {
 					p.preferFlash = true
-				})),
+				}, iconFlash)),
 				layout.Rigid(gap(6)),
 				layout.Rigid(u.uploadChoice("SD 卡", &p.sdButton, p.target() == frame.SD, available && p.sdAvailable, func() {
 					p.preferFlash = false
-				})),
+				}, iconSD)),
 			)
 		}),
 		layout.Rigid(gap(6)),
@@ -254,21 +254,21 @@ func (u *ui) uploadLayout(gtx layout.Context) layout.Dimensions {
 			if p.probe != nil {
 				gtx = gtx.Disabled()
 			}
-			return u.primaryButton("上传到相框", &p.sendButton, u.onUpload)(gtx)
+			return u.primaryIconButtonFull("上传到相框", &p.sendButton, u.onUpload, iconUpload)(gtx)
 		}),
 	)
 }
 
-func (u *ui) uploadChoice(label string, button *widget.Clickable, selected, available bool, action func()) layout.Widget {
+func (u *ui) uploadChoice(label string, button *widget.Clickable, selected, available bool, action func(), icon lineIconKind) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		if !available {
 			gtx = gtx.Disabled()
 		}
-		return u.tabButton(label, button, selected, func() {
+		return u.tabButtonIcon(label, button, selected, func() {
 			if available {
 				action()
 			}
-		})(gtx)
+		}, icon)(gtx)
 	}
 }
 

@@ -21,6 +21,9 @@ import (
 	"lumenfolio/panel"
 )
 
+// cropAccent 固定用浅薄荷，保证取景手柄在明暗照片上都可见。
+var cropAccent = argb(0xFFB4E8D2)
+
 type viewMode int
 
 const (
@@ -37,7 +40,7 @@ func (u *ui) canvas(gtx layout.Context) layout.Dimensions {
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: 8, Bottom: 8}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					bounds := image.Rectangle{Max: gtx.Constraints.Max}
-					defer clip.UniformRRect(bounds, gtx.Dp(12)).Push(gtx.Ops).Pop()
+					defer clip.UniformRRect(bounds, gtx.Dp(16)).Push(gtx.Ops).Pop()
 					return u.card(gtx, u.canvasBody)
 				})
 			}),
@@ -54,16 +57,16 @@ func (u *ui) canvasHeader(gtx layout.Context) layout.Dimensions {
 	return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(16), Right: unit.Dp(150)}.Layout(gtx,
 		func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(u.tabButton("取景选取", &u.modeCropBtn, u.mode == modeCrop, func() {
+				layout.Rigid(u.tabButtonIcon("取景选取", &u.modeCropBtn, u.mode == modeCrop, func() {
 					u.mode = modeCrop
-				})),
+				}, iconCrop)),
 				layout.Rigid(gap(6)),
-				layout.Rigid(u.tabButton("六色预览", &u.modePrevBtn, u.mode == modePreview, func() {
+				layout.Rigid(u.tabButtonIcon("六色预览", &u.modePrevBtn, u.mode == modePreview, func() {
 					u.mode = modePreview
 					if u.preview == nil && !u.rendering {
 						u.triggerDither()
 					}
-				})),
+				}, iconPalette)),
 				layout.Rigid(gap(16)),
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 					hint := "鼠标左键平移 · 滚轮缩放 · 顶部把手或右键旋转"
@@ -76,22 +79,16 @@ func (u *ui) canvasHeader(gtx layout.Context) layout.Dimensions {
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					if u.mode == modeCrop {
-						if u.toPreviewBtn.Clicked(gtx) {
+						return u.iconButton("查看效果 →", &u.toPreviewBtn, func() {
 							u.mode = modePreview
 							if u.preview == nil && !u.rendering {
 								u.triggerDither()
 							}
-						}
-						btn := material.Button(u.theme, &u.toPreviewBtn, "查看效果 →")
-						btn.Inset = layout.Inset{Top: unit.Dp(5), Bottom: unit.Dp(5), Left: unit.Dp(10), Right: unit.Dp(10)}
-						return u.styledButton(gtx, btn, false)
+						}, iconSparkles)(gtx)
 					}
-					if u.toCropBtn.Clicked(gtx) {
+					return u.iconButton("← 调整取景", &u.toCropBtn, func() {
 						u.mode = modeCrop
-					}
-					btn := material.Button(u.theme, &u.toCropBtn, "← 调整取景")
-					btn.Inset = layout.Inset{Top: unit.Dp(5), Bottom: unit.Dp(5), Left: unit.Dp(10), Right: unit.Dp(10)}
-					return u.styledButton(gtx, btn, false)
+					}, iconCrop)(gtx)
 				}),
 			)
 		})
@@ -262,8 +259,8 @@ func (u *ui) cropView(gtx layout.Context) layout.Dimensions {
 	cornerBracket := func(ox, oy, dx, dy float32) {
 		l := float32(gtx.Dp(unit.Dp(12)))
 		w := float32(gtx.Dp(unit.Dp(2.5)))
-		drawLine(f32.Pt(ox, oy), f32.Pt(ox+dx*l, oy), u.colors.primary, w)
-		drawLine(f32.Pt(ox, oy), f32.Pt(ox, oy+dy*l), u.colors.primary, w)
+		drawLine(f32.Pt(ox, oy), f32.Pt(ox+dx*l, oy), cropAccent, w)
+		drawLine(f32.Pt(ox, oy), f32.Pt(ox, oy+dy*l), cropAccent, w)
 	}
 	cornerBracket(float32(frameRect.Min.X), float32(frameRect.Min.Y), 1, 1)
 	cornerBracket(float32(frameRect.Max.X), float32(frameRect.Min.Y), -1, 1)
@@ -271,13 +268,13 @@ func (u *ui) cropView(gtx layout.Context) layout.Dimensions {
 	cornerBracket(float32(frameRect.Min.X), float32(frameRect.Max.Y), 1, -1)
 
 	// 9. 绘制顶部固定旋转把手与连线
-	drawLine(topCenter, handlePos, u.colors.primary, float32(gtx.Dp(unit.Dp(1.5))))
+	drawLine(topCenter, handlePos, cropAccent, float32(gtx.Dp(unit.Dp(1.5))))
 	hr := gtx.Dp(unit.Dp(7))
 	hrect := image.Rect(int(handlePos.X)-hr, int(handlePos.Y)-hr, int(handlePos.X)+hr, int(handlePos.Y)+hr)
-	paint.FillShape(gtx.Ops, u.colors.primary, clip.Ellipse(hrect).Op(gtx.Ops))
+	paint.FillShape(gtx.Ops, cropAccent, clip.Ellipse(hrect).Op(gtx.Ops))
 	ir := gtx.Dp(unit.Dp(2))
 	irect := image.Rect(int(handlePos.X)-ir, int(handlePos.Y)-ir, int(handlePos.X)+ir, int(handlePos.Y)+ir)
-	paint.FillShape(gtx.Ops, color.NRGBA{255, 255, 255, 255}, clip.Ellipse(irect).Op(gtx.Ops))
+	paint.FillShape(gtx.Ops, argb(0xFF161616), clip.Ellipse(irect).Op(gtx.Ops))
 
 	// 10. 旋转角度指示徽标（非零时显示）
 	deg := u.crop.Angle * 180 / math.Pi
@@ -319,12 +316,12 @@ func (u *ui) picture(gtx layout.Context) layout.Dimensions {
 			label.Alignment = text.Middle
 			return layout.Center.Layout(gtx, label.Layout)
 		}
-		return framePicture(gtx, paint.NewImageOp(u.preview))
+		return u.framePicture(gtx, paint.NewImageOp(u.preview))
 	})
 }
 
 // framePicture 保持面板比例，用于本地取景结果和从相框读回的帧。
-func framePicture(gtx layout.Context, imageOp paint.ImageOp) layout.Dimensions {
+func (u *ui) framePicture(gtx layout.Context, imageOp paint.ImageOp) layout.Dimensions {
 	max := gtx.Constraints.Max
 	width := max.X
 	height := width * panel.Height / panel.Width
@@ -335,7 +332,7 @@ func framePicture(gtx layout.Context, imageOp paint.ImageOp) layout.Dimensions {
 	imageOp.Filter = paint.FilterNearest
 	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints = layout.Exact(image.Pt(width, height))
-		fill(gtx, color.NRGBA{210, 210, 205, 255})
+		fill(gtx, u.colors.field)
 		return widget.Image{Src: imageOp, Fit: widget.Contain, Position: layout.Center}.Layout(gtx)
 	})
 }

@@ -155,7 +155,7 @@ func (u *ui) otaLayout(gtx layout.Context) layout.Dimensions {
 		return u.card(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.UniformInset(unit.Dp(24)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(material.Subtitle1(u.theme, "固件升级").Layout),
+					layout.Rigid(u.title("固件升级")),
 					layout.Rigid(gap(16)),
 					layout.Rigid(u.section("相框连接")),
 					layout.Rigid(gap(6)),
@@ -166,7 +166,7 @@ func (u *ui) otaLayout(gtx layout.Context) layout.Dimensions {
 						return u.hostField(gtx)
 					}),
 					layout.Rigid(gap(12)),
-					layout.Rigid(u.button("选择固件文件（.bin）", &p.chooseButton, u.chooseOTAFirmware)),
+					layout.Rigid(u.toneIconButton("选择固件文件（.bin）", &p.chooseButton, u.chooseOTAFirmware, u.colors.blue, false, iconFolder)),
 					layout.Rigid(gap(12)),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						if p.firmware.name == "" {
@@ -181,7 +181,7 @@ func (u *ui) otaLayout(gtx layout.Context) layout.Dimensions {
 						if p.firmware.data == nil {
 							return layout.Dimensions{}
 						}
-						return u.primaryButton("确认升级", &p.confirmButton, u.startOTA)(gtx)
+						return u.primaryIconButtonFull("确认升级", &p.confirmButton, u.startOTA, iconUpload)(gtx)
 					}),
 					layout.Rigid(gap(12)),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -196,7 +196,7 @@ func (u *ui) otaLayout(gtx layout.Context) layout.Dimensions {
 						return progress.Layout(gtx)
 					}),
 					layout.Rigid(gap(16)),
-					layout.Rigid(u.button("← 返回取景", &p.backButton, u.closeOTA)),
+					layout.Rigid(u.iconButtonFull("← 返回取景", &p.backButton, u.closeOTA, iconBack)),
 				)
 			})
 		})

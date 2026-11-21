@@ -5,14 +5,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -23,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -32,6 +36,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 @Composable
 internal fun FrameBluetoothDialog(model: FrameUploadViewModel, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     var scanJob by remember { mutableStateOf<Job?>(null) }
     var frames by remember { mutableStateOf(listOf<NearbyFrame>()) }
@@ -81,28 +86,35 @@ internal fun FrameBluetoothDialog(model: FrameUploadViewModel, onDismiss: () -> 
                 } else {
                     Text("长按相框重刷键约 2 秒进入蓝牙连接模式，然后搜索附近的相框。")
                     if (connecting || scanning) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = colors.primary,
+                            trackColor = colors.surfaceVariant,
+                        )
                         Text(if (connecting) "正在连接相框…" else "正在搜索相框…")
                     }
                     Column(
                         modifier = Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        for (frame in frames) {
-                            OutlinedButton(
+                        frames.forEachIndexed { index, frame ->
+                            LumenToneTile(
+                                title = frame.name,
+                                subtitle = frame.address,
+                                tone = when (index % 4) {
+                                    0 -> colors.primaryContainer
+                                    1 -> colors.tertiaryContainer
+                                    2 -> colors.secondaryContainer
+                                    else -> colors.errorContainer
+                                },
                                 onClick = {
                                     scanJob?.cancel()
                                     scanFeedback = null
                                     model.connectBluetooth(frame)
                                 },
                                 enabled = !connecting,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column {
-                                    Text(frame.name)
-                                    Text(frame.address, style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
+                                icon = R.drawable.ic_bluetooth,
+                            )
                         }
                     }
                     (model.bluetoothError ?: scanFeedback)?.let {
@@ -125,7 +137,11 @@ internal fun FrameBluetoothDialog(model: FrameUploadViewModel, onDismiss: () -> 
                             permissions.launch(required)
                         }
                     },
-                ) { Text("搜索相框") }
+                ) {
+                    Icon(painterResource(R.drawable.ic_refresh), contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("搜索相框")
+                }
             }
         },
         dismissButton = {
@@ -133,7 +149,11 @@ internal fun FrameBluetoothDialog(model: FrameUploadViewModel, onDismiss: () -> 
                 TextButton(onClick = {
                     model.disconnectBluetooth()
                     frames = emptyList()
-                }) { Text("断开蓝牙") }
+                }) {
+                    Icon(painterResource(R.drawable.ic_close), contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("断开蓝牙")
+                }
             } else {
                 TextButton(onClick = onDismiss, enabled = !connecting) { Text("取消") }
             }

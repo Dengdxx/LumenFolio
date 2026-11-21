@@ -2,17 +2,19 @@ package org.lumenfolio.android
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,6 +36,7 @@ internal fun FirmwareUpgradeScreen(
     onBluetooth: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = MaterialTheme.colorScheme
     val focus = LocalFocusManager.current
     val choose = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(model::selectFirmware)
@@ -51,9 +54,10 @@ internal fun FirmwareUpgradeScreen(
     ) {
         Box(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
             Panel {
-                Text("固件升级", style = MaterialTheme.typography.titleMedium)
+                Text("固件升级", style = MaterialTheme.typography.titleLarge)
                 Text(
                     "唤醒相框并通过局域网或蓝牙连接，然后选择下载好的 LumenFolio 应用固件。",
+                    color = colors.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 FrameConnectionField(
@@ -61,43 +65,66 @@ internal fun FirmwareUpgradeScreen(
                     enabled = !model.busy,
                 )
                 model.identityNotice?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall)
                 }
-                OutlinedButton(
+                LumenToneButton(
                     onClick = {
                         focus.clearFocus()
                         // 文件提供器可能没有为 .bin 声明 MIME，由 Go 检查实际镜像内容。
                         choose.launch(arrayOf("*/*"))
                     },
+                    tone = colors.tertiaryContainer,
                     enabled = !model.busy,
                     modifier = Modifier.fillMaxWidth(),
+                    icon = R.drawable.ic_folder,
                 ) {
                     Text("选择固件 .bin")
                 }
                 if (selected != null) {
-                    Text(selected.name, style = MaterialTheme.typography.bodyMedium)
-                    Text("固件版本 ${selected.version}", style = MaterialTheme.typography.bodyMedium)
+                    Surface(
+                        color = colors.secondaryContainer,
+                        contentColor = colors.onSurface,
+                        shape = CardShape,
+                        border = BorderStroke(2.dp, colors.outline),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(selected.name, style = MaterialTheme.typography.titleSmall)
+                            Text("固件版本 ${selected.version}", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
                 }
-                Button(
+                LumenButton(
                     onClick = {
                         focus.clearFocus()
                         confirming = true
                     },
                     enabled = canUpgrade,
                     modifier = Modifier.fillMaxWidth(),
+                    icon = R.drawable.ic_upload,
                 ) {
                     Text("开始升级")
                 }
                 if (model.busy) {
                     val fraction = feedback?.fraction
                     if (fraction == null) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = colors.primary,
+                            trackColor = colors.surfaceVariant,
+                        )
                     } else {
-                        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = colors.primary,
+                            trackColor = colors.surfaceVariant,
+                        )
                     }
                 }
                 if (feedback != null) {
-                    val colors = MaterialTheme.colorScheme
                     Text(
                         feedback.message,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },

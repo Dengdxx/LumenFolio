@@ -11,8 +11,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -25,23 +25,19 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -70,8 +66,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import org.lumenfolio.mobilepanel.Mobilepanel
-
-private val ControlShape = RoundedCornerShape(8.dp)
 
 private enum class FramePage { EDITOR, PICTURES, FIRMWARE }
 
@@ -137,6 +131,12 @@ internal fun FrameUploadScreen(model: FrameUploadViewModel) {
                     modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
+                    Text("画面取景工作台", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        "1200 × 1600 · 六色墨水 · ${Mobilepanel.algorithmName(model.algorithm)}",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                     PicturePanel(model) { openImage.launch(arrayOf("image/png", "image/jpeg")) }
                     FrameUploadPanel(
                         model,
@@ -158,7 +158,7 @@ private fun LumenFolioTopBar(
     onLeave: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Surface(color = colors.surface) {
+    Surface(color = colors.background) {
         Column {
             Row(
                 modifier = Modifier
@@ -177,6 +177,7 @@ private fun LumenFolioTopBar(
                     modifier = Modifier
                         .size(30.dp)
                         .background(colorResource(R.color.lumenfolio_icon_background), ControlShape)
+                        .border(2.dp, colors.outline, ControlShape)
                         .padding(3.dp),
                 )
                 Image(
@@ -189,14 +190,22 @@ private fun LumenFolioTopBar(
                 )
                 if (!offline) {
                     TextButton(onClick = onSwitch, enabled = enabled) {
+                        Icon(
+                            painterResource(if (showingDevicePage) R.drawable.ic_back else R.drawable.ic_sparkles),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
                         Text(if (showingDevicePage) "返回取景" else "相框图片")
                     }
                 }
                 TextButton(onClick = onLeave, enabled = enabled) {
+                    Icon(painterResource(R.drawable.ic_back), contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text("更换连接")
                 }
             }
-            HorizontalDivider(color = colors.outlineVariant)
+            HorizontalDivider(color = colors.outline, thickness = 2.dp)
         }
     }
 }
@@ -214,11 +223,11 @@ private fun PicturePanel(model: FrameUploadViewModel, onOpen: () -> Unit) {
             color = colors.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
         )
-        OutlinedButton(
+        LumenButton(
             onClick = onOpen,
             enabled = !model.busy,
             modifier = Modifier.fillMaxWidth(),
-            shape = ControlShape,
+            icon = R.drawable.ic_folder,
         ) {
             Text("打开图片")
         }
@@ -226,17 +235,19 @@ private fun PicturePanel(model: FrameUploadViewModel, onOpen: () -> Unit) {
         val picture = model.editor
         if (picture != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
+                LumenFilterChip(
                     selected = !model.previewMode,
                     onClick = { model.setPreviewMode(false) },
+                    label = "取景",
                     enabled = !model.busy,
-                    label = { Text("取景") },
+                    icon = R.drawable.ic_crop,
                 )
-                FilterChip(
+                LumenFilterChip(
                     selected = model.previewMode,
                     onClick = { model.setPreviewMode(true) },
+                    label = "六色预览",
                     enabled = !model.busy,
-                    label = { Text("六色预览") },
+                    icon = R.drawable.ic_palette,
                 )
             }
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -259,9 +270,24 @@ private fun PicturePanel(model: FrameUploadViewModel, onOpen: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { model.rotate(-90.0) }, enabled = !model.busy) { Text("−90°") }
-                    OutlinedButton(onClick = { model.rotate(90.0) }, enabled = !model.busy) { Text("+90°") }
-                    OutlinedButton(onClick = model::resetCrop, enabled = !model.busy) { Text("复位") }
+                    LumenToneButton(
+                        onClick = { model.rotate(-90.0) },
+                        tone = MaterialTheme.colorScheme.tertiaryContainer,
+                        enabled = !model.busy,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("−90°") }
+                    LumenToneButton(
+                        onClick = { model.rotate(90.0) },
+                        tone = MaterialTheme.colorScheme.secondaryContainer,
+                        enabled = !model.busy,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("+90°") }
+                    LumenToneButton(
+                        onClick = model::resetCrop,
+                        tone = MaterialTheme.colorScheme.errorContainer,
+                        enabled = !model.busy,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("复位") }
                 }
             }
             AlgorithmPicker(model.algorithm, model::selectAlgorithm, enabled = !model.busy)
@@ -276,11 +302,12 @@ private fun AlgorithmPicker(selected: Int, onSelect: (Int) -> Unit, enabled: Boo
     var expanded by remember { mutableStateOf(false) }
     Text("抖动算法", style = MaterialTheme.typography.labelLarge)
     Box {
-        OutlinedButton(
+        LumenToneButton(
             onClick = { expanded = true },
+            tone = MaterialTheme.colorScheme.secondaryContainer,
             enabled = enabled,
             modifier = Modifier.fillMaxWidth(),
-            shape = ControlShape,
+            icon = R.drawable.ic_palette,
         ) {
             Text(names[selected] + " ▾")
         }
@@ -313,7 +340,7 @@ private fun InkSwatches() {
         for ((name, ink) in inks) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(12.dp).background(ink, CircleShape).border(1.dp, colors.outline, CircleShape),
+                    Modifier.size(12.dp).background(ink, CircleShape).border(2.dp, colors.outline, CircleShape),
                 )
                 Text(name, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
             }
@@ -357,11 +384,19 @@ private fun FrameUploadPanel(
         if (online) Text("存储位置", style = MaterialTheme.typography.labelLarge)
         if (online) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (destination in FrameDestination.entries) {
-                FilterChip(
+                LumenFilterChip(
                     selected = model.uploadDestination == destination,
                     onClick = { model.selectUploadDestination(destination) },
+                    label = destination.label,
                     enabled = !model.busy && connected,
-                    label = { Text(destination.label) },
+                    icon = when (destination) {
+                        FrameDestination.FLASH -> R.drawable.ic_flash
+                        FrameDestination.SD -> R.drawable.ic_sd
+                    },
+                    selectedTone = when (destination) {
+                        FrameDestination.FLASH -> apricotTone()
+                        FrameDestination.SD -> colors.tertiaryContainer
+                    },
                 )
             }
         }
@@ -372,14 +407,14 @@ private fun FrameUploadPanel(
                 style = MaterialTheme.typography.bodySmall,
             )
         }
-        if (online) Button(
+        if (online) LumenButton(
             onClick = {
                 focusManager.clearFocus()
                 model.sendPicture()
             },
             enabled = ready && connected && model.uploadDestination != null,
-            shape = ControlShape,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            modifier = Modifier.fillMaxWidth(),
+            icon = R.drawable.ic_upload,
         ) {
             Text(if (model.sending) "正在处理…" else "上传到相框")
         }
@@ -403,25 +438,25 @@ private fun FrameUploadPanel(
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
-        OutlinedButton(
+        LumenOutlinedButton(
             onClick = {
                 focusManager.clearFocus()
                 onExport()
             },
             enabled = ready,
-            shape = ControlShape,
             modifier = Modifier.fillMaxWidth(),
+            icon = R.drawable.ic_download,
         ) {
             Text("导出帧文件")
         }
-        if (online) OutlinedButton(
+        if (online) LumenOutlinedButton(
             onClick = {
                 focusManager.clearFocus()
                 onUpgrade()
             },
             enabled = !model.busy,
-            shape = ControlShape,
             modifier = Modifier.fillMaxWidth(),
+            icon = R.drawable.ic_flash,
         ) {
             Text("固件升级")
         }
@@ -446,7 +481,12 @@ internal fun FrameConnectionField(
         }
         Text(label, style = MaterialTheme.typography.bodyMedium)
     }
-    OutlinedButton(onClick = onBluetooth, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+    LumenOutlinedButton(
+        onClick = onBluetooth,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth(),
+        icon = R.drawable.ic_bluetooth,
+    ) {
         Text(if (bluetooth == null) "蓝牙连接" else "管理蓝牙连接")
     }
 }
@@ -468,9 +508,16 @@ internal fun FrameAddressField(address: String, onAddressChange: (String) -> Uni
             focusedContainerColor = colors.surfaceVariant,
             unfocusedContainerColor = colors.surfaceVariant,
             disabledContainerColor = colors.surfaceVariant,
+            focusedBorderColor = colors.outline,
             unfocusedBorderColor = colors.outline,
-            focusedLabelColor = colors.onPrimaryContainer,
             disabledBorderColor = colors.outlineVariant,
+            cursorColor = colors.onSurface,
+            focusedLabelColor = colors.onSurface,
+            unfocusedLabelColor = colors.onSurfaceVariant,
+            focusedPlaceholderColor = colors.onSurfaceVariant,
+            unfocusedPlaceholderColor = colors.onSurfaceVariant,
+            focusedSupportingTextColor = colors.onSurfaceVariant,
+            unfocusedSupportingTextColor = colors.onSurfaceVariant,
         ),
         modifier = Modifier.fillMaxWidth(),
     )
@@ -489,35 +536,23 @@ private fun UploadStatusBadge(sending: Boolean, stage: String?, reply: FrameUplo
                 "done" -> "SPI 已写完"
                 else -> "正在准备"
             }
-            label to colors.onPrimaryContainer
+            label to colors.primaryContainer
         }
-        reply?.error == true -> "发送异常" to colors.error
-        reply != null && stage == "done" -> "SPI 已写完" to colors.tertiary
-        reply != null -> "已回执" to colors.secondary
-        else -> "待发送" to colors.onSurfaceVariant
+        reply?.error == true -> "发送异常" to colors.errorContainer
+        reply != null && stage == "done" -> "SPI 已写完" to colors.tertiaryContainer
+        reply != null -> "已回执" to colors.secondaryContainer
+        else -> "待发送" to colors.surfaceVariant
     }
-    Surface(color = tint.copy(alpha = 0.13f), contentColor = tint, shape = CircleShape) {
+    Surface(
+        color = tint,
+        contentColor = colors.onSurface,
+        shape = PillShape,
+        border = BorderStroke(2.dp, colors.outline),
+    ) {
         Text(
             text,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             style = MaterialTheme.typography.labelMedium,
-        )
-    }
-}
-
-@Composable
-internal fun Panel(content: @Composable ColumnScope.() -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    OutlinedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.outlinedCardColors(containerColor = colors.surface),
-        border = BorderStroke(1.dp, colors.outlineVariant),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            content = content,
         )
     }
 }

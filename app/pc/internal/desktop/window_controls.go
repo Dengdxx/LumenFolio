@@ -53,7 +53,7 @@ func (u *ui) windowButton(button *widget.Clickable, label string, action system.
 			}
 			c := u.colors.text
 			if action == system.ActionClose && button.Hovered() {
-				c = argb(0xFFFFFFFF)
+				c = u.colors.onError
 			}
 			center := f32.Pt(float32(size.X)/2, float32(size.Y)/2)
 			scale := float32(gtx.Dp(1))

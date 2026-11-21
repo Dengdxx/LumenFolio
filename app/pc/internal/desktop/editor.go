@@ -52,15 +52,15 @@ func (u *ui) sidebar(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(u.heading),
 			layout.Rigid(gap(12)),
-			layout.Rigid(u.button("打开图片", &u.openButton, u.onOpen)),
+			layout.Rigid(u.iconButtonFull("打开图片", &u.openButton, u.onOpen, iconFolder)),
 			layout.Rigid(gap(14)),
 			// 取景快捷调整（只有打开图片后显示）
 			layout.Rigid(u.cropControls),
-			layout.Rigid(u.section("抖动算法")),
+			layout.Rigid(u.sectionIcon("抖动算法", iconPalette)),
 			layout.Rigid(gap(6)),
 			layout.Flexed(1, u.algorithmList),
 			layout.Rigid(gap(10)),
-			layout.Rigid(u.section("墨水")),
+			layout.Rigid(u.sectionIcon("墨水", iconPalette)),
 			layout.Rigid(gap(6)),
 			layout.Rigid(u.swatches),
 			layout.Rigid(gap(14)),
@@ -71,15 +71,15 @@ func (u *ui) sidebar(gtx layout.Context) layout.Dimensions {
 					return layout.Dimensions{}
 				}
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(u.button("查看相框图片", &u.gallery.openButton, u.openGallery)),
+					layout.Rigid(u.iconButtonFull("查看相框图片", &u.gallery.openButton, u.openGallery, iconSparkles)),
 					layout.Rigid(gap(8)),
-					layout.Rigid(u.button("固件升级", &u.ota.openButton, u.openOTA)),
+					layout.Rigid(u.iconButtonFull("固件升级", &u.ota.openButton, u.openOTA, iconFlash)),
 					layout.Rigid(gap(8)),
 					layout.Rigid(u.uploadLayout),
 				)
 			}),
 			layout.Rigid(gap(8)),
-			layout.Rigid(u.button("导出帧文件", &u.exportButton, u.onExport)),
+			layout.Rigid(u.iconButtonFull("导出帧文件", &u.exportButton, u.onExport, iconDownload)),
 		)
 	}
 	return layout.UniformInset(8).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -94,7 +94,7 @@ func (u *ui) heading(gtx layout.Context) layout.Dimensions {
 	return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			size := image.Pt(gtx.Dp(26), gtx.Dp(26))
-			roundedSurface(gtx, size, 8, argb(0xFFF7F3EA), u.colors.outline)
+			borderedSurface(gtx, size, 8, u.colors.field, u.colors.outline, 2)
 			gtx.Constraints = layout.Exact(size)
 			icon := widget.Image{Src: brandIcon(), Fit: widget.Contain, Position: layout.Center}
 			return layout.UniformInset(2).Layout(gtx, icon.Layout)
@@ -124,39 +124,24 @@ func (u *ui) cropControls(gtx layout.Context) layout.Dimensions {
 		return layout.Dimensions{}
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(u.section("取景调整")),
+		layout.Rigid(u.sectionIcon("取景调整", iconCrop)),
 		layout.Rigid(gap(6)),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Horizontal, Spacing: layout.SpaceBetween}.Layout(gtx,
-				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					if u.rotLeftBtn.Clicked(gtx) {
-						u.crop.RotateAroundFrameCenter(-90)
-						u.triggerDither()
-					}
-					b := material.Button(u.theme, &u.rotLeftBtn, "↺ -90°")
-					b.Inset = layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6)}
-					return u.styledButton(gtx, b, false)
-				}),
+				layout.Flexed(1, u.toneButton("↺ -90°", &u.rotLeftBtn, func() {
+					u.crop.RotateAroundFrameCenter(-90)
+					u.triggerDither()
+				}, u.colors.blue, false)),
 				layout.Rigid(gap(6)),
-				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					if u.rotRightBtn.Clicked(gtx) {
-						u.crop.RotateAroundFrameCenter(90)
-						u.triggerDither()
-					}
-					b := material.Button(u.theme, &u.rotRightBtn, "↻ +90°")
-					b.Inset = layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6)}
-					return u.styledButton(gtx, b, false)
-				}),
+				layout.Flexed(1, u.toneButton("↻ +90°", &u.rotRightBtn, func() {
+					u.crop.RotateAroundFrameCenter(90)
+					u.triggerDither()
+				}, u.colors.yellow, false)),
 				layout.Rigid(gap(6)),
-				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					if u.resetCropBtn.Clicked(gtx) {
-						u.crop = panel.NewCrop(u.rawImage.Bounds())
-						u.triggerDither()
-					}
-					b := material.Button(u.theme, &u.resetCropBtn, "复位")
-					b.Inset = layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6)}
-					return u.styledButton(gtx, b, false)
-				}),
+				layout.Flexed(1, u.toneButton("复位", &u.resetCropBtn, func() {
+					u.crop = panel.NewCrop(u.rawImage.Bounds())
+					u.triggerDither()
+				}, u.colors.coral, false)),
 			)
 		}),
 		layout.Rigid(gap(14)),

@@ -428,8 +428,7 @@ func (u *ui) galleryHeader(gtx layout.Context) layout.Dimensions {
 	if label := u.deviceLabel(); label != "" {
 		title += " · " + label
 	}
-	subtitle := material.Subtitle1(u.theme, title)
-	subtitle.MaxLines = 1
+	subtitle := u.title(title)
 	flashUsage, sdUsage := g.storage.Flash.String(), g.storage.SD.String()
 	status := g.deviceStatus
 	if g.infoRequest != nil {
@@ -440,40 +439,40 @@ func (u *ui) galleryHeader(gtx layout.Context) layout.Dimensions {
 	}
 	return (layout.Inset{Top: 12, Bottom: 12, Left: 12, Right: 150}).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-			layout.Rigid(u.tabButton("← 返回", &g.closeButton, false, u.closeGallery)),
+			layout.Rigid(u.tabButtonIcon("← 返回", &g.closeButton, false, u.closeGallery, iconBack)),
 			layout.Rigid(gap(12)),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				moveArea(gtx, image.Pt(gtx.Constraints.Max.X, gtx.Dp(54)))
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(subtitle.Layout),
+					layout.Rigid(subtitle),
 					layout.Rigid(gap(4)),
 					layout.Rigid(u.section(status)),
 				)
 			}),
-			layout.Rigid(u.gallerySourceButton("Flash artifacts", flashUsage, &g.flashButton, gallery.Flash)),
+			layout.Rigid(u.gallerySourceButton("Flash artifacts", flashUsage, &g.flashButton, gallery.Flash, iconFlash)),
 			layout.Rigid(gap(8)),
-			layout.Rigid(u.gallerySourceButton("SD 卡", sdUsage, &g.sdButton, gallery.SD)),
+			layout.Rigid(u.gallerySourceButton("SD 卡", sdUsage, &g.sdButton, gallery.SD, iconSD)),
 			layout.Rigid(gap(12)),
-			layout.Rigid(u.tabButton("刷新状态", &g.refreshInfoButton, false, u.loadGalleryInfo)),
+			layout.Rigid(u.tabButtonIcon("刷新状态", &g.refreshInfoButton, false, u.loadGalleryInfo, iconRefresh)),
 			layout.Rigid(gap(8)),
-			layout.Rigid(u.tabButton("刷新列表", &g.refreshListButton, false, func() {
+			layout.Rigid(u.tabButtonIcon("刷新列表", &g.refreshListButton, false, func() {
 				u.loadGallery(g.source)
-			})),
+			}, iconRefresh)),
 		)
 	})
 }
 
-func (u *ui) gallerySourceButton(label, usage string, button *widget.Clickable, source gallery.Source) layout.Widget {
+func (u *ui) gallerySourceButton(label, usage string, button *widget.Clickable, source gallery.Source, icon lineIconKind) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		capacity := material.Caption(u.theme, usage)
 		capacity.Color = u.colors.muted
 		capacity.MaxLines = 1
 		return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
-			layout.Rigid(u.tabButton(label, button, u.gallery.source == source, func() {
+			layout.Rigid(u.tabButtonIcon(label, button, u.gallery.source == source, func() {
 				if u.gallery.source != source {
 					u.loadGallery(source)
 				}
-			})),
+			}, icon)),
 			layout.Rigid(gap(4)),
 			layout.Rigid(capacity.Layout),
 		)
@@ -501,15 +500,17 @@ func (u *ui) galleryRows(gtx layout.Context) layout.Dimensions {
 			u.loadGalleryPreview(entry.ID)
 		}
 		thumbnail, loaded := g.thumbnails[entry.ID]
-		return u.choiceLayout(gtx, button, g.selected == entry.ID, func(gtx layout.Context, foreground color.NRGBA) layout.Dimensions {
-			label := material.Body1(u.theme, entry.Name)
-			label.Color = foreground
-			label.MaxLines = 2
-			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.galleryThumbnail(gtx, thumbnail, loaded) }),
-				layout.Rigid(gap(12)),
-				layout.Flexed(1, label.Layout),
-			)
+		return layout.Inset{Bottom: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return u.choiceLayout(gtx, button, g.selected == entry.ID, func(gtx layout.Context, foreground color.NRGBA) layout.Dimensions {
+				label := material.Body1(u.theme, entry.Name)
+				label.Color = foreground
+				label.MaxLines = 2
+				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.galleryThumbnail(gtx, thumbnail, loaded) }),
+					layout.Rigid(gap(12)),
+					layout.Flexed(1, label.Layout),
+				)
+			})
 		})
 	})
 	u.loadVisibleGalleryRows()
@@ -532,10 +533,10 @@ func (u *ui) galleryPageNotice(gtx layout.Context) layout.Dimensions {
 			if g.request != nil && g.kind != galleryThumbnail {
 				gtx = gtx.Disabled()
 			}
-			return u.tabButton("重试下一页", &g.retryPageButton, false, func() {
+			return u.tabButtonIcon("重试下一页", &g.retryPageButton, false, func() {
 				g.pageErr = nil
 				u.readGalleryPage(g.nextPage)
-			})(gtx)
+			}, iconRefresh)(gtx)
 		}),
 	)
 }
@@ -544,17 +545,21 @@ func (u *ui) galleryThumbnail(gtx layout.Context, thumbnail paint.ImageOp, loade
 	size := image.Pt(gtx.Dp(54), gtx.Dp(72))
 	gtx.Constraints = layout.Exact(size)
 	defer clip.UniformRRect(image.Rectangle{Max: size}, gtx.Dp(4)).Push(gtx.Ops).Pop()
+	var dims layout.Dimensions
 	if thumbnail.Size().X > 0 {
-		return widget.Image{Src: thumbnail, Fit: widget.Contain, Position: layout.Center}.Layout(gtx)
+		dims = widget.Image{Src: thumbnail, Fit: widget.Contain, Position: layout.Center}.Layout(gtx)
+	} else {
+		fill(gtx, u.colors.field)
+		message := "等待读取"
+		if loaded {
+			message = "读取失败"
+		}
+		label := material.Caption(u.theme, message)
+		label.Color = u.colors.muted
+		dims = layout.Center.Layout(gtx, label.Layout)
 	}
-	fill(gtx, u.colors.field)
-	message := "等待读取"
-	if loaded {
-		message = "读取失败"
-	}
-	label := material.Caption(u.theme, message)
-	label.Color = u.colors.muted
-	return layout.Center.Layout(gtx, label.Layout)
+	strokeRoundedWidth(gtx, size, 4, u.colors.outline, 2)
+	return dims
 }
 
 func (u *ui) galleryPreview(gtx layout.Context) layout.Dimensions {
@@ -574,7 +579,7 @@ func (u *ui) galleryPreview(gtx layout.Context) layout.Dimensions {
 func (u *ui) galleryPicture(gtx layout.Context) layout.Dimensions {
 	g := &u.gallery
 	if g.preview.Size().X > 0 {
-		return framePicture(gtx, g.preview)
+		return u.framePicture(gtx, g.preview)
 	}
 	message := "选择一张图片查看预览"
 	switch {
@@ -628,11 +633,11 @@ func (u *ui) galleryControls(gtx layout.Context) layout.Dimensions {
 
 func (u *ui) galleryActionButtons(gtx layout.Context) layout.Dimensions {
 	g := &u.gallery
-	display := u.primaryButton("在相框上显示", &g.displayButton, u.displayGalleryPicture)
+	display := u.primaryIconButtonFull("在相框上显示", &g.displayButton, u.displayGalleryPicture, iconSparkles)
 	if !frameclient.CanDelete(g.source, g.selected) {
 		return display(gtx)
 	}
-	deleteButton := u.button("删除图片", &g.deleteButton, u.openGalleryDeleteConfirmation)
+	deleteButton := u.iconButtonFull("删除图片", &g.deleteButton, u.openGalleryDeleteConfirmation, iconClose)
 	if g.preview.Size().X == 0 {
 		if g.request != nil && g.kind == galleryRead {
 			gtx = gtx.Disabled()
@@ -660,15 +665,15 @@ func (u *ui) galleryDeleteConfirmation(gtx layout.Context) layout.Dimensions {
 		layout.Rigid(gap(8)),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
-				layout.Flexed(1, u.button("取消", &g.cancelDelete, func() {
+				layout.Flexed(1, u.iconButtonFull("取消", &g.cancelDelete, func() {
 					if !g.actionPending() {
 						g.confirming = false
 						g.actionStatus, g.actionError = "", false
 						u.window.Invalidate()
 					}
-				})),
+				}, iconClose)),
 				layout.Rigid(gap(8)),
-				layout.Flexed(1, u.primaryButton("确认删除", &g.confirmDelete, u.deleteGalleryPicture)),
+				layout.Flexed(1, u.primaryIconButtonFull("确认删除", &g.confirmDelete, u.deleteGalleryPicture, iconCheck)),
 			)
 		}),
 	)

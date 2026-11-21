@@ -9,7 +9,6 @@ import (
 	"gioui.org/op/clip"
 	"gioui.org/unit"
 	"gioui.org/widget"
-	"gioui.org/widget/material"
 
 	"lumenfolio/devicehttp"
 	"lumenfolio/frameclient"
@@ -181,7 +180,7 @@ func (u *ui) bluetoothLayout(gtx layout.Context) layout.Dimensions {
 		return u.card(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.UniformInset(unit.Dp(24)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(material.Subtitle1(u.theme, "蓝牙连接").Layout),
+					layout.Rigid(u.title("蓝牙连接")),
 					layout.Rigid(gap(12)),
 					layout.Rigid(u.section(bluetoothInstruction)),
 					layout.Rigid(gap(8)),
@@ -191,7 +190,7 @@ func (u *ui) bluetoothLayout(gtx layout.Context) layout.Dimensions {
 						if p.ctx != nil {
 							gtx = gtx.Disabled()
 						}
-						return u.button("搜索相框", &p.scanButton, u.scanBluetooth)(gtx)
+						return u.toneIconButton("搜索相框", &p.scanButton, u.scanBluetooth, u.colors.yellow, false, iconRefresh)(gtx)
 					}),
 					layout.Rigid(gap(8)),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -203,7 +202,7 @@ func (u *ui) bluetoothLayout(gtx layout.Context) layout.Dimensions {
 								gtx = gtx.Disabled()
 							}
 							return layout.Inset{Bottom: 4}.Layout(gtx,
-								u.button(device.Name+" · "+device.Address, &p.buttons[i], func() { u.connectBluetooth(device) }))
+								u.toneIconButton(device.Name+" · "+device.Address, &p.buttons[i], func() { u.connectBluetooth(device) }, toneFor(i, u.colors), false, iconBluetooth))
 						})
 						call := macro.Stop()
 						defer clip.Rect{Max: dims.Size}.Push(gtx.Ops).Pop()
@@ -217,17 +216,17 @@ func (u *ui) bluetoothLayout(gtx layout.Context) layout.Dimensions {
 						if p.ctx != nil {
 							gtx = gtx.Disabled()
 						}
-						return u.button("断开蓝牙并使用 Wi-Fi", &p.disconnectButton, func() {
+						return u.iconButtonFull("断开蓝牙并使用 Wi-Fi", &p.disconnectButton, func() {
 							u.disconnectBluetooth()
 							gtx.Execute(op.InvalidateCmd{})
-						})(gtx)
+						}, iconClose)(gtx)
 					}),
 					layout.Rigid(gap(8)),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return u.button("← 返回取景", &p.backButton, func() {
+						return u.iconButtonFull("← 返回取景", &p.backButton, func() {
 							p.back()
 							gtx.Execute(op.InvalidateCmd{})
-						})(gtx)
+						}, iconBack)(gtx)
 					}),
 				)
 			})
