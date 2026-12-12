@@ -31,7 +31,7 @@
   </button>
 
   <view class="bento-grid">
-    <view class="bento-tile tone-yellow {{step === 'bluetooth' ? 'active-tile' : ''}}" hover-class="tap-pressed" hover-stay-time="110" data-step="bluetooth" bindtap="choose">
+    <view class="bento-tile tone-blue {{step === 'bluetooth' ? 'active-tile' : ''}}" hover-class="tap-pressed" hover-stay-time="110" data-step="bluetooth" bindtap="choose">
       <view class="bento-top">
         <view class="line-icon icon-bluetooth"></view>
         <view class="bento-tag">免配网</view>
@@ -53,7 +53,7 @@
       </view>
     </view>
 
-    <view class="bento-tile tone-blue" hover-class="tap-pressed" hover-stay-time="110" bindtap="enterOffline">
+    <view class="bento-tile tone-yellow" hover-class="tap-pressed" hover-stay-time="110" bindtap="enterOffline">
       <view class="bento-top">
         <view class="line-icon icon-crop"></view>
         <view class="bento-tag">本地</view>
