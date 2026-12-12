@@ -269,10 +269,16 @@ Page({
       const indices = dither.renderSync(pixels, PANEL_WIDTH, PANEL_HEIGHT, this.data.algorithm)
       if (token !== this.token) return
       const frame = dither.encode(indices)
-      this.setData({ percent: 70, progress: "正在上传…" })
+      const bluetoothHint = session.link.kind === "bluetooth"
+        ? `蓝牙整帧约 ${Math.max(1, Math.ceil(frame.byteLength / 19 * 0.025 / 60))} 分钟，建议改用 Wi-Fi`
+        : ""
+      this.setData({ percent: 70, progress: bluetoothHint ? `正在上传…（${bluetoothHint}）` : "正在上传…" })
       await yieldToPage()
       const message = await session.uploadFrame(frame, this.data.target, fileName(this.data.picture), (sent, total) => {
-        this.setData({ percent: 70 + Math.floor(sent * 30 / Math.max(total, 1)), progress: "正在上传…" })
+        this.setData({
+          percent: 70 + Math.floor(sent * 30 / Math.max(total, 1)),
+          progress: bluetoothHint ? `正在上传…（${bluetoothHint}）` : "正在上传…",
+        })
       })
       this.setData({ percent: 100, progress: message || "已保存，屏幕还需要约 35 秒完成刷新" })
     } catch (error) {

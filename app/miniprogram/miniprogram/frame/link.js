@@ -200,9 +200,14 @@ class FrameLink {
     console.log("[ble] request", method, requestPath(url), payload.byteLength)
     await this.write([OPEN])
     const chunk = this.maxWrite - 1
+    let lastProgress = 0
     for (let offset = 0; offset < payload.byteLength; offset += chunk) {
       await this.write([DATA, ...new Uint8Array(payload, offset, Math.min(chunk, payload.byteLength - offset))])
-      if (options.onUpload) options.onUpload(Math.min(payload.byteLength, offset + chunk), payload.byteLength)
+      const sent = Math.min(payload.byteLength, offset + chunk)
+      if (options.onUpload && (sent === payload.byteLength || Date.now() - lastProgress >= 500)) {
+        lastProgress = Date.now()
+        options.onUpload(sent, payload.byteLength)
+      }
     }
     const response = await this.readResponse(options.timeout || 20000)
     await this.write([CLOSE]).catch(() => { this.connected = false })
@@ -211,12 +216,20 @@ class FrameLink {
   }
 
   write(bytes) {
-    return promisify("writeBLECharacteristicValue", {
-      deviceId: this.deviceId,
-      serviceId: this.serviceId,
-      characteristicId: this.writeId,
-      value: Uint8Array.from(bytes).buffer,
-      writeType: "write",
+    return withTimeout(
+      promisify("writeBLECharacteristicValue", {
+        deviceId: this.deviceId,
+        serviceId: this.serviceId,
+        characteristicId: this.writeId,
+        value: Uint8Array.from(bytes).buffer,
+        writeType: "write",
+      }),
+      15000,
+      "蓝牙写入超时，请靠近相框后重试",
+    ).catch((error) => {
+      this.connected = false
+      promisify("closeBLEConnection", { deviceId: this.deviceId }).catch(() => {})
+      throw error
     })
   }
 
