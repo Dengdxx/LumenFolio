@@ -10,7 +10,7 @@
  * @file board_keys.h
  * @brief 三个按键：GPIO 边沿中断加时间窗消抖。
  *
- * 引脚见 board_pins.h：KEY1 GPIO3、KEY2 GPIO8、KEY3 GPIO18，外部 10k 上拉、
+ * 引脚见 board_pins.h：KEY1 GPIO3、KEY2 GPIO18、KEY3 GPIO8，外部 10k 上拉、
  * 按下接地。KEY1、KEY2 的下降沿中断用 60 ms 时间窗消抖，按住不连发。
  * KEY3 由独立任务判定短按或长按，避免显示任务忙时延误蓝牙窗口。
  *
@@ -20,11 +20,11 @@
  * @note 调用前必须先执行 board_gpio_init()：它负责把这三个脚配成输入。
  */
 
-/** @brief 按键语义。物理布局未定，先按编号分配。 */
+/** @brief 按键语义，与 board_pins.h 的 KEY_1/KEY_2/KEY_3 一一对应。 */
 typedef enum {
-    BOARD_KEY_PREV = 0, /**< KEY1（GPIO3）：上一张。 */
-    BOARD_KEY_NEXT,     /**< KEY2（GPIO8）：下一张。 */
-    BOARD_KEY_AUX,      /**< KEY3（GPIO18）：短按重刷，长按开启蓝牙。 */
+    BOARD_KEY_PREV = 0, /**< KEY2（GPIO18）：上一张。 */
+    BOARD_KEY_NEXT,     /**< KEY1（GPIO3）：下一张。 */
+    BOARD_KEY_AUX,      /**< KEY3（GPIO8）：短按重刷，长按开启蓝牙。 */
 } board_key_t;
 
 /** @brief 一次按下事件。 */

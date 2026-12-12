@@ -40,10 +40,10 @@ lumenfolio::board_sleep::wake_info lumenfolio::board_sleep::wakeup()
     const uint64_t mask = esp_sleep_get_ext1_wakeup_status();
     if ((mask & (1ULL << lumenfolio::board::kKey1)) != 0) {
         info.key = true;
-        info.which = BOARD_KEY_PREV;
+        info.which = BOARD_KEY_NEXT;
     } else if ((mask & (1ULL << lumenfolio::board::kKey2)) != 0) {
         info.key = true;
-        info.which = BOARD_KEY_NEXT;
+        info.which = BOARD_KEY_PREV;
     } else if ((mask & (1ULL << lumenfolio::board::kKey3)) != 0) {
         info.key = true;
         info.which = BOARD_KEY_AUX;

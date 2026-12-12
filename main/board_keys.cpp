@@ -26,8 +26,8 @@ struct key_route {
 };
 
 constexpr key_route kRoutes[kKeyCount] = {
-    {lumenfolio::board::kKey1, BOARD_KEY_PREV},
-    {lumenfolio::board::kKey2, BOARD_KEY_NEXT},
+    {lumenfolio::board::kKey1, BOARD_KEY_NEXT},
+    {lumenfolio::board::kKey2, BOARD_KEY_PREV},
     {lumenfolio::board::kKey3, BOARD_KEY_AUX},
 };
 

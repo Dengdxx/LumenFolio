@@ -69,8 +69,6 @@ class FrameLink {
     this.waiter = null
     /** onBLECharacteristicValueChange 的回调，非空表示监听已注册。 */
     this.onValue = null
-    this.readBusy = false
-    this.ignoreEvent = false
     this.closed = false
   }
 
@@ -177,8 +175,7 @@ class FrameLink {
 
   /**
    * 读一次特征。微信把内容交给 onBLECharacteristicValueChange，
-   * 成功回调里有时也带着同一包；两者只取先到的那一包。
-   * 上一次读还没结束时不再发起新的读，避免并行读把通道打断。
+   * 读接口的成功回调只表示这一轮结束，值仍从事件回调交付。
    * @returns {Promise<Uint8Array|null>}
    */
   readPacket(waitMs) {
@@ -197,20 +194,11 @@ class FrameLink {
       }
       const timer = setTimeout(() => finish(null), Math.max(1, waitMs))
       this.waiter = finish
-      if (this.readBusy) return
-      this.readBusy = true
-      this.ignoreEvent = false
       promisify("readBLECharacteristicValue", {
         deviceId: this.deviceId,
         serviceId: this.serviceId,
         characteristicId: this.readId,
-      }).then((result) => {
-        if (!result.value || !result.value.byteLength || settled) return
-        this.ignoreEvent = true
-        finish(new Uint8Array(result.value))
-      }).catch((error) => finish(null, error)).finally(() => {
-        this.readBusy = false
-      })
+      }).catch((error) => finish(null, error))
     })
   }
 
@@ -219,10 +207,6 @@ class FrameLink {
     if (this.onValue) return
     this.onValue = (result) => {
       if (!sameId(result.characteristicId, this.readId) || !result.value || !result.value.byteLength) return
-      if (this.ignoreEvent) {
-        this.ignoreEvent = false
-        return
-      }
       const value = new Uint8Array(result.value)
       const waiter = this.waiter
       if (waiter) {

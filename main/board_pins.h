@@ -36,9 +36,10 @@ inline constexpr gpio_num_t kSdD3  = GPIO_NUM_16;  // SD_D3
 inline constexpr gpio_num_t kSdCardDetect = GPIO_NUM_4;  // SD_CD
 
 // ───────────── 三按键：10kΩ 上拉到 3V3_MCU，按下接地 ─────────────
-inline constexpr gpio_num_t kKey1 = GPIO_NUM_3;   // KEY_1
-inline constexpr gpio_num_t kKey2 = GPIO_NUM_8;   // KEY_2
-inline constexpr gpio_num_t kKey3 = GPIO_NUM_18;  // KEY_3
+// KEY_1 = 下一张，KEY_2 = 上一张，KEY_3 = 短按重刷/长按配对。
+inline constexpr gpio_num_t kKey1 = GPIO_NUM_3;   // KEY_1（右键：下一张）
+inline constexpr gpio_num_t kKey2 = GPIO_NUM_18;  // KEY_2（左键：上一张）
+inline constexpr gpio_num_t kKey3 = GPIO_NUM_8;   // KEY_3（WiFi：配对/重刷）
 inline constexpr uint32_t   kKeyActiveLevel = 0;  // 低有效（硬件上拉）
 
 // ───────────── RGB LED：单颗 WS2812B-V6，VDD=3V3_MCU ─────────────

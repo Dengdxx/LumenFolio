@@ -37,6 +37,12 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "status.h"
+#ifdef LUMEN_EPD_SELF_TEST
+#include "epd_self_test.h"
+#endif
+#ifdef LUMEN_KEY_SELF_TEST
+#include "key_self_test.h"
+#endif
 
 namespace {
 
@@ -691,8 +697,8 @@ void app_describe(char *buf, size_t size)
     if (s_wake.timer) {
         wake = "timer";
     } else if (s_wake.key) {
-        wake = s_wake.which == BOARD_KEY_PREV ? "key1"
-             : s_wake.which == BOARD_KEY_NEXT ? "key2" : "key3";
+        wake = s_wake.which == BOARD_KEY_PREV ? "key2"
+             : s_wake.which == BOARD_KEY_NEXT ? "key1" : "key3";
     }
 
     const int64_t idle_ms = (esp_timer_get_time() - s_idle_since_us) / 1000;
@@ -730,6 +736,13 @@ extern "C" void app_main(void)
     board_gpio_init();
     s_idle_since_us = esp_timer_get_time();
 
+#ifdef LUMEN_EPD_SELF_TEST
+    epd_self_test_run();
+#endif
+#ifdef LUMEN_KEY_SELF_TEST
+    key_self_test_run();
+#endif
+
     s_wake = lumenfolio::board_sleep::wakeup();
     bool refresh_on_start = false;
     if (s_wake.timer) {
@@ -749,7 +762,10 @@ extern "C" void app_main(void)
         }
     }
 
-    ESP_ERROR_CHECK(led_fsm_init());
+    const esp_err_t led = led_fsm_init();
+    if (led != ESP_OK) {
+        ESP_LOGW(kTag, "LED 不可用：%s，继续运行", esp_err_to_name(led));
+    }
 
     // 必须先于 nvs_flash_init()：待确认镜像遇到 NVS 错误时不能擦除，
     // 否则回滚回去的旧镜像会丢数据。

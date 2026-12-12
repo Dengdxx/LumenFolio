@@ -279,12 +279,8 @@ int on_gap_event(ble_gap_event *event, void *)
         if (event->connect.status == 0) {
             s_conn = event->connect.conn_handle;
             keep_awake();
-            ble_gap_set_data_len(s_conn, 251, 2120);
-            ble_gap_upd_params params = {};
-            params.itvl_min = 6;  // 7.5 ms
-            params.itvl_max = 12; // 15 ms
-            params.supervision_timeout = 400;
-            ble_gap_update_params(s_conn, &params);
+            // 手机端会自行发起连接参数更新。这里再请求一次会让两条 update
+            // 流程重叠，ESP32-S3 的控制器可能断言重启。
             const int result = ble_gap_security_initiate(s_conn);
             if (result != 0) ESP_LOGW(kTag, "发起 BLE 加密失败：%d", result);
         }
