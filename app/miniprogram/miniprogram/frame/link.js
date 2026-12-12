@@ -6,7 +6,7 @@
  * 这里不另造配对流程；连接失败时把原因交回页面。
  */
 
-const { binaryHeaders, decodeHttp, requestPath } = require("./http")
+const { binaryHeaders, decodeHttp, isComplete, requestPath } = require("./http")
 
 const SERVICE = "9FA16700-7E6B-4D75-89C4-5C79B25EAC01"
 const WRITE = "9FA16701-7E6B-4D75-89C4-5C79B25EAC01"
@@ -18,6 +18,10 @@ const WAIT = 0
 const BYTES = 1
 const END = 2
 const SOCKET_ERROR = 3
+const ADAPTER_TIMEOUT = 5000
+const CONNECT_TIMEOUT = 15000
+const DISCOVERY_TIMEOUT = 8000
+const MTU_TIMEOUT = 3000
 
 function promisify(method, options) {
   return new Promise((resolve, reject) => {
@@ -27,6 +31,23 @@ function promisify(method, options) {
       fail: (error) => reject(Object.assign(new Error(error.errMsg || "蓝牙操作失败"), error)),
     })
   })
+}
+
+function withTimeout(promise, ms, message) {
+  let timer = null
+  const timeout = new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms)
+  })
+  return Promise.race([promise, timeout]).then(
+    (value) => {
+      clearTimeout(timer)
+      return value
+    },
+    (error) => {
+      clearTimeout(timer)
+      throw error
+    },
+  )
 }
 
 function delay(ms) {
@@ -69,6 +90,10 @@ class FrameLink {
     this.waiter = null
     /** onBLECharacteristicValueChange 的回调，非空表示监听已注册。 */
     this.onValue = null
+    /** onBLEConnectionStateChange 的回调。 */
+    this.onState = null
+    this.lastReadState = -1
+    this.readCount = 0
     this.closed = false
   }
 
@@ -101,28 +126,64 @@ class FrameLink {
 
   async ensureConnected() {
     if (this.connected && this.writeId) return
-    await promisify("openBluetoothAdapter", { mode: "central" })
-    await promisify("createBLEConnection", { deviceId: this.deviceId, timeout: 15000 })
-    const services = await promisify("getBLEDeviceServices", { deviceId: this.deviceId })
+    console.log("[ble] open adapter")
+    await withTimeout(
+      promisify("openBluetoothAdapter", { mode: "central" }),
+      ADAPTER_TIMEOUT,
+      "打开手机蓝牙超时",
+    )
+    if (!this.onState) {
+      this.onState = (result) => console.log("[ble] link", result.connected ? "connected" : "disconnected", result.deviceId)
+      wx.onBLEConnectionStateChange(this.onState)
+    }
+    console.log("[ble] connect", this.deviceId)
+    try {
+      await withTimeout(
+        promisify("createBLEConnection", { deviceId: this.deviceId, timeout: CONNECT_TIMEOUT }),
+        CONNECT_TIMEOUT,
+        "连接相框超时，请忽略手机里的旧设备后重试",
+      )
+    } catch (error) {
+      await promisify("closeBLEConnection", { deviceId: this.deviceId }).catch(() => {})
+      throw error
+    }
+    console.log("[ble] discovering services")
+    const services = await withTimeout(
+      promisify("getBLEDeviceServices", { deviceId: this.deviceId }),
+      DISCOVERY_TIMEOUT,
+      "读取蓝牙服务超时",
+    )
     const service = (services.services || []).find((item) => item.uuid.toUpperCase() === SERVICE)
     if (!service) throw new Error("这台设备没有 LumenFolio 服务")
     this.serviceId = service.uuid
-    const found = await promisify("getBLEDeviceCharacteristics", {
-      deviceId: this.deviceId,
-      serviceId: this.serviceId,
-    })
+    const found = await withTimeout(
+      promisify("getBLEDeviceCharacteristics", {
+        deviceId: this.deviceId,
+        serviceId: this.serviceId,
+      }),
+      DISCOVERY_TIMEOUT,
+      "读取蓝牙特征超时",
+    )
     const characteristic = (id) => (found.characteristics || []).find((item) => item.uuid.toUpperCase() === id)
     const write = characteristic(WRITE)
     const read = characteristic(READ)
     if (!write || !read) throw new Error("相框的蓝牙通道不完整")
     this.writeId = write.uuid
     this.readId = read.uuid
-    if (wx.setBLEMTU) {
-      const negotiated = await promisify("setBLEMTU", { deviceId: this.deviceId, mtu: 247 }).catch(() => null)
+    console.log("[ble] channel", this.writeId, this.readId)
+    const platform = wx.getSystemInfoSync ? wx.getSystemInfoSync().platform : ""
+    if (wx.setBLEMTU && platform !== "ios") {
+      const negotiated = await withTimeout(
+        promisify("setBLEMTU", { deviceId: this.deviceId, mtu: 247 }),
+        MTU_TIMEOUT,
+        "协商蓝牙 MTU 超时",
+      ).catch(() => null)
       const mtu = negotiated && negotiated.mtu
       if (mtu > 23) this.maxWrite = Math.min(512, mtu - 3)
+      console.log("[ble] mtu", mtu || 23)
     }
     this.connected = true
+    console.log("[ble] ready")
   }
 
   async bluetoothRequest(method, url, options) {
@@ -136,6 +197,7 @@ class FrameLink {
       Object.entries(header).map(([key, value]) => `${key}: ${value}`).join("\r\n")
     }\r\n\r\n`
     const payload = join(textBytes(head), body)
+    console.log("[ble] request", method, requestPath(url), payload.byteLength)
     await this.write([OPEN])
     const chunk = this.maxWrite - 1
     for (let offset = 0; offset < payload.byteLength; offset += chunk) {
@@ -144,6 +206,7 @@ class FrameLink {
     }
     const response = await this.readResponse(options.timeout || 20000)
     await this.write([CLOSE]).catch(() => { this.connected = false })
+    console.log("[ble] response", response.status)
     return response
   }
 
@@ -164,8 +227,16 @@ class FrameLink {
       const value = await this.readPacket(deadline - Date.now())
       if (!value) throw new Error("相框没有在时限内返回完整数据")
       const state = value[0]
-      if (state === BYTES) chunks.push(value.subarray(1))
-      else if (state === WAIT) await delay(20)
+      this.readCount += 1
+      if (state !== this.lastReadState || this.readCount <= 3) {
+        console.log("[ble] read", this.readCount, "state", state, "len", value.byteLength)
+        this.lastReadState = state
+      }
+      if (state === BYTES) {
+        chunks.push(value.subarray(1))
+        const buffer = join(...chunks)
+        if (isComplete(buffer)) return decodeHttp(buffer)
+      } else if (state === WAIT) await delay(20)
       else if (state === END) return decodeHttp(join(...chunks))
       else if (state === SOCKET_ERROR) throw new Error("相框的本地服务没有响应")
       else throw new Error("相框的蓝牙通道中断")
@@ -222,6 +293,8 @@ class FrameLink {
   stopReader() {
     if (this.onValue && wx.offBLECharacteristicValueChange) wx.offBLECharacteristicValueChange(this.onValue)
     this.onValue = null
+    if (this.onState && wx.offBLEConnectionStateChange) wx.offBLEConnectionStateChange(this.onState)
+    this.onState = null
     this.received.length = 0
     const waiter = this.waiter
     this.waiter = null
@@ -290,9 +363,13 @@ function watchFrames(onFound) {
       seen.set(device.deviceId, { name: name || "LumenFolio", deviceId: device.deviceId })
       changed = true
     })
-    if (changed) onFound([...seen.values()])
+    if (changed) {
+      console.log("[ble] devices", [...seen.values()])
+      onFound([...seen.values()])
+    }
   }
   const ready = (async () => {
+    console.log("[ble] scan")
     await promisify("openBluetoothAdapter", { mode: "central" })
     for (const service of [SERVICE, SERVICE.toLowerCase()]) {
       const found = await promisify("getConnectedBluetoothDevices", { services: [service] }).catch(() => ({ devices: [] }))
@@ -306,10 +383,12 @@ function watchFrames(onFound) {
       allowDuplicatesKey: false,
       powerLevel: "high",
     })
+    console.log("[ble] scanning")
   })()
   return {
     ready,
     stop() {
+      console.log("[ble] scan stop")
       if (listening) wx.offBluetoothDeviceFound(listening)
       return promisify("stopBluetoothDevicesDiscovery", {}).catch(() => {})
     },

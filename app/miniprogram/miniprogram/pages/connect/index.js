@@ -123,6 +123,7 @@ Page({
 
   async connectBluetooth(device, pick = this.pick) {
     if (this.data.busy) return
+    console.log("[ble] pick", device.name, device.deviceId)
     this.setData({ busy: true, error: "", message: "正在连接相框…" })
     let session = null
     try {
@@ -139,6 +140,7 @@ Page({
       wx.switchTab({ url: "/pages/compose/index" })
     } catch (error) {
       if (session) session.close()
+      console.error("[ble] connect failed", error.errCode || "", error.errMsg || error.message || error)
       this.setData({ error: error.message || "蓝牙连接失败" })
     } finally {
       this.setData({ busy: false })
