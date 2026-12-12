@@ -62,10 +62,47 @@ function chunkedComplete() {
   console.log("http chunked ok")
 }
 
+async function wifiUploadProgress() {
+  global.wx = {
+    uploadFile(options) {
+      assert.equal(options.name, "frame")
+      assert.match(options.url, /\/frame\/transfer\?source=sd/)
+      assert.equal(options.header["X-Lumen-Frame-Bytes"], "960")
+      let progress = null
+      const task = {
+        onProgressUpdate(callback) {
+          progress = callback
+        },
+      }
+      setTimeout(() => {
+        progress({ totalBytesSent: 480, totalBytesExpectedToSend: 960 })
+        options.success({ statusCode: 202, header: {}, data: "{\"id\":7}" })
+      }, 0)
+      return task
+    },
+  }
+  const events = []
+  const response = await new FrameLink("wifi", { host: "192.168.1.2" }).upload(
+    "/frame/transfer",
+    "frame.bin",
+    {
+      query: { source: "sd" },
+      headers: { "X-Lumen-Frame-Bytes": "960" },
+      expectedBytes: 960,
+      onUpload: (sent, total) => events.push([sent, total]),
+    },
+  )
+  assert.deepEqual(events, [[480, 960]])
+  assert.equal(response.status, 202)
+  assert.equal(Buffer.from(response.body).toString(), "{\"id\":7}")
+  console.log("wifi upload progress ok")
+}
+
 async function main() {
   await completesByContentLength()
   await eventBeforeSuccess()
   chunkedComplete()
+  await wifiUploadProgress()
 }
 
 main().then(() => console.log("link read ok"))

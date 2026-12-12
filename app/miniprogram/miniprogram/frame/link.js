@@ -124,6 +124,21 @@ class FrameLink {
     return this.queue.run(() => this.bluetoothRequest(method, url, options))
   }
 
+  /**
+   * Wi-Fi 上传文件时使用 uploadFile，微信只在这个接口提供真实字节进度。
+   * @param {string} path
+   * @param {string} filePath
+   * @param {{query?: Record<string, string>, headers?: Record<string, string>, expectedBytes?: number, timeout?: number, onUpload?: (sent: number, total: number) => void}} [options]
+   */
+  upload(path, filePath, options = {}) {
+    if (this.kind !== "wifi") return Promise.reject(new Error("只有 Wi-Fi 上传支持文件进度"))
+    const query = Object.entries(options.query || {})
+      .filter(([, value]) => value !== undefined && value !== "")
+      .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
+      .join("&")
+    return wifiUpload(`${this.base()}${path}${query ? `?${query}` : ""}`, filePath, options)
+  }
+
   async ensureConnected() {
     if (this.connected && this.writeId) return
     console.log("[ble] open adapter")
@@ -334,6 +349,30 @@ function wifiRequest(method, url, options) {
     })
     if (options.onUpload && task && task.onProgressUpdate) {
       task.onProgressUpdate((event) => options.onUpload(event.totalBytesSent, event.totalBytesExpectedToSend))
+    }
+  })
+}
+
+function wifiUpload(url, filePath, options) {
+  return new Promise((resolve, reject) => {
+    const task = wx.uploadFile({
+      url,
+      filePath,
+      name: "frame",
+      header: options.headers || {},
+      timeout: options.timeout || 180000,
+      success: (result) => resolve({
+        status: result.statusCode,
+        headers: result.header || {},
+        body: textBytes(result.data || ""),
+      }),
+      fail: (error) => reject(new Error(error.errMsg || "Wi-Fi 上传中断")),
+    })
+    if (options.onUpload && task && task.onProgressUpdate) {
+      task.onProgressUpdate((event) => {
+        const total = event.totalBytesExpectedToSend || options.expectedBytes || 0
+        options.onUpload(event.totalBytesSent || 0, total)
+      })
     }
   })
 }

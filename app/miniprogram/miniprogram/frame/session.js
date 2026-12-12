@@ -2,7 +2,7 @@
 
 const { formatStatus, formatUsage, frameFileName, identityFromBluetooth, inspectFirmware, parseMac } = require("./protocol")
 const { decodeText } = require("./http")
-const { FrameLink } = require("./link")
+const { FrameLink, textBytes } = require("./link")
 
 const STORAGE = "lumenfolio-frame"
 
@@ -61,6 +61,31 @@ class FrameSession {
     return { ...status, summary: formatStatus(status), identity: reported }
   }
 
+  /** 读取设备当前 Wi-Fi 配置；该接口只允许 BLE 回环访问。 */
+  async wifiStatus(timeout) {
+    const headers = this.link.kind === "bluetooth" ? { "X-Lumen-BLE": "1" } : {}
+    const response = await this.link.request("GET", "/wifi", { headers, timeout })
+    if (response.status === 404) throw new Error("相框固件暂不支持 Wi-Fi 配置，请先升级固件")
+    if (response.status === 403) throw new Error("只能通过蓝牙修改相框 Wi-Fi")
+    if (response.status !== 200) throw fail(response.status, response.body, "读不到相框 Wi-Fi")
+    return json(response.body)
+  }
+
+  /** 通过 BLE 保存新 Wi-Fi；相框异步重连，结果用 wifiStatus() 轮询。 */
+  async configureWifi(ssid, password) {
+    const form = `ssid=${encodeURIComponent(ssid)}&password=${encodeURIComponent(password)}`
+    const headers = { "Content-Type": "application/x-www-form-urlencoded" }
+    if (this.link.kind === "bluetooth") headers["X-Lumen-BLE"] = "1"
+    const response = await this.link.request("POST", "/wifi", {
+      headers,
+      body: textBytes(form),
+    })
+    if (response.status === 404) throw new Error("相框固件暂不支持 Wi-Fi 配置，请先升级固件")
+    if (response.status === 403) throw new Error("只能通过蓝牙修改相框 Wi-Fi")
+    if (response.status !== 200) throw fail(response.status, response.body, "保存相框 Wi-Fi 失败")
+    return json(response.body)
+  }
+
   async storage() {
     const response = await this.link.request("GET", "/frames/storage")
     if (response.status === 404) throw new Error("相框固件暂不支持读取容量")
@@ -87,10 +112,16 @@ class FrameSession {
     return { pictures: page.frames || [], next: page.next || "" }
   }
 
-  async thumbnail(source, id) {
-    const response = await this.link.request("GET", "/frame/thumb", { query: { source, id }, timeout: 60000 })
+  async thumbnail(source, id, scale = 10) {
+    const query = { source, id }
+    if (scale !== 10) query.scale = String(scale)
+    const response = await this.link.request("GET", "/frame/thumb", { query, timeout: 60000 })
     if (response.status !== 200) throw fail(response.status, response.body, "这张图片暂时没有缩略图")
-    return wx.arrayBufferToBase64(response.body)
+    return {
+      data: response.body,
+      width: Math.floor(1200 / scale),
+      height: Math.floor(1600 / scale),
+    }
   }
 
   async display(source, id) {
@@ -114,12 +145,29 @@ class FrameSession {
   async uploadFrame(frame, source, name, progress) {
     const query = { source }
     if (source === "sd") query.id = frameFileName(name)
-    const response = await this.link.request("POST", "/frame/transfer", {
-      query,
-      body: frame,
-      timeout: 180000,
-      onUpload: progress,
-    })
+    let response
+    if (this.link.kind === "wifi") {
+      const path = `${wx.env.USER_DATA_PATH}/lumen-upload-${Date.now()}-${Math.floor(Math.random() * 100000)}.bin`
+      try {
+        await writeUploadFile(path, frame)
+        response = await this.link.upload("/frame/transfer", path, {
+          query,
+          headers: { "X-Lumen-Frame-Bytes": String(frame.byteLength) },
+          expectedBytes: frame.byteLength,
+          timeout: 180000,
+          onUpload: progress,
+        })
+      } finally {
+        removeUploadFile(path)
+      }
+    } else {
+      response = await this.link.request("POST", "/frame/transfer", {
+        query,
+        body: frame,
+        timeout: 180000,
+        onUpload: progress,
+      })
+    }
     if ((response.status === 404 || response.status === 405) && source === "artifacts") {
       return this.legacyUpload(frame, progress)
     }
@@ -196,6 +244,21 @@ function rememberedAddress() {
 
 function rememberAddress(address) {
   wx.setStorageSync(STORAGE, address)
+}
+
+function writeUploadFile(path, data) {
+  return new Promise((resolve, reject) => {
+    wx.getFileSystemManager().writeFile({
+      filePath: path,
+      data,
+      success: () => resolve(path),
+      fail: (error) => reject(new Error(error.errMsg || "无法准备 Wi-Fi 上传文件")),
+    })
+  })
+}
+
+function removeUploadFile(path) {
+  wx.getFileSystemManager().unlink({ filePath: path, fail: () => {} })
 }
 
 module.exports = { FrameSession, rememberedAddress, rememberAddress }

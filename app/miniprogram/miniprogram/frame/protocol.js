@@ -42,15 +42,28 @@ function formatUsage(usage) {
 
 const CHARGING = { charging: "充电中", full: "已充满", idle: "未充电", unknown: "充电状态未知" }
 
-/** 把 /ota/status 里的运行状态收成一行。缺字段的旧固件返回空串。 */
-function formatStatus(status) {
+/** 顶部状态条只放电量与充电状态，温湿度单独一行。 */
+function formatBattery(status) {
   if (!status) return ""
   const parts = []
   if (status.battery_percent != null) parts.push(`电量 ${status.battery_percent}%`)
   else if (status.battery_mv != null) parts.push(`电池 ${status.battery_mv} mV`)
   if (CHARGING[status.charge]) parts.push(CHARGING[status.charge])
-  if (status.temperature_c != null) parts.push(`${Number(status.temperature_c).toFixed(1)} °C`)
-  if (status.humidity_pct != null) parts.push(`${Number(status.humidity_pct).toFixed(0)}%`)
+  return parts.join(" · ")
+}
+
+function formatEnvironment(status) {
+  if (!status) return ""
+  const parts = []
+  if (status.temperature_c != null) parts.push(`${Number(status.temperature_c).toFixed(1)}°C`)
+  if (status.humidity_pct != null) parts.push(`湿度 ${Number(status.humidity_pct).toFixed(0)}%`)
+  return parts.join(" · ")
+}
+
+/** 把 /ota/status 里的运行状态收成一行。缺字段的旧固件返回空串。 */
+function formatStatus(status) {
+  if (!status) return ""
+  const parts = [formatBattery(status), formatEnvironment(status)].filter(Boolean)
   return parts.join(" · ")
 }
 
@@ -106,6 +119,8 @@ module.exports = {
   identityFromBluetooth,
   formatBytes,
   formatUsage,
+  formatBattery,
+  formatEnvironment,
   formatStatus,
   inspectFirmware,
   frameFileName,

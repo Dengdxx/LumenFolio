@@ -47,6 +47,21 @@
   word-break: break-all;
 }
 
+.wifi-status {
+  box-sizing: border-box;
+  padding: 20rpx 24rpx;
+  border-radius: 22rpx;
+  border: 4rpx solid #161616;
+  background: #BCE0F7;
+}
+
+.wifi-status-title {
+  margin-bottom: 6rpx;
+  font-size: 28rpx;
+  font-weight: 800;
+  color: #161616;
+}
+
 .sheet-primary {
   display: flex;
   align-items: center;
@@ -127,6 +142,15 @@
 
   .sheet-target {
     color: #C7C0B3;
+  }
+
+  .wifi-status {
+    border-color: #F4EEE2;
+    background: #24313D;
+  }
+
+  .wifi-status-title {
+    color: #F4EEE2;
   }
 
   .sheet-primary {

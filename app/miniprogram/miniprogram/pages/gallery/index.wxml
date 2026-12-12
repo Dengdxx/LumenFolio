@@ -1,14 +1,10 @@
 <view class="page stack">
-  <view class="top-bar">
-    <brand-mark size="bar" />
-    <button class="pill-action yellow" wx:if="{{connected}}" bindtap="refresh" disabled="{{busy}}">刷新</button>
-    <button class="pill-action mint" wx:else bindtap="goConnect">连接相框</button>
-  </view>
+  <status-info />
 
   <view class="hero-header">
     <view class="grow">
       <view class="hero-title">相框图库</view>
-      <view class="hero-subtitle">{{status || '浏览与点选 Flash 及 SD 卡中的六色画面'}}</view>
+      <view class="hero-subtitle">浏览与点选 Flash 及 SD 卡中的六色画面</view>
     </view>
   </view>
 
@@ -59,11 +55,32 @@
   </view>
 
   <view class="panel-card stack" wx:if="{{selected}}">
-    <view class="row-between">
-      <view class="heading">画面预览</view>
-      <view class="badge online">{{selected}}</view>
+    <view class="row-between preview-header">
+      <view class="heading preview-heading">画面预览</view>
+      <view class="badge online preview-name" title="{{selected}}">
+        <text class="preview-name-text">{{selected}}</text>
+      </view>
     </view>
-    <image wx:if="{{preview}}" class="preview" src="{{preview}}" mode="aspectFit"></image>
+    <view class="preview-frame">
+      <image wx:if="{{preview}}" class="preview" src="{{preview}}" mode="aspectFit"></image>
+      <view wx:elif="{{!canPreview}}" class="preview-placeholder">
+        <view class="line-icon icon-bluetooth"></view>
+        <view class="preview-placeholder-text">蓝牙模式不加载预览</view>
+        <view class="preview-placeholder-sub">切换到 Wi-Fi 后可查看高清画面</view>
+      </view>
+      <view wx:elif="{{previewLoading}}" class="preview-placeholder">
+        <view class="preview-progress-shell">
+          <view class="preview-progress-track">
+            <view class="preview-progress-fill"></view>
+          </view>
+        </view>
+        <view class="preview-placeholder-text">正在加载预览…</view>
+      </view>
+      <view wx:else class="preview-placeholder">
+        <view class="line-icon icon-crop"></view>
+        <view class="preview-placeholder-text">选择一张画面查看预览</view>
+      </view>
+    </view>
     <view class="action-grid">
       <button class="primary" bindtap="display" disabled="{{busy}}">在相框上显示</button>
       <button class="danger-btn" bindtap="remove" disabled="{{busy || selected === 'boot'}}">{{selected === 'boot' ? '受保护' : '删除'}}</button>

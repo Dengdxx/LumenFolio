@@ -269,15 +269,22 @@ Page({
       const indices = dither.renderSync(pixels, PANEL_WIDTH, PANEL_HEIGHT, this.data.algorithm)
       if (token !== this.token) return
       const frame = dither.encode(indices)
-      const bluetoothHint = session.link.kind === "bluetooth"
-        ? `蓝牙整帧约 ${Math.max(1, Math.ceil(frame.byteLength / 19 * 0.025 / 60))} 分钟，建议改用 Wi-Fi`
-        : ""
-      this.setData({ percent: 70, progress: bluetoothHint ? `正在上传…（${bluetoothHint}）` : "正在上传…" })
+      const started = Date.now()
+      const transportHint = session.link.kind === "bluetooth" ? " · 蓝牙较慢，建议改用 Wi-Fi" : ""
+      this.setData({ percent: 70, progress: "正在上传 0% · 正在估算剩余时间" })
       await yieldToPage()
       const message = await session.uploadFrame(frame, this.data.target, fileName(this.data.picture), (sent, total) => {
+        const fraction = Math.max(0, Math.min(1, total > 0 ? sent / total : 0))
+        const uploaded = Math.min(99, Math.floor(fraction * 100))
+        const seconds = (Date.now() - started) / 1000
+        const rate = sent > 0 && seconds > 0 ? sent / seconds : 0
+        let remaining = ""
+        if (fraction >= 0.999) remaining = " · 等待相框确认"
+        else if (rate > 0) remaining = ` · 预计剩余 ${formatDuration((total - sent) / rate)}`
+        else remaining = " · 正在估算剩余时间"
         this.setData({
-          percent: 70 + Math.floor(sent * 30 / Math.max(total, 1)),
-          progress: bluetoothHint ? `正在上传…（${bluetoothHint}）` : "正在上传…",
+          percent: 70 + Math.floor(fraction * 29),
+          progress: `正在上传 ${uploaded}%${remaining}${transportHint}`,
         })
       })
       this.setData({ percent: 100, progress: message || "已保存，屏幕还需要约 35 秒完成刷新" })
@@ -441,6 +448,15 @@ Page({
 /** 让已经 setData 的进度先画出来，再进入下一段长计算。 */
 function yieldToPage() {
   return new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+function formatDuration(seconds) {
+  const total = Math.max(0, Math.ceil(seconds || 0))
+  if (total <= 1) return "不到 1 秒"
+  if (total < 60) return `${total} 秒`
+  const minutes = Math.floor(total / 60)
+  const rest = total % 60
+  return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分钟`
 }
 
 /** 把半分辨率的抖动结果按块放大写回整幅 ImageData，省掉对每个面板像素重新求最近色。 */

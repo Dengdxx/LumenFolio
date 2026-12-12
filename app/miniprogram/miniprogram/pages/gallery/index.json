@@ -1,1 +1,6 @@
-{ "navigationBarTitleText": "相框图片", "usingComponents": {} }
+{
+  "navigationBarTitleText": "相框图片",
+  "usingComponents": {
+    "status-info": "/components/status/index"
+  }
+}

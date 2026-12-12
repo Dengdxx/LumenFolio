@@ -1,1 +1,6 @@
-{ "navigationBarTitleText": "固件升级", "usingComponents": {} }
+{
+  "navigationBarTitleText": "固件升级",
+  "usingComponents": {
+    "status-info": "/components/status/index"
+  }
+}

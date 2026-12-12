@@ -8,9 +8,10 @@ Page({
     next: "",
     flash: "",
     sd: "",
-    status: "",
     selected: "",
     preview: "",
+    previewLoading: false,
+    canPreview: false,
     busy: false,
     error: "",
   },
@@ -18,10 +19,25 @@ Page({
   onShow() {
     const session = workspace.current()
     if (!session) {
-      this.setData({ connected: false, pictures: [], next: "", selected: "", preview: "", error: "" })
+      this.setData({
+        connected: false,
+        pictures: [],
+        next: "",
+        selected: "",
+        preview: "",
+        previewLoading: false,
+        canPreview: false,
+        error: "",
+      })
       return
     }
-    this.setData({ connected: true })
+    const canPreview = session.link.kind !== "bluetooth"
+    if (!canPreview) {
+      removeFile(this.thumbPath)
+      this.thumbPath = ""
+      this.setData({ preview: "", previewLoading: false, selected: "" })
+    }
+    this.setData({ connected: true, canPreview })
     this.refresh()
   },
 
@@ -48,15 +64,13 @@ Page({
   },
 
   async refreshWifi(session) {
-    const [storage, status, page] = await Promise.all([
+    const [storage, page] = await Promise.all([
       session.storage(),
-      session.status(),
       session.pictures(this.data.source),
     ])
     this.setData({
       flash: storage.flash,
       sd: storage.sd,
-      status: status.summary,
       pictures: page.pictures.map((picture) => present(picture, this.data.source)),
       next: page.next,
     })
@@ -64,7 +78,7 @@ Page({
 
   /**
    * 蓝牙同一时刻只跑一个 HTTP 请求，并发发出会让整页一起失败。
-   * 先拿到列表，再逐项补容量和状态；后两项失败只提示，不清掉已经显示的列表。
+   * 先拿到列表，再补容量；失败只提示，不清掉已经显示的列表。
    */
   async refreshBluetooth(session) {
     const page = await session.pictures(this.data.source)
@@ -78,16 +92,16 @@ Page({
     } catch (error) {
       this.setData({ error: error.message })
     }
-    try {
-      const status = await session.status()
-      this.setData({ status: status.summary })
-    } catch (error) {
-      this.setData({ error: error.message })
-    }
   },
 
   async switchSource(event) {
-    this.setData({ source: event.currentTarget.dataset.source, selected: "", preview: "" })
+    this.previewRequest = (this.previewRequest || 0) + 1
+    this.setData({
+      source: event.currentTarget.dataset.source,
+      selected: "",
+      preview: "",
+      previewLoading: false,
+    })
     await this.refresh()
   },
 
@@ -109,18 +123,31 @@ Page({
   async openPicture(event) {
     const session = workspace.current()
     const id = event.currentTarget.dataset.id
-    this.setData({ selected: id, busy: true, error: "" })
+    const request = (this.previewRequest || 0) + 1
+    this.previewRequest = request
+    if (!this.data.canPreview) {
+      this.setData({ selected: id, preview: "", previewLoading: false, busy: false, error: "" })
+      return
+    }
+    this.setData({ selected: id, preview: "", previewLoading: true, busy: true, error: "" })
     try {
-      const thumb = await session.thumbnail(this.data.source, id)
-      const path = await writeThumbnail(bmp(thumb))
+      const scale = 2
+      const thumb = await session.thumbnail(this.data.source, id, scale)
+      const path = await writeThumbnail(bmp(thumb.data, thumb.width, thumb.height))
+      if (this.previewRequest !== request) {
+        removeFile(path)
+        return
+      }
       const previous = this.thumbPath
       this.thumbPath = path
-      this.setData({ preview: path })
+      this.setData({ preview: path, previewLoading: false })
       if (previous && previous !== path) removeFile(previous)
     } catch (error) {
-      this.setData({ preview: "", error: error.message })
+      if (this.previewRequest === request) {
+        this.setData({ preview: "", previewLoading: false, error: error.message })
+      }
     } finally {
-      this.setData({ busy: false })
+      if (this.previewRequest === request) this.setData({ busy: false })
     }
   },
 
@@ -151,10 +178,11 @@ Page({
 
   async confirmRemove() {
     const session = workspace.current()
+    this.previewRequest = (this.previewRequest || 0) + 1
     this.setData({ busy: true, error: "" })
     try {
       await session.remove(this.data.source, this.data.selected)
-      this.setData({ selected: "", preview: "" })
+      this.setData({ selected: "", preview: "", previewLoading: false })
       await this.refresh()
     } catch (error) {
       this.setData({ error: error.message, busy: false })
@@ -162,12 +190,9 @@ Page({
   },
 })
 
-/** 相框缩略图是 120×160 的 RGB565，图片组件需要 24 位 BMP。 */
-function bmp(base64) {
-  const raw = wx.base64ToArrayBuffer(base64)
-  const pixels = new Uint8Array(raw)
-  const width = 120
-  const height = 160
+/** 相框缩略图是 RGB565，图片组件需要 24 位 BMP。 */
+function bmp(data, width, height) {
+  const pixels = new Uint8Array(data)
   const row = width * 3
   const stride = Math.ceil(row / 4) * 4
   const image = new Uint8Array(54 + stride * height)
@@ -180,20 +205,24 @@ function bmp(base64) {
   view.setInt32(22, height, true)
   view.setUint16(26, 1, true)
   view.setUint16(28, 24, true)
+  let source = 0
   for (let y = 0; y < height; y += 1) {
+    let offset = 54 + (height - 1 - y) * stride
     for (let x = 0; x < width; x += 1) {
-      const pixel = pixels[(y * width + x) * 2] | (pixels[(y * width + x) * 2 + 1] << 8)
-      const red = ((pixel >> 11) & 31) * 255 / 31
-      const green = ((pixel >> 5) & 63) * 255 / 63
-      const blue = (pixel & 31) * 255 / 31
-      const offset = 54 + (height - 1 - y) * stride + x * 3
-      image[offset] = blue
-      image[offset + 1] = green
-      image[offset + 2] = red
+      const pixel = pixels[source] | (pixels[source + 1] << 8)
+      image[offset] = BLUE5[pixel & 31]
+      image[offset + 1] = GREEN6[(pixel >> 5) & 63]
+      image[offset + 2] = RED5[(pixel >> 11) & 31]
+      source += 2
+      offset += 3
     }
   }
   return image.buffer
 }
+
+const RED5 = Uint8Array.from({ length: 32 }, (_, value) => Math.round(value * 255 / 31))
+const GREEN6 = Uint8Array.from({ length: 64 }, (_, value) => Math.round(value * 255 / 63))
+const BLUE5 = RED5
 
 /** data URI 在真机上可能被图片组件拒绝，改写到本地临时文件再用路径显示。 */
 function writeThumbnail(data) {

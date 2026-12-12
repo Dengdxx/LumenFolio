@@ -1,10 +1,20 @@
 const workspace = require("../../frame/workspace")
 const { formatBytes, inspectFirmware } = require("../../frame/protocol")
 const firmwareCloud = require("../../frame/firmware")
+const { wifiSummary, wifiFailure, validationError, pollWifi, activateWifi } = require("../../frame/wifi")
 
 Page({
   data: {
     connected: false,
+    connectionKind: "",
+    connectionLabel: "",
+    wifi: null,
+    wifiSummary: "",
+    wifiSsid: "",
+    wifiPassword: "",
+    wifiBusy: false,
+    wifiError: "",
+    wifiMessage: "",
     files: [],
     selected: "",
     version: "",
@@ -16,19 +26,125 @@ Page({
 
   onShow() {
     const session = workspace.current()
+    const connectionKind = session ? session.link.kind : ""
+    this.setData({ connected: Boolean(session), connectionKind, connectionLabel: session ? session.label() : "" })
     if (!session) {
-      this.setData({ connected: false, error: "" })
+      this.setData({ error: "", wifi: null, wifiSummary: "", wifiError: "", wifiMessage: "" })
       return
     }
-    this.setData({ connected: true })
     this.loadCloud()
+    if (connectionKind === "bluetooth") this.loadWifi()
+    else this.setData({ wifi: null, wifiSummary: "", wifiError: "", wifiMessage: "" })
+  },
+
+  onHide() {
+    this.wifiToken = (this.wifiToken || 0) + 1
   },
 
   goConnect() {
     wx.switchTab({ url: "/pages/connect/index" })
   },
 
+  async loadWifi() {
+    const session = workspace.current()
+    if (!session || session.link.kind !== "bluetooth") return
+    try {
+      const wifi = await session.wifiStatus()
+      this.setData({
+        wifi,
+        wifiSummary: wifiSummary(wifi),
+        wifiSsid: wifi.ssid || "",
+        wifiError: "",
+      })
+    } catch (error) {
+      this.setData({ wifi: null, wifiSummary: "", wifiError: error.message || "读取相框 Wi-Fi 失败" })
+    }
+  },
+
+  editWifiSsid(event) {
+    this.setData({ wifiSsid: event.detail.value, wifiError: "" })
+  },
+
+  editWifiPassword(event) {
+    this.setData({ wifiPassword: event.detail.value, wifiError: "" })
+  },
+
+  async saveWifi() {
+    const session = workspace.current()
+    if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy || this.data.busy) return
+    const ssid = this.data.wifiSsid.trim()
+    const password = this.data.wifiPassword
+    const invalid = validationError(ssid, password)
+    if (invalid) {
+      this.setData({ wifiError: invalid })
+      return
+    }
+    const token = (this.wifiToken = (this.wifiToken || 0) + 1)
+    this.setData({ wifiBusy: true, wifiError: "", wifiMessage: "正在保存…" })
+    try {
+      await session.configureWifi(ssid, password)
+      if (token !== this.wifiToken) return
+      this.setData({ wifiMessage: "已保存，相框正在连接…", wifiError: "" })
+      let lastStatus = null
+      const status = await pollWifi(
+        session,
+        (next) => {
+          lastStatus = next
+          this.setData({ wifi: next, wifiSummary: wifiSummary(next) })
+        },
+        { cancelled: () => token !== this.wifiToken },
+      )
+      if (token !== this.wifiToken) return
+      if (status && status.connected) {
+        this.setData({
+          wifiError: "",
+          wifiMessage: `相框已连上 ${status.ssid}${status.ip ? " · " + status.ip : ""}，正在切换到 Wi-Fi…`,
+        })
+        try {
+          const next = await activateWifi(status.ip)
+          if (token !== this.wifiToken) return
+          this.setData({ connectionKind: "wifi", connectionLabel: next.label(), wifiMessage: "" })
+          wx.showToast({ title: "已切换到 Wi-Fi", icon: "success" })
+        } catch (error) {
+          if (token === this.wifiToken) this.setData({ wifiMessage: "", wifiError: error.message })
+        }
+        return
+      }
+      this.setData({
+        wifiMessage: "",
+        wifiError: wifiFailure(status || lastStatus, { timedOut: !status }),
+      })
+    } catch (error) {
+      if (token === this.wifiToken) this.setData({ wifiError: error.message || "保存 Wi-Fi 失败" })
+    } finally {
+      this.setData({ wifiBusy: false })
+    }
+  },
+
+  async switchToWifi() {
+    const session = workspace.current()
+    const wifi = this.data.wifi
+    if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy) return
+    if (!wifi || !wifi.ip) {
+      this.setData({ wifiError: "相框还没有上报 Wi-Fi IP" })
+      return
+    }
+    const token = (this.wifiToken = (this.wifiToken || 0) + 1)
+    this.setData({ wifiBusy: true, wifiError: "", wifiMessage: "正在切换到 Wi-Fi…" })
+    try {
+      const next = await activateWifi(wifi.ip)
+      if (token !== this.wifiToken) return
+      this.setData({ connectionKind: "wifi", connectionLabel: next.label(), wifiMessage: "" })
+      wx.showToast({ title: "已切换到 Wi-Fi", icon: "success" })
+    } catch (error) {
+      if (token === this.wifiToken) this.setData({ wifiMessage: "", wifiError: error.message })
+    } finally {
+      this.setData({ wifiBusy: false })
+    }
+  },
+
   async loadCloud() {
+    if (this.data.busy || this.data.wifiBusy) return
     if (!firmwareCloud.cloudReady()) {
       this.setData({ cloud: "当前微信没有云开发能力，可以改从手机文件选择固件。" })
       return
@@ -48,6 +164,7 @@ Page({
   },
 
   async chooseCloud(event) {
+    if (this.data.busy || this.data.wifiBusy) return
     const file = this.data.files.find((item) => item.fileID === event.currentTarget.dataset.id)
     if (!file) return
     this.setData({ busy: true, error: "", progress: "正在下载固件…" })
@@ -62,6 +179,7 @@ Page({
   },
 
   chooseLocal() {
+    if (this.data.busy || this.data.wifiBusy) return
     wx.chooseMessageFile({
       count: 1,
       type: "file",
@@ -90,7 +208,7 @@ Page({
   },
 
   confirmUpgrade() {
-    if (!this.image) return
+    if (!this.image || this.data.wifiBusy) return
     wx.showModal({
       title: "确认升级",
       content: `升级到 ${this.data.version}。升级期间保持相框供电和小程序打开。`,
@@ -100,6 +218,7 @@ Page({
   },
 
   async upgrade() {
+    if (this.data.wifiBusy) return
     const session = workspace.current()
     this.setData({ busy: true, error: "" })
     try {

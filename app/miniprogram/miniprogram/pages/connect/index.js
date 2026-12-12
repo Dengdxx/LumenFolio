@@ -1,6 +1,7 @@
 const { FrameSession, rememberAddress, rememberedAddress } = require("../../frame/session")
 const { watchFrames } = require("../../frame/link")
 const workspace = require("../../frame/workspace")
+const { wifiSummary, wifiFailure, validationError, pollWifi, activateWifi } = require("../../frame/wifi")
 
 function targetLabel(value) {
   const trimmed = String(value || "").trim()
@@ -19,6 +20,15 @@ Page({
     error: "",
     connected: false,
     currentLabel: "",
+    currentKind: "",
+    wifi: null,
+    wifiSummary: "",
+    wifiLoading: false,
+    wifiBusy: false,
+    wifiSsid: "",
+    wifiPassword: "",
+    wifiError: "",
+    wifiMessage: "",
     keyboardBottom: 0,
   },
 
@@ -29,10 +39,13 @@ Page({
 
   onShow() {
     const current = workspace.current()
+    const currentKind = current && current.link.kind === "bluetooth" ? "bluetooth" : ""
     this.setData({
       connected: Boolean(current),
       currentLabel: current ? current.label() : "",
+      currentKind,
     })
+    if (currentKind) this.loadDeviceWifi()
   },
 
   choose(event) {
@@ -43,7 +56,8 @@ Page({
   },
 
   closeSheet() {
-    if (this.data.busy) return
+    if (this.data.busy || this.data.wifiBusy) return
+    this.wifiToken = (this.wifiToken || 0) + 1
     this.stopWatch()
     this.setData({ step: "", error: "", message: "", keyboardBottom: 0 })
   },
@@ -83,8 +97,123 @@ Page({
   },
 
   onHide() {
+    this.wifiToken = (this.wifiToken || 0) + 1
     this.stopWatch()
     if (this.data.keyboardBottom) this.setData({ keyboardBottom: 0 })
+  },
+
+  async loadDeviceWifi(reportError = false) {
+    const session = workspace.current()
+    if (!session || session.link.kind !== "bluetooth") return null
+    this.setData({ wifiLoading: true })
+    try {
+      const wifi = await session.wifiStatus()
+      this.setData({ wifi, wifiSummary: wifiSummary(wifi), wifiLoading: false })
+      return wifi
+    } catch (error) {
+      console.log("[wifi] status failed", error.message || error)
+      const message = error.message || "读取相框 Wi-Fi 失败"
+      this.setData({
+        wifiSummary: message.includes("暂不支持") ? "固件暂不支持" : "读取失败",
+        wifiLoading: false,
+        wifiError: reportError ? message : "",
+      })
+      return null
+    }
+  },
+
+  async openDeviceWifi() {
+    this.setData({
+      step: "deviceWifi",
+      wifiError: "",
+      wifiMessage: "",
+      wifiPassword: "",
+      keyboardBottom: 0,
+    })
+    const wifi = await this.loadDeviceWifi(true)
+    if (wifi) this.setData({ wifiSsid: wifi.ssid || "" })
+  },
+
+  editWifiSsid(event) {
+    this.setData({ wifiSsid: event.detail.value, wifiError: "" })
+  },
+
+  editWifiPassword(event) {
+    this.setData({ wifiPassword: event.detail.value, wifiError: "" })
+  },
+
+  async saveDeviceWifi() {
+    const session = workspace.current()
+    if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy) return
+    const ssid = this.data.wifiSsid.trim()
+    const password = this.data.wifiPassword
+    const invalid = validationError(ssid, password)
+    if (invalid) {
+      this.setData({ wifiError: invalid })
+      return
+    }
+    const token = (this.wifiToken = (this.wifiToken || 0) + 1)
+    this.setData({ wifiBusy: true, wifiError: "", wifiMessage: "正在保存…" })
+    try {
+      await session.configureWifi(ssid, password)
+      if (token !== this.wifiToken) return
+      this.setData({ wifiMessage: "已保存，相框正在连接…", wifiError: "" })
+      let lastStatus = null
+      const status = await pollWifi(
+        session,
+        (next) => {
+          lastStatus = next
+          this.setData({ wifi: next, wifiSummary: wifiSummary(next) })
+        },
+        { cancelled: () => token !== this.wifiToken },
+      )
+      if (token !== this.wifiToken) return
+      if (status && status.connected) {
+        this.setData({
+          wifiError: "",
+          wifiMessage: `相框已连上 ${status.ssid}${status.ip ? " · " + status.ip : ""}，正在切换到 Wi-Fi…`,
+        })
+        try {
+          const next = await activateWifi(status.ip)
+          if (token !== this.wifiToken) return
+          this.setData({ connected: true, currentKind: "wifi", currentLabel: next.label(), step: "", wifiMessage: "" })
+          wx.showToast({ title: "已切换到 Wi-Fi", icon: "success" })
+        } catch (error) {
+          if (token === this.wifiToken) this.setData({ wifiMessage: "", wifiError: error.message })
+        }
+        return
+      }
+      this.setData({
+        wifiMessage: "",
+        wifiError: wifiFailure(status || lastStatus, { timedOut: !status }),
+      })
+    } catch (error) {
+      if (token === this.wifiToken) this.setData({ wifiError: error.message || "保存 Wi-Fi 失败" })
+    } finally {
+      this.setData({ wifiBusy: false })
+    }
+  },
+
+  async switchDeviceWifi() {
+    const session = workspace.current()
+    const wifi = this.data.wifi
+    if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy) return
+    if (!wifi || !wifi.ip) {
+      this.setData({ wifiError: "相框还没有上报 Wi-Fi IP" })
+      return
+    }
+    const token = (this.wifiToken = (this.wifiToken || 0) + 1)
+    this.setData({ wifiBusy: true, wifiError: "", wifiMessage: "正在切换到 Wi-Fi…" })
+    try {
+      const next = await activateWifi(wifi.ip)
+      if (token !== this.wifiToken) return
+      this.setData({ connected: true, currentKind: "wifi", currentLabel: next.label(), step: "", wifiMessage: "" })
+      wx.showToast({ title: "已切换到 Wi-Fi", icon: "success" })
+    } catch (error) {
+      if (token === this.wifiToken) this.setData({ wifiMessage: "", wifiError: error.message })
+    } finally {
+      this.setData({ wifiBusy: false })
+    }
   },
 
   async refresh() {

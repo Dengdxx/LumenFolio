@@ -1,11 +1,5 @@
 <view class="page stack">
-  <view class="top-bar">
-    <brand-mark size="bar" />
-    <view class="top-actions">
-      <button class="pill-action blue" bindtap="openGallery" wx:if="{{connected}}">图库</button>
-      <button class="pill-action" bindtap="changeConnection">更换连接</button>
-    </view>
-  </view>
+  <status-info />
 
   <view class="hero-header">
     <view class="grow">

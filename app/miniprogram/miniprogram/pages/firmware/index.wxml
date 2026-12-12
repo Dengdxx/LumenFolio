@@ -1,22 +1,96 @@
 <view class="page stack">
-  <view class="top-bar">
-    <brand-mark size="bar" />
-    <button class="pill-action blue" wx:if="{{connected}}" bindtap="loadCloud" disabled="{{busy}}">刷新云端</button>
-    <button class="pill-action mint" wx:else bindtap="goConnect">连接相框</button>
-  </view>
+  <status-info />
 
   <view class="hero-header">
     <view class="grow">
-      <view class="hero-title">固件升级</view>
-      <view class="hero-subtitle">云端或本地 LumenFolio.bin · 相框重启后自动确认新固件</view>
+      <view class="hero-title">设置</view>
+      <view class="hero-subtitle">相框 Wi-Fi 配网 · 云端或本地固件升级</view>
     </view>
+  </view>
+
+  <view class="section-head">
+    <view class="section-title">相框联网</view>
+    <view class="section-meta">{{connectionKind === 'bluetooth' ? '蓝牙配网' : (connectionKind === 'wifi' ? '当前 Wi-Fi' : '未连接')}}</view>
+  </view>
+
+  <view class="panel-card stack" wx:if="{{connectionKind === 'bluetooth'}}">
+    <view class="row-between">
+      <view class="heading">设备 Wi-Fi</view>
+      <view class="badge {{wifi && wifi.connected ? 'online' : ''}}">{{wifi ? (wifi.connected ? '已连接' : '未连接') : '读取中'}}</view>
+    </view>
+    <view class="wifi-status" wx:if="{{wifi}}">
+      <view class="wifi-status-title">{{wifi.ssid || '—'}}</view>
+      <view class="muted" wx:if="{{wifi.ip}}">IP {{wifi.ip}}</view>
+      <view class="muted" wx:if="{{wifi.reason}}">状态：{{wifiSummary}}</view>
+    </view>
+    <input
+      class="field"
+      placeholder-class="field-placeholder"
+      value="{{wifiSsid}}"
+      placeholder="Wi-Fi 名称（SSID）"
+      adjust-position="{{false}}"
+      cursor-spacing="0"
+      bindinput="editWifiSsid"
+      disabled="{{wifiBusy}}"
+    />
+    <input
+      class="field"
+      password="{{true}}"
+      placeholder-class="field-placeholder"
+      value="{{wifiPassword}}"
+      placeholder="密码（开放网络留空）"
+      adjust-position="{{false}}"
+      cursor-spacing="0"
+      bindinput="editWifiPassword"
+      disabled="{{wifiBusy}}"
+    />
+    <view class="muted">只支持 2.4GHz。保存后相框会自动重连；手机也要连到同一 Wi-Fi，才能用 Wi-Fi 上传整帧。</view>
+    <view class="error-banner" wx:if="{{wifiError}}">{{wifiError}}</view>
+    <view class="notice-banner" wx:if="{{wifiMessage}}">{{wifiMessage}}</view>
+    <button class="task-bar tone-mint" bindtap="saveWifi" disabled="{{wifiBusy || busy || !wifiSsid}}">
+      <view class="check-circle solid">
+        <view class="line-icon sm icon-wifi"></view>
+      </view>
+      <view class="task-content">
+        <view class="task-meta">{{wifiBusy ? '正在保存…' : '保存后相框自动重连'}}</view>
+        <view class="task-title">保存并连接</view>
+      </view>
+      <view class="task-pill">保存</view>
+    </button>
+    <button class="task-bar tone-blue" wx:if="{{wifi && wifi.connected && wifi.ip}}" bindtap="switchToWifi" disabled="{{wifiBusy || busy}}">
+      <view class="check-circle solid">
+        <view class="line-icon sm icon-wifi"></view>
+      </view>
+      <view class="task-content">
+        <view class="task-meta">无需再输入 IP 或端口</view>
+        <view class="task-title">切换到 Wi-Fi {{wifi.ip}}</view>
+      </view>
+      <view class="task-pill">切换</view>
+    </button>
+  </view>
+
+  <view class="panel-card stack" wx:elif="{{connectionKind === 'wifi'}}">
+    <view class="heading">当前通过 Wi-Fi 连接</view>
+    <view class="muted">当前地址：{{connectionLabel}}</view>
+    <view class="muted">修改相框 Wi-Fi 需要先切到蓝牙，避免改网后当前 Wi-Fi 会话立即中断。</view>
+    <button class="primary" bindtap="goConnect">去连接页用蓝牙连接</button>
+  </view>
+
+  <view class="panel-card stack" wx:else>
+    <view class="heading">尚未连接相框</view>
+    <view class="muted">先用蓝牙连接相框，才能修改它连接的 Wi-Fi。</view>
+    <button class="primary" bindtap="goConnect">前往连接相框</button>
+  </view>
+
+  <view class="section-head">
+    <view class="section-title">固件升级</view>
+    <view class="section-meta">无线 OTA</view>
   </view>
 
   <view class="panel-card empty-card stack" wx:if="{{!connected}}">
     <view class="line-icon icon-flash"></view>
-    <view class="heading">尚未连接相框</view>
-    <view class="muted">先通过 Wi-Fi 或蓝牙连接相框，即可下载云端或本地固件进行无线 OTA 升级。</view>
-    <button class="primary" bindtap="goConnect">前往连接相框</button>
+    <view class="heading">尚未连接，暂时不能升级</view>
+    <view class="muted">连接相框后，可下载云端或本地固件进行无线 OTA 升级。</view>
   </view>
 
   <block wx:if="{{connected}}">

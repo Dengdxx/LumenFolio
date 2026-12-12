@@ -16,9 +16,6 @@
   "themeLocation": "theme.json",
   "style": "v2",
   "lazyCodeLoading": "requiredComponents",
-  "usingComponents": {
-    "brand-mark": "/components/brand/index"
-  },
   "tabBar": {
     "color": "@tabColor",
     "selectedColor": "@tabSelectedColor",
@@ -45,16 +42,13 @@
       },
       {
         "pagePath": "pages/firmware/index",
-        "text": "固件",
+        "text": "设置",
         "iconPath": "@tabIconFirmware",
         "selectedIconPath": "@tabSelectedIconFirmware"
       }
     ]
   },
   "permission": {
-    "scope.bluetooth": {
-      "desc": "用于连接正在广播的 LumenFolio 相框"
-    },
     "scope.userLocation": {
       "desc": "Android 发现蓝牙设备需要定位权限"
     }

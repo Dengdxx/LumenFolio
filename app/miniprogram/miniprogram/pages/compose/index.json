@@ -1,1 +1,6 @@
-{ "navigationBarTitleText": "取景", "usingComponents": {} }
+{
+  "navigationBarTitleText": "取景",
+  "usingComponents": {
+    "status-info": "/components/status/index"
+  }
+}
