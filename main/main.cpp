@@ -37,6 +37,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "status.h"
+#include "wifi_config.h"
 #ifdef LUMEN_EPD_SELF_TEST
 #include "epd_self_test.h"
 #endif
@@ -197,13 +198,18 @@ void env_task(void *)
     }
 }
 
-/** @brief 把 back buffer 刷上屏；刷新期间点亮刷屏灯语。 */
+/** @brief 显示任务从读图到刷屏结束期间保持黄色慢闪。 */
+class DisplayBusyLight {
+public:
+    DisplayBusyLight() { led_state_set(LED_STATE_EPD_BUSY, true); }
+    ~DisplayBusyLight() { led_state_set(LED_STATE_EPD_BUSY, false); }
+};
+
+/** @brief 把 back buffer 刷上屏；刷屏灯语由 display_task 统一管理。 */
 bool present_back(const char *what, uint32_t transfer_id = 0)
 {
-    led_state_set(LED_STATE_EPD_BUSY, true);
     update_transfer(transfer_id, transfer_stage::spi, "正在向面板发送画面");
     const esp_err_t err = epd_fb_present(transfer_id != 0 ? transfer_refresh_started : nullptr, &transfer_id);
-    led_state_set(LED_STATE_EPD_BUSY, false);
     if (err != ESP_OK) {
         ESP_LOGE(kTag, "刷屏失败：%s", esp_err_to_name(err));
         led_event_post(LED_EV_ANOMALY, 0);
@@ -520,6 +526,10 @@ void display_task(void *)
         const int count = board_sd_frame_count();
         s_frame_count = count;
         s_display_state = display_state::busy;
+        const DisplayBusyLight busy_light;
+        if (picked.transfer_id != 0) {
+            update_transfer(picked.transfer_id, transfer_stage::spi, "正在读取并准备画面");
+        }
 
         // 同一批选图只刷最后一张，原地重刷仍读取选中的来源。
         if (picked.cmd != display_cmd::refresh ||
@@ -728,6 +738,12 @@ void app_describe(char *buf, size_t size)
            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
 }
 
+/** @brief OTA 组件不依赖灯语模块，通过这个回调点亮对应通道的传输灯。 */
+extern "C" void ota_transfer_light(bool on, bool bluetooth)
+{
+    led_state_set(bluetooth ? LED_STATE_BLE_XFER : LED_STATE_WIFI_XFER, on);
+}
+
 extern "C" void app_main(void)
 {
     // 深睡会锁住一部分脚的保持位，开机第一件事先解开，否则 LED / ADC_CTL 可能一直是死的。
@@ -766,6 +782,7 @@ extern "C" void app_main(void)
     if (led != ESP_OK) {
         ESP_LOGW(kTag, "LED 不可用：%s，继续运行", esp_err_to_name(led));
     }
+    otaServiceSetTransferLight(ota_transfer_light);
 
     // 必须先于 nvs_flash_init()：待确认镜像遇到 NVS 错误时不能擦除，
     // 否则回滚回去的旧镜像会丢数据。
@@ -813,6 +830,10 @@ extern "C" void app_main(void)
     const esp_err_t browse = app_register_frame_browse();
     if (browse != ESP_OK) {
         ESP_LOGE(kTag, "画面浏览接口注册失败：%s", esp_err_to_name(browse));
+    }
+    const esp_err_t wifi_config = app_register_wifi_config();
+    if (wifi_config != ESP_OK) {
+        ESP_LOGE(kTag, "Wi-Fi 配置接口注册失败：%s", esp_err_to_name(wifi_config));
     }
     board_ble_resume_update(otaServicePendingVerification());
 

@@ -79,6 +79,24 @@ typedef int (*otaStatusExtra_t)(char *buf, size_t size);
 void otaServiceSetStatusExtra(otaStatusExtra_t extra);
 
 /**
+ * @brief 大包传输灯语回调。
+ *
+ * @param[in] on        true 表示开始传输，false 表示结束。
+ * @param[in] bluetooth true 表示请求来自 BLE 回环，false 表示来自局域网。
+ */
+typedef void (*otaTransferLight_t)(bool on, bool bluetooth);
+
+/**
+ * @brief 注册 OTA 上传期间的传输灯语回调。
+ *
+ * 回调在 HTTP 任务里同步执行，只允许做点灯这类非阻塞操作。未注册时 OTA
+ * 上传不点亮传输灯。
+ *
+ * @param[in] light 回调；传 NULL 取消注册。
+ */
+void otaServiceSetTransferLight(otaTransferLight_t light);
+
+/**
  * @brief 在 OTA 的 HTTP 服务上再挂一个路由。
  *
  * 设备只有这一个 HTTP 服务，屏幕控制之类的小接口挂在同一端口上，不必再开一个。

@@ -12,6 +12,7 @@
 #include "esp_timer.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
+#include "board_wifi.h"
 #include "led_fsm.h"
 #include "lwip/sockets.h"
 #include "nimble/nimble_port.h"
@@ -32,8 +33,7 @@ constexpr uint16_t kPreferredMtu = 517;
 constexpr size_t kAttributeMax = 512;
 constexpr long kSocketTimeoutUs = 500000;
 constexpr char kOtaUpload[] = "POST /ota ";
-constexpr char kImageUpload[] = "POST /frame ";
-constexpr char kImageTransfer[] = "POST /frame/transfer";
+constexpr size_t kRequestPrefixMax = 32;
 
 // NimBLE 接收 UUID 的小端字节序。
 const ble_uuid128_t kService = BLE_UUID128_INIT(0x01, 0xac, 0x5e, 0xb2, 0x79, 0x5c, 0xc4, 0x89,
@@ -49,6 +49,7 @@ enum : uint8_t { kWait = 0, kBytes = 1, kEnd = 2, kSocketError = 3 };
 std::mutex s_init_mutex;
 bool s_started;
 std::atomic<bool> s_stopping;
+std::atomic<bool> s_suppress_advertising;
 std::atomic<uint32_t> s_awake_until_s;
 RTC_NOINIT_ATTR uint32_t s_resume_marker;
 
@@ -61,9 +62,8 @@ uint8_t s_addr_type;
 uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
 int s_socket = -1;
 uint8_t s_read_state = kEnd;
-char s_request_prefix[sizeof(kImageTransfer) - 1];
+char s_request_prefix[kRequestPrefixMax];
 size_t s_prefix_size;
-bool s_image_upload;
 
 void keep_awake()
 {
@@ -78,10 +78,6 @@ void close_socket(uint8_t result = kEnd)
     }
     s_read_state = result;
     s_prefix_size = 0;
-    if (s_image_upload) {
-        s_image_upload = false;
-        led_state_set(LED_STATE_BLE_XFER, false);
-    }
 }
 
 bool wait_writable()
@@ -136,11 +132,6 @@ void observe_request(const uint8_t *data, size_t size)
     if (starts_with(kOtaUpload, sizeof(kOtaUpload) - 1)) {
         s_resume_marker = kResumeMarker;
         s_prefix_size = sizeof(s_request_prefix);
-    } else if (starts_with(kImageUpload, sizeof(kImageUpload) - 1) ||
-               starts_with(kImageTransfer, sizeof(kImageTransfer) - 1)) {
-        s_image_upload = true;
-        s_prefix_size = sizeof(s_request_prefix);
-        led_state_set(LED_STATE_BLE_XFER, true);
     }
 }
 
@@ -238,7 +229,8 @@ int on_gap_event(ble_gap_event *event, void *);
 
 void update_advertising()
 {
-    const bool waiting = !s_stopping && s_synced && s_conn == BLE_HS_CONN_HANDLE_NONE &&
+    const bool waiting = !s_stopping && !s_suppress_advertising.load() && s_synced &&
+                         s_conn == BLE_HS_CONN_HANDLE_NONE &&
                          esp_timer_get_time() < s_window_until_us;
     if (!waiting) {
         if (s_synced && ble_gap_adv_active()) ble_gap_adv_stop();
@@ -291,11 +283,18 @@ int on_gap_event(ble_gap_event *event, void *)
             led_event_post(LED_EV_BLE_CONNECTED, 0);
         }
         break;
-    case BLE_GAP_EVENT_DISCONNECT:
+    case BLE_GAP_EVENT_DISCONNECT: {
         close_socket();
         s_conn = BLE_HS_CONN_HANDLE_NONE;
+        lumenfolio::board_wifi::status_t status = {};
+        board_wifi_get_status(&status);
+        if (status.connected) {
+            s_suppress_advertising.store(true);
+            led_event_post(LED_EV_WIFI_CONNECTED, 0);
+        }
         update_advertising();
         break;
+    }
     case BLE_GAP_EVENT_ADV_COMPLETE:
         update_advertising();
         break;
@@ -332,6 +331,7 @@ void expire_window(ble_npl_event *)
 void open_window(ble_npl_event *)
 {
     if (s_stopping) return;
+    s_suppress_advertising.store(false);
     s_window_until_us = esp_timer_get_time() + kWindowMs * 1000LL;
     keep_awake();
     ble_npl_callout_reset(&s_window_timer, ble_npl_time_ms_to_ticks32(kWindowMs));

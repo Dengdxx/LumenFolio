@@ -25,6 +25,8 @@ static httpd_handle_t server;
 static unsigned char uploadBuffer[4096];
 /** 运行状态附加字段提供者，未注册时为 NULL。启动阶段单线程写入，之后只读。 */
 static otaStatusExtra_t statusExtraProvider;
+/** OTA 大包传输灯语回调，未注册时为 NULL。 */
+static otaTransferLight_t transferLight;
 
 /**
  * @brief 返回 OTA 阶段名，用于 JSON 状态输出。
@@ -168,6 +170,7 @@ static esp_err_t upload(httpd_req_t *request)
 #endif
     }
     const int64_t deadline = esp_timer_get_time() + (loopback ? 900LL : 120LL) * 1000000;
+    if (transferLight != NULL) transferLight(true, loopback);
     while (remaining) {
         if (esp_timer_get_time() >= deadline) { error = ESP_ERR_TIMEOUT; break; }
         const size_t count = remaining < sizeof(uploadBuffer) ? remaining : sizeof(uploadBuffer);
@@ -183,11 +186,13 @@ static esp_err_t upload(httpd_req_t *request)
     if (error == ESP_OK) error = otaUpdateFinish();
     if (error != ESP_OK) {
         otaUpdateAbort(error);
+        if (transferLight != NULL) transferLight(false, loopback);
         char message[96];
         snprintf(message, sizeof(message), "OTA failed: %s. Check /ota/status before retrying.", esp_err_to_name(error));
         return failRequest(request, error == ESP_ERR_TIMEOUT ? "408 Request Timeout" : "422 Unprocessable Content",
                            message);
     }
+    if (transferLight != NULL) transferLight(false, loopback);
     httpd_resp_set_status(request, "202 Accepted");
     httpd_resp_set_hdr(request, "Connection", "close");
     // 一秒后后台重启，即使这份最终答复丢失，OTA 客户端也可重连读取实际状态。
@@ -246,11 +251,11 @@ esp_err_t otaServiceStart(void)
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = OTA_HTTP_PORT;
     config.core_id = OTA_TASK_CORE;
-    config.task_priority = 2;
+    config.task_priority = 5;
     config.stack_size = 6144;
     config.max_open_sockets = 3;
-    // OTA 自己用掉 3 条路由，再留 10 条给设备控制类接口（屏幕刷新、翻页、深睡等）。
-    config.max_uri_handlers = 13;
+    // OTA 3 条、画面浏览 9 条、控制台 1 条、Wi-Fi 配置 2 条，再留余量。
+    config.max_uri_handlers = 18;
     /* 空闲连接可由新连接回收，避免 OTA 客户端断线后端口被长期占用。 */
     config.lru_purge_enable = true;
     esp_err_t error = httpd_start(&server, &config);
@@ -270,6 +275,7 @@ esp_err_t otaServiceStart(void)
 void otaServiceReady(void) { otaUpdateSetReady(); }
 bool otaServicePendingVerification(void) { return otaUpdatePendingVerification(); }
 void otaServiceSetStatusExtra(otaStatusExtra_t extra) { statusExtraProvider = extra; }
+void otaServiceSetTransferLight(otaTransferLight_t light) { transferLight = light; }
 esp_err_t otaServiceRegisterHandler(const httpd_uri_t *uri)
 {
     if (server == NULL || uri == NULL) {

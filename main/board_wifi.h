@@ -11,14 +11,24 @@
  */
 #pragma once
 
+#include <stdbool.h>
+
 #include "esp_err.h"
 
 namespace lumenfolio::board_wifi {
 
-/** @brief 目标热点名。 */
-inline constexpr char kSsid[] = "smd";
-/** @brief 目标热点密码，WPA2 要求 8 位以上。 */
-inline constexpr char kPassword[] = "88888888";
+/** @brief 没有保存过配置时使用的兼容热点。 */
+inline constexpr char kDefaultSsid[] = "smd";
+inline constexpr char kDefaultPassword[] = "88888888";
+
+/** @brief 当前 Wi-Fi 配置与连接状态。密码永远不会出现在这里。 */
+struct status_t {
+    bool configured;
+    bool connected;
+    char ssid[33];
+    char ip[16];
+    int reason;
+};
 
 }  // namespace lumenfolio::board_wifi
 
@@ -33,3 +43,14 @@ inline constexpr char kPassword[] = "88888888";
  * @note 失败时调用方应继续运行：屏幕仍要能显示，不能因为连不上就停机。
  */
 esp_err_t board_wifi_start_sta();
+
+/**
+ * @brief 保存新热点并立即重连。
+ *
+ * SSID 为 1–32 字节；密码为 0（开放网络）或 8–63 字节。配置写入 NVS，
+ * 重启后继续生效。该函数不等待 DHCP，连接结果用 board_wifi_get_status() 查询。
+ */
+esp_err_t board_wifi_configure(const char *ssid, const char *password);
+
+/** @brief 复制当前配置与连接状态；密码不会返回。 */
+void board_wifi_get_status(lumenfolio::board_wifi::status_t *out);

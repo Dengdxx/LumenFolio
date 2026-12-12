@@ -12,6 +12,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "ota_service.h"
+#include "transfer_light.h"
 
 namespace {
 
@@ -65,25 +66,24 @@ esp_err_t open_frame(frame_reader &reader, const char *id)
     return artifacts_frame_size(reader.inbox, &reader.size);
 }
 
-constexpr size_t kThumbScale = 10;
-constexpr size_t kThumbWidth = EPD_FRAME_WIDTH / kThumbScale;
-constexpr size_t kThumbHeight = EPD_FRAME_HEIGHT / kThumbScale;
-constexpr size_t kThumbBytes = kThumbWidth * kThumbHeight * 2;
+constexpr size_t kThumbDefaultScale = 10;
 
-/** @brief 将每块 10×10 的墨水近似色平均，保留抖动混色，输出行优先小端 RGB565。 */
-bool make_thumbnail(const uint8_t *frame, uint8_t *out)
+/** @brief 将每块 scale×scale 的墨水近似色平均，保留抖动混色，输出行优先小端 RGB565。 */
+bool make_thumbnail(const uint8_t *frame, uint8_t *out, size_t scale)
 {
     // 与 app/pc/panel/panel.go 的 Preview 颜色一致，未使用的色码留零。
     constexpr uint8_t inks[16][3] = {
         {20, 20, 20}, {245, 245, 240}, {240, 200, 30}, {190, 30, 40}, {}, {25, 70, 170}, {30, 140, 60},
     };
-    constexpr unsigned area = kThumbScale * kThumbScale;
-    for (size_t y = 0; y < kThumbHeight; ++y) {
-        for (size_t x = 0; x < kThumbWidth; ++x) {
+    const size_t width = EPD_FRAME_WIDTH / scale;
+    const size_t height = EPD_FRAME_HEIGHT / scale;
+    const unsigned area = scale * scale;
+    for (size_t y = 0; y < height; ++y) {
+        for (size_t x = 0; x < width; ++x) {
             unsigned red = 0, green = 0, blue = 0;
-            for (size_t row = 0; row < kThumbScale; ++row) {
-                const uint8_t *pixels = frame + ((y * kThumbScale + row) * EPD_FRAME_WIDTH + x * kThumbScale) / 2;
-                for (size_t i = 0; i < kThumbScale / 2; ++i) {
+            for (size_t row = 0; row < scale; ++row) {
+                const uint8_t *pixels = frame + ((y * scale + row) * EPD_FRAME_WIDTH + x * scale) / 2;
+                for (size_t i = 0; i < scale / 2; ++i) {
                     const auto &hi = inks[pixels[i] >> 4];
                     const auto &lo = inks[pixels[i] & 0xf];
                     if (hi[0] == 0 || lo[0] == 0) {
@@ -204,6 +204,52 @@ bool receive_exact(httpd_req_t *request, uint8_t *data, size_t size)
     return true;
 }
 
+bool parse_size(const char *text, size_t *value)
+{
+    if (text == nullptr || *text == '\0') return false;
+    size_t parsed = 0;
+    for (const char *digit = text; *digit != '\0'; ++digit) {
+        if (*digit < '0' || *digit > '9') return false;
+        const size_t next = parsed * 10 + static_cast<size_t>(*digit - '0');
+        if (next < parsed) return false;
+        parsed = next;
+    }
+    *value = parsed;
+    return true;
+}
+
+/**
+ * @brief 跳过 wx.uploadFile 的 multipart 头，停在第一个文件字节。
+ *
+ * 小程序只上传一个名为 frame 的文件，所以在首个空行前最多读 1 KiB；
+ * 之后用自定义 X-Lumen-Frame-Bytes 精确读取帧体，不依赖尾部边界长度。
+ */
+bool receive_multipart_prefix(httpd_req_t *request, size_t *consumed)
+{
+    char prefix[1024];
+    size_t used = 0;
+    while (used < sizeof(prefix)) {
+        const int received = httpd_req_recv(request, prefix + used, 1);
+        if (received <= 0) return false;
+        ++used;
+        if (used >= 4 && memcmp(prefix + used - 4, "\r\n\r\n", 4) == 0) {
+            *consumed = used;
+            return true;
+        }
+    }
+    return false;
+}
+
+void drain_request(httpd_req_t *request, size_t remaining)
+{
+    while (remaining != 0) {
+        const size_t bytes = remaining < sizeof(s_chunk) ? remaining : sizeof(s_chunk);
+        const int received = httpd_req_recv(request, reinterpret_cast<char *>(s_chunk), bytes);
+        if (received <= 0) return;
+        remaining -= static_cast<size_t>(received);
+    }
+}
+
 /** @brief 复用 Flash 上传槽，最后写魔数，断线时清理已擦写的槽。 */
 esp_err_t save_inbox_upload(httpd_req_t *request, const uint8_t *header, size_t size)
 {
@@ -273,14 +319,22 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool tracked)
     if (httpd_req_get_hdr_value_len(request, "Transfer-Encoding") || !request->content_len) {
         return send_text(request, "411 Length Required", "需要固定的 Content-Length，不接受分块传输\n");
     }
-    if (request->content_len < EPD_FRAME_ZLIB_HEADER_BYTES ||
-        request->content_len > EPD_FRAME_MAX_BYTES) {
-        return send_text(request, "413 Content Too Large", "帧长度必须在 16 到 960012 字节之间\n");
-    }
-    char type[48] = {};
+    char type[64] = {};
     if (httpd_req_get_hdr_value_str(request, "Content-Type", type, sizeof(type)) != ESP_OK ||
-        strcmp(type, "application/octet-stream") != 0) {
-        return send_text(request, "415 Unsupported Media Type", "需要 application/octet-stream\n");
+        (strcmp(type, "application/octet-stream") != 0 && strncmp(type, "multipart/form-data", 19) != 0)) {
+        return send_text(request, "415 Unsupported Media Type", "需要原始字节或 multipart 上传\n");
+    }
+    const bool multipart = strncmp(type, "multipart/form-data", 19) == 0;
+    size_t frame_bytes = request->content_len;
+    if (multipart) {
+        char declared[16] = {};
+        if (httpd_req_get_hdr_value_str(request, "X-Lumen-Frame-Bytes", declared, sizeof(declared)) != ESP_OK ||
+            !parse_size(declared, &frame_bytes) || frame_bytes >= request->content_len) {
+            return send_text(request, "400 Bad Request", "multipart 上传缺少有效帧长度\n");
+        }
+    }
+    if (frame_bytes < EPD_FRAME_ZLIB_HEADER_BYTES || frame_bytes > EPD_FRAME_MAX_BYTES) {
+        return send_text(request, "413 Content Too Large", "帧长度必须在 16 到 960012 字节之间\n");
     }
     if (sd_name == nullptr && app_storage_transfer_pending(true)) {
         return send_text(request, "409 Conflict", "上一张上传画面仍在等待送屏\n");
@@ -289,14 +343,22 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool tracked)
         return send_text(request, "503 Service Unavailable", "SD 卡未挂载\n");
     }
 
+    const TransferLight transfer_light(request);
     const FrameTransfer transfer;
+    size_t prefix_bytes = 0;
+    if (multipart) {
+        if (!receive_multipart_prefix(request, &prefix_bytes) ||
+            frame_bytes > request->content_len - prefix_bytes) {
+            return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "multipart 帧体不完整");
+        }
+    }
     uint8_t header[EPD_FRAME_ZLIB_HEADER_BYTES];
     epd_frame_info_t info = {};
     if (!receive_exact(request, header, sizeof(header))) {
         return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "没有收到完整帧头");
     }
     if (epd_frame_parse_header(header, sizeof(header), &info) != ESP_OK ||
-        info.frame_bytes != request->content_len) {
+        info.frame_bytes != frame_bytes) {
         return send_text(request, "422 Unprocessable Content", "帧头或帧长度无效\n");
     }
     const esp_err_t err = sd_name == nullptr ? save_inbox_upload(request, header, info.frame_bytes)
@@ -320,6 +382,8 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool tracked)
     default:
         return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "画面没有写入");
     }
+
+    if (multipart) drain_request(request, request->content_len - prefix_bytes - frame_bytes);
 
     if (!tracked) {
         const bool queued = app_post_display(display_cmd::inbox) == ESP_OK;
@@ -543,6 +607,7 @@ esp_err_t handle_frame_download(httpd_req_t *request)
         return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "无法读取画面");
     }
 
+    const TransferLight transfer_light(request);
     httpd_resp_set_type(request, "application/octet-stream");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
     for (size_t offset = 0; offset < reader.size;) {
@@ -566,6 +631,8 @@ struct thumbnail_request {
     httpd_req_t *http;
     frame_source source;
     char id[BOARD_SD_FRAME_NAME_BYTES];
+    uint8_t scale;
+    transfer_light_t light;
 };
 
 QueueHandle_t s_thumb_queue;
@@ -573,6 +640,7 @@ QueueHandle_t s_thumb_queue;
 /** @brief 读取完整帧并发送小图，文件和 PSRAM 工作区不与其他请求共享。 */
 void send_thumbnail(const thumbnail_request &job)
 {
+    const TransferLight transfer_light(job.light);
     const bool from_sd = job.source == frame_source::sd;
     const auto *slot = from_sd ? nullptr : find_slot(job.id);
     if (!from_sd && slot == nullptr) {
@@ -596,12 +664,13 @@ void send_thumbnail(const thumbnail_request &job)
         httpd_resp_sendstr(job.http, "缩略图工作区不足\n");
     } else if (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_ARG) {
         httpd_resp_send_err(job.http, HTTPD_404_NOT_FOUND, "画面不存在");
-    } else if (err != ESP_OK || !make_thumbnail(pixels, scratch)) {
+    } else if (err != ESP_OK || !make_thumbnail(pixels, scratch, job.scale)) {
         httpd_resp_send_err(job.http, HTTPD_500_INTERNAL_SERVER_ERROR, "无法生成缩略图");
     } else {
+        const size_t bytes = (EPD_FRAME_WIDTH / job.scale) * (EPD_FRAME_HEIGHT / job.scale) * 2;
         httpd_resp_set_type(job.http, "application/octet-stream");
         httpd_resp_set_hdr(job.http, "Cache-Control", "no-store");
-        httpd_resp_send(job.http, reinterpret_cast<const char *>(scratch), kThumbBytes);
+        httpd_resp_send(job.http, reinterpret_cast<const char *>(scratch), bytes);
     }
     heap_caps_free(pixels);
 }
@@ -640,7 +709,17 @@ esp_err_t handle_frame_thumbnail(httpd_req_t *request)
     if (source == frame_source::invalid) {
         return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "需要有效的 source 和 id");
     }
-    thumbnail_request job{nullptr, source, {}};
+    uint8_t scale = kThumbDefaultScale;
+    char query[sizeof(encoded_id) + 64];
+    char scale_text[3] = {};
+    if (httpd_req_get_url_query_str(request, query, sizeof(query)) == ESP_OK &&
+        httpd_query_key_value(query, "scale", scale_text, sizeof(scale_text)) == ESP_OK) {
+        if (strcmp(scale_text, "2") == 0) scale = 2;
+        else if (strcmp(scale_text, "4") == 0) scale = 4;
+        else if (strcmp(scale_text, "10") == 0) scale = 10;
+        else return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "缩略图 scale 必须是 2、4 或 10");
+    }
+    thumbnail_request job{nullptr, source, {}, scale, transfer_light_channel(request)};
     if (strlen(id) >= sizeof(job.id)) {
         return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "画面不存在");
     }
