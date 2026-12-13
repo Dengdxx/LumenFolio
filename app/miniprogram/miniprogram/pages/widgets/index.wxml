@@ -26,10 +26,10 @@
     <view wx:if="{{playlistBusy}}" class="muted">正在同步天气设置…</view>
     <view class="panel-card stack" wx:if="{{playlist.weather}}">
       <view class="row-between">
-        <view class="row"><view class="line-icon sm icon-weather"></view><view class="heading">天气播报</view></view>
+        <view class="row"><view class="line-icon sm icon-weather"></view><view class="heading">天气</view></view>
         <switch color="#249970" checked="{{playlist.weather.enabled}}" disabled="{{playlistBusy || busy || !playlist.weather.configured}}" bindchange="toggleWeather" />
       </view>
-      <view class="muted">{{playlist.enabled ? '天气画报（weather.bin）可在图库调整顺序，展示时自动联网更新。' : '单独开启时，相框按展示时长更新天气。'}}</view>
+      <view class="muted">{{playlist.enabled ? '天气（weather.bin）可在图库调整顺序，展示时自动联网更新。' : '单独开启时，相框按展示时长更新天气。'}}</view>
       <block wx:if="{{playlist.weather.configured}}">
         <view class="field-group">
           <view class="field-label">展示时长</view>

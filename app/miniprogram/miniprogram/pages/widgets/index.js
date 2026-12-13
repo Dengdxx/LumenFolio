@@ -4,11 +4,30 @@ const workspace = require("../../frame/workspace")
 const widget = require("../../frame/widget")
 
 const types = [
-  { kind: "weather", name: "天气画报", hint: "实时天气与预报", tone: "tone-blue", icon: "icon-weather" },
+  { kind: "weather", name: "天气", hint: "实时天气与预报", tone: "tone-blue", icon: "icon-weather" },
   { kind: "calendar", name: "日历", hint: "每月自动翻页", tone: "tone-mint", icon: "icon-calendar" },
   { kind: "memo", name: "备忘录", hint: "记录日常与计划", tone: "tone-yellow", icon: "icon-note" },
   { kind: "countdown", name: "纪念日", hint: "正数已过 · 倒数未来", tone: "tone-coral", icon: "icon-countdown" },
 ]
+
+function weatherItem(playlist) {
+  const type = types.find((item) => item.kind === "weather")
+  const weather = playlist && playlist.weather
+  return {
+    kind: "weather",
+    id: "weather.bin",
+    title: type.name,
+    label: type.name,
+    hint: type.hint,
+    icon: type.icon,
+    rule: weather ? {
+      id: "weather.bin",
+      enabled: Boolean(weather.enabled),
+      minutes: weather.minutes,
+      label: durationLabel(weather.minutes),
+    } : null,
+  }
+}
 
 function describeDate(dateText) {
   const target = Math.floor(Date.parse(`${dateText}T00:00:00Z`) / 86400000)
@@ -63,12 +82,17 @@ Page({
     if (!session) return
     const ticket = this.listTicket = (this.listTicket || 0) + 1
     const items = []
+    let weatherPicture = null
     try {
       let after = ""
       do {
         const page = await session.pictures("sd", after)
         for (const picture of page.pictures) {
           const { id } = picture
+          if (String(id).toLowerCase() === "weather.bin") {
+            weatherPicture = picture
+            continue
+          }
           if (!/^LF-(calendar|(?:countdown|memo)-\d{13})\.bin$/.test(id)) continue
           if (session !== this.pageSession || ticket !== this.listTicket) return
           const model = await session.widget(id).catch((error) => {
@@ -83,6 +107,11 @@ Page({
         }
         after = page.next
       } while (after && session === this.pageSession && ticket === this.listTicket)
+      if (weatherPicture) {
+        const playlist = await session.playlist().catch(() => null)
+        if (session !== this.pageSession || ticket !== this.listTicket) return
+        items.unshift(weatherItem(playlist))
+      }
       if (session === this.pageSession && ticket === this.listTicket) {
         this.setData({ items })
         if (!this.pageHidden && session.link.kind === "bluetooth") session.prewarmWifi()
