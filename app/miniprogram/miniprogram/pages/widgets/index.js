@@ -1,4 +1,5 @@
 const { durationLabel, chooseDuration } = require("../../frame/duration")
+const { bmpFromThumb, writeThumbnail, removeFile } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
 const widget = require("../../frame/widget")
 
@@ -12,9 +13,10 @@ const types = [
 Page({
   data: {
     types, heading: "组件", kind: "", items: [], busy: false, connected: false,
-    title: "", body: "", date: "", editing: "", error: "", progress: "",
+    title: "", body: "", date: "", editing: "", editingRule: null, error: "", progress: "",
     playlist: null, playlistBusy: false, playlistError: "", weatherBusy: false,
     weatherError: "", weatherLabel: "", editingPlace: false, latitude: "", longitude: "",
+    weatherPreview: "", weatherPreviewLoading: false, weatherPreviewError: "",
   },
 
   onShow() {
@@ -29,11 +31,16 @@ Page({
   onHide() {
     this.pageSession = null
     this.playlistTicket = (this.playlistTicket || 0) + 1
+    this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
     clearTimeout(this.weatherTimer)
     clearTimeout(this.paintTimer)
   },
 
-  onUnload() { this.onHide() },
+  onUnload() {
+    this.onHide()
+    removeFile(this.weatherThumbPath)
+    this.weatherThumbPath = ""
+  },
 
   goConnect() { wx.switchTab({ url: "/pages/connect/index" }) },
 
@@ -47,7 +54,8 @@ Page({
       let after = ""
       do {
         const page = await session.pictures("sd", after)
-        for (const { id } of page.pictures) {
+        for (const picture of page.pictures) {
+          const { id } = picture
           if (!/^LF-(calendar|(?:countdown|memo)-\d{13})\.bin$/.test(id)) continue
           if (session !== this.pageSession || ticket !== this.listTicket) return
           const model = await session.widget(id).catch((error) => {
@@ -55,7 +63,10 @@ Page({
           })
           if (!model) continue
           const type = types.find((t) => t.kind === model.kind)
-          if (type) items.push({ ...model, id, label: type.name, icon: type.icon })
+          const rule = typeof picture.enabled === "boolean"
+            ? { id, enabled: picture.enabled, minutes: picture.minutes, label: durationLabel(picture.minutes) }
+            : null
+          if (type) items.push({ ...model, id, label: type.name, icon: type.icon, rule })
         }
         after = page.next
       } while (after && session === this.pageSession && ticket === this.listTicket)
@@ -67,7 +78,8 @@ Page({
 
   back() {
     clearTimeout(this.weatherTimer)
-    this.setData({ kind: "", heading: "组件", error: "", progress: "", editingPlace: false })
+    this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
+    this.setData({ kind: "", heading: "组件", error: "", progress: "", editingPlace: false, editingRule: null })
     this.loadItems()
   },
 
@@ -87,7 +99,7 @@ Page({
     const target = item ? item.target : widget.localDay() + 30
     this.setData({
       kind, heading: type.name, title: item ? item.title : (kind === "calendar" ? "月历" : type.name), body: item ? item.body : "",
-      editing: item ? item.id : "", error: "", progress: "",
+      editing: item ? item.id : "", editingRule: item && item.rule ? item.rule : null, error: "", progress: "",
       date: new Date(target * 86400000).toISOString().slice(0, 10),
     }, () => {
       if (kind === "weather") this.syncPlaylist()
@@ -135,7 +147,10 @@ Page({
       await session.saveWidget(frame, id, (sent, total) => {
         this.setData({ progress: sent >= total ? "等待相框上屏…" : `正在传输 ${Math.floor(sent * 100 / total)}%` })
       })
-      this.setData({ progress: "已更新相框，可在图库调整顺序与停留时间。" })
+      this.setData({
+        editingRule: this.data.editingRule || { id, enabled: true, minutes: 0, label: durationLabel(0) },
+        progress: "已更新相框，可在图库调整顺序与停留时间。",
+      })
     } catch (error) {
       this.setData({ error: error.message, progress: "" })
     } finally {
@@ -157,7 +172,10 @@ Page({
         editingPlace: false,
       })
       if (playlist.weather && playlist.weather.busy) this.watchWeather(session)
-      else this.setData({ weatherBusy: false })
+      else {
+        this.setData({ weatherBusy: false })
+        if (playlist.weather && playlist.weather.configured) this.loadWeatherPreview(session)
+      }
     } catch (error) {
       if (ticket === this.playlistTicket) this.setData({ playlistError: error.message, playlist: this.data.playlist })
     } finally {
@@ -229,10 +247,77 @@ Page({
         if (this.pageSession !== session || workspace.current() !== session) return
         this.setData({ "playlist.weather.status": weather.status, weatherBusy: Boolean(weather.busy) })
         if (weather.busy) this.watchWeather(session)
+        else this.loadWeatherPreview(session)
       } catch (error) {
         if (this.pageSession === session) this.setData({ weatherBusy: false, weatherError: error.message })
       }
     }, 2500)
+  },
+
+  async loadWeatherPreview(session = workspace.current()) {
+    if (!session || this.data.kind !== "weather") return
+    const ticket = this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
+    this.setData({ weatherPreviewLoading: true, weatherPreviewError: "" })
+    try {
+      const thumb = await session.thumbnail("sd", "weather.bin", 2, "rle")
+      const path = await writeThumbnail(bmpFromThumb(thumb.data, thumb.width, thumb.height))
+      if (this.weatherPreviewTicket !== ticket || this.pageSession !== session) {
+        removeFile(path)
+        return
+      }
+      const previous = this.weatherThumbPath
+      this.weatherThumbPath = path
+      this.setData({ weatherPreview: path, weatherPreviewLoading: false, weatherPreviewError: "" })
+      if (previous && previous !== path) removeFile(previous)
+    } catch (error) {
+      if (this.weatherPreviewTicket === ticket && this.pageSession === session) {
+        this.setData({ weatherPreviewLoading: false, weatherPreviewError: error.message || "暂无天气预览" })
+      }
+    }
+  },
+
+  async toggleWidgetRule(event) {
+    const session = workspace.current()
+    const rule = this.data.editingRule
+    if (!session || !rule || this.data.busy || this.data.playlistBusy) return
+    const enabled = Boolean(event.detail.value)
+    this.setData({ playlistBusy: true, error: "" })
+    try {
+      await session.playlist({ id: rule.id, enabled, minutes: rule.minutes })
+      if (session === workspace.current()) {
+        this.setData({ editingRule: { ...rule, enabled } })
+      }
+    } catch (error) {
+      if (session === workspace.current()) this.setData({ error: error.message, editingRule: rule })
+    } finally {
+      this.setData({ playlistBusy: false })
+    }
+  },
+
+  closeWidget() {
+    const id = this.data.editing
+    if (!id || this.data.busy || this.data.playlistBusy) return
+    wx.showModal({
+      title: "关闭组件",
+      content: `从相框关闭并移除「${this.data.title || this.data.heading}」？移除后可随时重新创建。`,
+      confirmText: "确认关闭",
+      success: (res) => { if (res.confirm) this.confirmCloseWidget(id) },
+    })
+  },
+
+  async confirmCloseWidget(id) {
+    const session = workspace.current()
+    if (!session) return
+    this.setData({ busy: true, error: "", progress: "" })
+    try {
+      await session.remove("sd", id)
+      wx.showToast({ title: "已从相框移除", icon: "none" })
+      this.back()
+    } catch (error) {
+      this.setData({ error: error.message || "移除失败" })
+    } finally {
+      this.setData({ busy: false })
+    }
   },
 
 })
