@@ -130,11 +130,13 @@ void draw_bulletin(uint8_t *pixels, const Bulletin &b, const uint8_t *font)
 {
     memset(pixels, 0x11, 960000);
     Canvas c{pixels, font};
-    char s[100];
-    c.rect(56, 46, 18, 64, Red);
-    c.text(96, 44, "天气播报", 68, Black);
-    c.text(399, 68, "LUMENFOLIO", 34, Blue);
-    c.center(941, 58, b.stamp, 46);
+    char s[128];
+    c.icon(90, 78, b.code ? b.code : 100, 34);
+    c.text(146, 44, "天气播报", 68, Black);
+    snprintf(s, sizeof(s), "更新时间 %s", b.stamp[0] ? b.stamp : "尚未更新");
+    const int stamp_size = c.text(0, 0, s, 42, Black, false) > 720 ? 34 : 42;
+    const int stamp_w = c.text(0, 0, s, stamp_size, Black, false);
+    c.text(1144 - stamp_w, 58 + (42 - stamp_size) / 2, s, stamp_size, Black);
     // 标题、室内、趋势和明日共用同一组版心与细分隔线。
     for (int y : {136, 657, 807, 1320, 1504}) c.rect(56, y, 1088, 4, Black);
     c.icon(317, 361, b.code, 188);
@@ -158,40 +160,56 @@ void draw_bulletin(uint8_t *pixels, const Bulletin &b, const uint8_t *font)
         low = std::min(low, b.forecast[i].temperature);
         high = std::max(high, b.forecast[i].temperature);
     }
-    int lastX = 0, lastY = 0;
-    // 六个等宽时间列显示实际小时，其余小时参与绘制区间内折线。
-    auto sample = [&](int index) { return (index * (b.hours - 1) + 2) / 5; };
-    int mark = 0;
-    for (int i = 0; i < b.hours; ++i) {
-        const auto &h = b.forecast[i];
-        const int left = std::max(mark - 1, 0);
-        int x = 136 + left * 928 / 5;
-        if (mark) x += (i - sample(left)) * 928 / (5 * (sample(mark) - sample(left)));
-        int y = 1018 - (2 * h.temperature - high - low) * 58 / std::max(4, high - low);
-        if (i) c.line(lastX, lastY, x, y, 4, Green);
-        c.disk(x, y, 9, Black);
-        lastX = x;
-        lastY = y;
-        if (i != sample(mark)) continue;
-        ++mark;
-        snprintf(s, sizeof(s), "%d°", h.temperature);
-        c.center(x, y - 54, s, 42);
-    }
-    for (int i = 0; i < 6; ++i) {
-        const auto &h = b.forecast[sample(i)];
-        int x = 136 + i * 928 / 5;
-        snprintf(s, sizeof(s), "%02d:00", h.hour);
-        c.center(x, 1101, s, 38);
-        c.icon(x, 1194, h.code, 44);
-        if (h.rain < 0) strcpy(s, "--"); else snprintf(s, sizeof(s), "%d%%", h.rain);
-        c.center(x, 1250, s, 38, Blue);
+    if (b.hours > 0) {
+        int px[24] = {}, py[24] = {};
+        // 六个等宽时间列显示实际小时，其余小时参与绘制区间内折线。
+        auto sample = [&](int index) { return (index * (b.hours - 1) + 2) / 5; };
+        int mark = 0;
+        for (int i = 0; i < b.hours && i < 24; ++i) {
+            const auto &h = b.forecast[i];
+            const int left = std::max(mark - 1, 0);
+            int x = 136 + left * 928 / 5;
+            if (mark) x += (i - sample(left)) * 928 / (5 * (sample(mark) - sample(left)));
+            int y = 1018 - (2 * h.temperature - high - low) * 58 / std::max(4, high - low);
+            px[i] = x;
+            py[i] = y;
+            if (i != sample(mark)) continue;
+            ++mark;
+        }
+        // 折线统一放在底层，再绘圆点与温度标注，防止后段折线遮挡前一个圆点。
+        for (int i = 1; i < b.hours && i < 24; ++i) {
+            c.line(px[i - 1], py[i - 1], px[i], py[i], 4, Green);
+        }
+        mark = 0;
+        for (int i = 0; i < b.hours && i < 24; ++i) {
+            c.disk(px[i], py[i], 9, Black);
+            if (i != sample(mark)) continue;
+            ++mark;
+            snprintf(s, sizeof(s), "%d°", b.forecast[i].temperature);
+            c.center(px[i], py[i] - 54, s, 42);
+        }
+        for (int i = 0; i < 6; ++i) {
+            const auto &h = b.forecast[sample(i)];
+            int x = 136 + i * 928 / 5;
+            snprintf(s, sizeof(s), "%02d:00", h.hour);
+            c.center(x, 1101, s, 38);
+            c.icon(x, 1194, h.code, 44);
+            if (h.rain < 0) strcpy(s, "--"); else snprintf(s, sizeof(s), "%d%%", h.rain);
+            c.center(x, 1250, s, 38, Blue);
+        }
     }
     c.text(56, 1383, "明日", 58, Black);
     c.icon(309, 1412, b.tomorrowCode, 64);
     c.text(418, 1383, condition(b.tomorrowCode), 60, Black);
     snprintf(s, sizeof(s), "%d° / %d°", b.tomorrowLow, b.tomorrowHigh);
     c.center(919, 1371, s, c.text(0, 0, s, 80, Blue, false) > 456 ? 66 : 80, Blue);
-    c.text(56, 1534, "和风天气   developer.qweather.com/attribution.html", 28, Black);
-    snprintf(s, sizeof(s), "%.2f, %.2f", b.latitude, b.longitude);
-    c.center(989, 1534, s, 32);
+    const char *src = "数据来源：和风天气  developer.qweather.com/attribution.html";
+    snprintf(s, sizeof(s), "天气位置：%.2f, %.2f", b.latitude, b.longitude);
+    int footer_size = 26;
+    if (c.text(0, 0, src, footer_size, Black, false) + c.text(0, 0, s, footer_size, Black, false) + 24 > 1088) {
+        footer_size = 24;
+    }
+    c.text(56, 1534, src, footer_size, Black);
+    const int loc_w = c.text(0, 0, s, footer_size, Black, false);
+    c.text(1144 - loc_w, 1534, s, footer_size, Black);
 }

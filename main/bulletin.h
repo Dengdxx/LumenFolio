@@ -7,7 +7,7 @@ struct ForecastPoint {
     int hour, temperature, code, rain;
 };
 struct Bulletin {
-    char stamp[24];
+    char stamp[48];
     int temperature, feels, humidity, code, wind;
     int todayLow, todayHigh, tomorrowLow, tomorrowHigh, tomorrowCode;
     int hours;
