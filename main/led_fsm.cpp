@@ -311,7 +311,8 @@ esp_err_t led_fsm_init(void)
     if (s_queue == nullptr) {
         return ESP_ERR_NO_MEM;
     }
-    if (xTaskCreate(fsm_task, "led_fsm", 3072, nullptr, 3, &s_task) != pdPASS) {
+    /* 优先级高于 display_task(5)：每次仅算 1 帧颜色并通过 RMT 硬件发送（~0.33 ms），避免刷屏解压时 50 Hz 渐变卡暗。 */
+    if (xTaskCreate(fsm_task, "led_fsm", 3072, nullptr, 6, &s_task) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;

@@ -187,7 +187,10 @@ static uint8_t spi_tx(const uint8_t *data, unsigned int length)
         },
         .command_bits = 0,
     };
-    esp_err_t err = spi_device_polling_transmit(spi, &trans.base);
+    /* 小包寄存器参数继续轮询以省去任务切换；大块像素数据走中断式 DMA，刷屏期间释放 CPU 给灯语与网络。 */
+    esp_err_t err = (length > 64)
+        ? spi_device_transmit(spi, &trans.base)
+        : spi_device_polling_transmit(spi, &trans.base);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "SPI tx: %s", esp_err_to_name(err));
         return ERROR;
