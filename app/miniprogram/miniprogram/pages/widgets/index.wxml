@@ -19,7 +19,6 @@
       <view class="task-content"><view class="task-meta">{{item.label}} · {{item.rule ? (item.rule.enabled ? item.rule.label : '已关闭轮播') : '已保存'}}</view><view class="task-title">{{item.title}}</view></view>
       <view class="task-pill">预览</view>
     </button>
-    <navigator class="primary" wx:if="{{connected}}" url="/pages/gallery/index" open-type="switchTab">到图库调整轮播</navigator>
   </block>
   <block wx:elif="{{kind === 'weather'}}">
     <view wx:if="{{playlistError}}" class="error-banner">{{playlistError}}</view>
