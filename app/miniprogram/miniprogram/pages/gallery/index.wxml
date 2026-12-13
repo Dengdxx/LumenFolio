@@ -51,7 +51,7 @@
           <view class="task-title">{{item.name}}</view>
         </view>
         <view
-          class="drag-handle {{draggingIndex === index ? 'active' : ''}}"
+          class="drag-handle {{draggingIndex === index ? 'active' : (dragPressedIndex === index ? 'pressed' : '')}}"
           data-index="{{index}}"
           data-id="{{item.id}}"
           catchtap="noop"
@@ -84,6 +84,10 @@
               </view>
             </view>
             <view class="preview-placeholder-text">正在加载高清预览…</view>
+          </view>
+          <view wx:elif="{{previewError}}" class="preview-placeholder">
+            <view class="line-icon icon-close"></view>
+            <view class="preview-placeholder-text">{{previewError}}</view>
           </view>
           <view wx:else class="preview-placeholder">
             <view class="line-icon icon-crop"></view>

@@ -12,9 +12,11 @@ Page({
     selected: "",
     preview: "",
     previewLoading: false,
+    previewError: "",
     canPreview: false,
     busy: false,
     orderBusy: false,
+    dragPressedIndex: -1,
     draggingIndex: -1,
     error: "",
   },
@@ -30,8 +32,10 @@ Page({
         selected: "",
         preview: "",
         previewLoading: false,
+        previewError: "",
         canPreview: false,
         orderBusy: false,
+        dragPressedIndex: -1,
         draggingIndex: -1,
         error: "",
       })
@@ -60,38 +64,60 @@ Page({
   noop() {},
 
   resetDragState() {
+    clearTimeout(this.dragHoldTimer)
+    this.dragHoldTimer = null
     this.dragActive = false
+    this.dragTouchIndex = -1
     this.dragFrom = -1
     this.dragTo = -1
+    this.dragStartX = 0
     this.dragStartY = 0
     this.dragLastY = 0
     this.dragStepPx = 0
   },
 
   onDragTouchStart(event) {
+    if (this.data.orderBusy || this.savingRule || this.data.pictures.length < 2) return
+    const index = Number(event.currentTarget.dataset.index)
     const touch = event.touches && event.touches[0]
-    if (!touch) return
+    if (!touch || !Number.isInteger(index) || index < 0 || index >= this.data.pictures.length) return
+    clearTimeout(this.dragHoldTimer)
+    this.dragTouchIndex = index
+    this.dragStartX = touch.clientX
     this.dragStartY = touch.clientY
     this.dragLastY = touch.clientY
+    this.setData({ dragPressedIndex: index })
+    this.dragHoldTimer = setTimeout(() => {
+      this.dragHoldTimer = null
+      this.activateDrag(index)
+    }, 200)
   },
 
   startDrag(event) {
-    if (this.data.busy || this.data.orderBusy || this.savingRule || this.data.pictures.length < 2) return
     const index = Number(event.currentTarget.dataset.index)
-    if (!Number.isInteger(index) || index < 0 || index >= this.data.pictures.length) return
     const touch = (event.touches && event.touches[0]) || (event.changedTouches && event.changedTouches[0])
     if (touch) {
+      this.dragStartX = touch.clientX
       this.dragStartY = touch.clientY
       this.dragLastY = touch.clientY
     }
+    this.activateDrag(index)
+  },
+
+  activateDrag(index) {
+    if (this.dragActive || this.data.orderBusy || this.savingRule || this.data.pictures.length < 2) return
+    if (!Number.isInteger(index) || index < 0 || index >= this.data.pictures.length) return
+    clearTimeout(this.dragHoldTimer)
+    this.dragHoldTimer = null
     this.dragActive = true
     this.dragFrom = index
     this.dragTo = index
     this.dragStepPx = 0
+    this.previewRequest = (this.previewRequest || 0) + 1
     if (wx.vibrateShort) wx.vibrateShort({ type: "light" })
 
-    const collapse = this.data.selected ? { selected: "", preview: "", previewLoading: false, rule: null } : {}
-    this.setData({ ...collapse, draggingIndex: index, error: "" }, () => this.measureDragStep())
+    const collapse = this.data.selected ? { selected: "", preview: "", previewLoading: false, previewError: "", rule: null } : {}
+    this.setData({ ...collapse, dragPressedIndex: -1, draggingIndex: index, error: "" }, () => this.measureDragStep())
   },
 
   measureDragStep() {
@@ -110,7 +136,18 @@ Page({
     const touch = event.touches && event.touches[0]
     if (!touch) return
     this.dragLastY = touch.clientY
-    if (!this.dragActive) return
+    if (!this.dragActive) {
+      if (this.dragHoldTimer) {
+        const dx = Math.abs(touch.clientX - this.dragStartX)
+        const dy = Math.abs(touch.clientY - this.dragStartY)
+        if (dx > 16 || dy > 16) {
+          clearTimeout(this.dragHoldTimer)
+          this.dragHoldTimer = null
+          if (this.data.dragPressedIndex !== -1) this.setData({ dragPressedIndex: -1 })
+        }
+      }
+      return
+    }
     this.updateDragLayout(touch.clientY - this.dragStartY)
   },
 
@@ -143,20 +180,25 @@ Page({
   },
 
   async onDragTouchEnd() {
-    if (!this.dragActive) return
+    const hadPressed = this.data.dragPressedIndex !== -1
+    if (!this.dragActive) {
+      this.resetDragState()
+      if (hadPressed) this.setData({ dragPressedIndex: -1 })
+      return
+    }
     const from = this.dragFrom
     const to = this.dragTo
     this.resetDragState()
 
     const previous = this.data.pictures.map((item) => ({ ...item, dragStyle: "" }))
     if (from < 0 || to < 0 || from === to || from >= previous.length || to >= previous.length) {
-      this.setData({ draggingIndex: -1, pictures: previous })
+      this.setData({ dragPressedIndex: -1, draggingIndex: -1, pictures: previous })
       return
     }
     const next = previous.slice()
     const [moved] = next.splice(from, 1)
     next.splice(to, 0, moved)
-    this.setData({ draggingIndex: -1, pictures: next, orderBusy: true, error: "" })
+    this.setData({ dragPressedIndex: -1, draggingIndex: -1, pictures: next, orderBusy: true, error: "" })
 
     const session = workspace.current()
     if (!session) {
@@ -199,7 +241,7 @@ Page({
       next: page.next,
       selected: current ? current.id : "",
       rule: current ? current.rule : null,
-      ...(current ? {} : { preview: "", previewLoading: false }),
+      ...(current ? {} : { preview: "", previewLoading: false, previewError: "" }),
     })
   },
 
@@ -246,7 +288,7 @@ Page({
     const id = event.currentTarget.dataset.id
     if (this.data.selected === id) {
       this.previewRequest = (this.previewRequest || 0) + 1
-      this.setData({ selected: "", preview: "", previewLoading: false, rule: null, busy: false, error: "" })
+      this.setData({ selected: "", preview: "", previewLoading: false, previewError: "", rule: null, error: "" })
       return
     }
     const picture = this.data.pictures.find((item) => item.id === id)
@@ -254,28 +296,26 @@ Page({
     const request = (this.previewRequest || 0) + 1
     this.previewRequest = request
     if (!this.data.canPreview) {
-      this.setData({ selected: id, preview: "", previewLoading: false, busy: false, error: "" })
+      this.setData({ selected: id, preview: "", previewLoading: false, previewError: "", error: "" })
       return
     }
-    this.setData({ selected: id, preview: "", previewLoading: true, busy: true, error: "" })
+    this.setData({ selected: id, preview: "", previewLoading: true, previewError: "", error: "" })
     try {
       const scale = 2
-      const thumb = await session.thumbnail(this.data.source, id, scale)
-      const path = await writeThumbnail(bmp(thumb.data, thumb.width, thumb.height))
+      const thumb = await session.thumbnail(this.data.source, id, scale, "rle")
+      const path = await writeThumbnail(bmpFromThumb(thumb.data, thumb.width, thumb.height))
       if (this.previewRequest !== request) {
         removeFile(path)
         return
       }
       const previous = this.thumbPath
       this.thumbPath = path
-      this.setData({ preview: path, previewLoading: false })
+      this.setData({ preview: path, previewLoading: false, previewError: "" })
       if (previous && previous !== path) removeFile(previous)
     } catch (error) {
       if (this.previewRequest === request) {
-        this.setData({ preview: "", previewLoading: false, error: error.message })
+        this.setData({ preview: "", previewLoading: false, previewError: error.message || "预览加载失败" })
       }
-    } finally {
-      if (this.previewRequest === request) this.setData({ busy: false })
     }
   },
 
@@ -347,11 +387,68 @@ Page({
   },
 })
 
-/** 相框缩略图是 RGB565，图片组件需要 24 位 BMP。 */
-function bmp(data, width, height) {
-  const pixels = new Uint8Array(data)
-  const row = width * 3
-  const stride = Math.ceil(row / 4) * 4
+/** 相框缩略图支持 LTH1 无损压缩流与原始 RGB565，统一转换为 24 位 BMP。 */
+function bmpFromThumb(data, width, height) {
+  const bytes = new Uint8Array(data)
+  if (bytes.length >= 260 && bytes[0] === 0x4c && bytes[1] === 0x54 && bytes[2] === 0x48 && bytes[3] === 0x31) {
+    const w = bytes[4] | (bytes[5] << 8)
+    const h = bytes[6] | (bytes[7] << 8)
+    if (w !== width || h !== height) throw new Error("缩略图尺寸与预期不一致")
+    const row = w * 3
+    const stride = Math.ceil(row / 4) * 4
+    const image = createBmpHeader(w, h, stride)
+    const palR = new Uint8Array(126)
+    const palG = new Uint8Array(126)
+    const palB = new Uint8Array(126)
+    for (let i = 0; i < 126; i += 1) {
+      const p = bytes[8 + i * 2] | (bytes[8 + i * 2 + 1] << 8)
+      palR[i] = RED5[(p >> 11) & 31]
+      palG[i] = GREEN6[(p >> 5) & 63]
+      palB[i] = BLUE5[p & 31]
+    }
+    let pos = 260
+    let pixel = 0
+    const total = w * h
+    while (pixel < total && pos < bytes.length) {
+      const ctrl = bytes[pos++]
+      if (ctrl <= 127) {
+        const count = ctrl + 1
+        for (let k = 0; k < count && pixel < total && pos < bytes.length; k += 1) {
+          const idx = bytes[pos++]
+          if (idx >= 126) throw new Error("缩略图索引越界")
+          const y = Math.floor(pixel / w)
+          const x = pixel - y * w
+          const out = 54 + (h - 1 - y) * stride + x * 3
+          image[out] = palB[idx]
+          image[out + 1] = palG[idx]
+          image[out + 2] = palR[idx]
+          pixel += 1
+        }
+      } else {
+        const count = 257 - ctrl
+        if (pos >= bytes.length) break
+        const idx = bytes[pos++]
+        if (idx >= 126) throw new Error("缩略图索引越界")
+        const b = palB[idx], g = palG[idx], r = palR[idx]
+        for (let k = 0; k < count && pixel < total; k += 1) {
+          const y = Math.floor(pixel / w)
+          const x = pixel - y * w
+          const out = 54 + (h - 1 - y) * stride + x * 3
+          image[out] = b
+          image[out + 1] = g
+          image[out + 2] = r
+          pixel += 1
+        }
+      }
+    }
+    if (pixel !== total) throw new Error("缩略图压缩流不完整")
+    return image.buffer
+  }
+  if (bytes.length !== width * height * 2) throw new Error("缩略图数据长度异常")
+  return bmp(data, width, height)
+}
+
+function createBmpHeader(width, height, stride) {
   const image = new Uint8Array(54 + stride * height)
   const view = new DataView(image.buffer)
   image.set([0x42, 0x4d])
@@ -362,6 +459,15 @@ function bmp(data, width, height) {
   view.setInt32(22, height, true)
   view.setUint16(26, 1, true)
   view.setUint16(28, 24, true)
+  return image
+}
+
+/** 相框缩略图是 RGB565，图片组件需要 24 位 BMP。 */
+function bmp(data, width, height) {
+  const pixels = new Uint8Array(data)
+  const row = width * 3
+  const stride = Math.ceil(row / 4) * 4
+  const image = createBmpHeader(width, height, stride)
   let source = 0
   for (let y = 0; y < height; y += 1) {
     let offset = 54 + (height - 1 - y) * stride

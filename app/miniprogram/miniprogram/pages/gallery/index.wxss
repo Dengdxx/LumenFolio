@@ -21,16 +21,23 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 68rpx;
-  height: 68rpx;
-  border-radius: 18rpx;
+  width: 82rpx;
+  height: 82rpx;
+  border-radius: 20rpx;
   border: 3rpx solid #161616;
   background: rgba(255, 253, 248, 0.88);
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+.drag-handle.pressed {
+  background: #FFFDF8;
+  transform: scale(0.94);
 }
 
 .drag-handle.active {
-  background: #FFFDF8;
+  background: #FAE69B;
   box-shadow: 0 4rpx 0 #161616;
+  transform: scale(1.06);
 }
 
 .drag-bars {
@@ -215,8 +222,12 @@
     background: rgba(12, 17, 23, 0.72);
   }
 
-  .drag-handle.active {
+  .drag-handle.pressed {
     background: #1B242E;
+  }
+
+  .drag-handle.active {
+    background: #6B5A22;
     box-shadow: 0 4rpx 0 #F4EEE2;
   }
 

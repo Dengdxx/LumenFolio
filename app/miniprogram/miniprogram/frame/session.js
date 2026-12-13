@@ -129,9 +129,10 @@ class FrameSession {
     return { pictures: page.frames || [], next: page.next || "" }
   }
 
-  async thumbnail(source, id, scale = 10) {
+  async thumbnail(source, id, scale = 10, format = "") {
     const query = { source, id }
     if (scale !== 10) query.scale = String(scale)
+    if (format) query.format = format
     const response = await this.link.request("GET", "/frame/thumb", { query, timeout: 60000 })
     if (response.status !== 200) throw fail(response.status, response.body, "这张图片暂时没有缩略图")
     return {
