@@ -86,7 +86,7 @@ Page({
     const type = types.find((t) => t.kind === kind)
     const target = item ? item.target : widget.localDay() + 30
     this.setData({
-      kind, heading: type.name, title: item ? item.title : type.name, body: item ? item.body : "",
+      kind, heading: type.name, title: item ? item.title : (kind === "calendar" ? "月历" : type.name), body: item ? item.body : "",
       editing: item ? item.id : "", error: "", progress: "",
       date: new Date(target * 86400000).toISOString().slice(0, 10),
     }, () => {
@@ -104,7 +104,8 @@ Page({
   model() {
     const { kind, title, body, date } = this.data
     const target = Math.floor(Date.parse(`${date}T00:00:00Z`) / 86400000)
-    return { kind, title: title.trim(), body, target: kind === "countdown" ? target : 0 }
+    const safeTitle = kind === "calendar" ? (title.trim() || "月历") : title.trim()
+    return { kind, title: safeTitle, body, target: kind === "countdown" ? target : 0 }
   },
 
   preview() {

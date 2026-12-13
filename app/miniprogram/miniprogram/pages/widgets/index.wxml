@@ -59,14 +59,16 @@
   </block>
   <block wx:else>
     <view class="panel-card stack">
-      <input class="field" maxlength="18" placeholder="标题" value="{{title}}" data-key="title" bindinput="change" disabled="{{busy}}" />
-      <picker wx:if="{{kind === 'countdown'}}" mode="date" value="{{date}}" start="1970-01-01" end="2099-12-31" bindchange="change" data-key="date" disabled="{{busy}}">
-        <view class="row-between setting-line"><view>目标日期</view><view class="setting-value">{{date}} ›</view></view>
-      </picker>
-      <textarea wx:elif="{{kind === 'memo'}}" class="field widget-notes" placeholder="输入备忘内容，最多 12 行" value="{{body}}" maxlength="240" bindinput="change" data-key="body" disabled="{{busy}}" />
-      <input wx:else class="field" placeholder="月历下方的寄语（选填）" maxlength="22" value="{{body}}" bindinput="change" data-key="body" disabled="{{busy}}" />
+      <input wx:if="{{kind !== 'calendar'}}" class="field" maxlength="18" placeholder="标题" value="{{title}}" data-key="title" bindinput="change" disabled="{{busy}}" />
+      <textarea wx:if="{{kind === 'memo'}}" class="field widget-notes" placeholder="输入备忘内容，最多 12 行" value="{{body}}" maxlength="240" bindinput="change" data-key="body" disabled="{{busy}}" />
+      <block wx:else>
+        <picker wx:if="{{kind === 'countdown'}}" mode="date" value="{{date}}" start="1970-01-01" end="2099-12-31" bindchange="change" data-key="date" disabled="{{busy}}">
+          <view class="row-between setting-line"><view>目标日期</view><view class="setting-value">{{date}} ›</view></view>
+        </picker>
+        <input class="field" placeholder="{{kind === 'countdown' ? '底部祝福语（选填）' : '月历下方寄语（留空按月份自动配句）'}}" maxlength="24" value="{{body}}" bindinput="change" data-key="body" disabled="{{busy}}" />
+      </block>
       <canvas type="2d" id="sheet" class="widget-preview"></canvas>
-      <button class="primary" wx:if="{{connected}}" bindtap="save" disabled="{{busy || !title}}">{{busy ? '正在同步…' : (editing ? '更新并显示' : '保存到相框并显示')}}</button>
+      <button class="primary" wx:if="{{connected}}" bindtap="save" disabled="{{busy || (kind !== 'calendar' && !title)}}">{{busy ? '正在同步…' : (editing ? '更新并显示' : '保存到相框并显示')}}</button>
     </view>
   </block>
   <button class="primary" wx:if="{{!connected}}" bindtap="goConnect">连接相框</button>

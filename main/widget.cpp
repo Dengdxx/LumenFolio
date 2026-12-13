@@ -28,10 +28,34 @@ struct Sheet {
     uint8_t *pixels;
     const uint8_t *digits;
 
+    void put_px(int px, int py, int color) const
+    {
+        if (px < 0 || py < 0 || px >= 1200 || py >= 1600) return;
+        const int pos = py * 1200 + px;
+        uint8_t &byte = pixels[pos / 2];
+        byte = (pos & 1) ? static_cast<uint8_t>((byte & 240) | color)
+                         : static_cast<uint8_t>((byte & 15) | (color << 4));
+    }
+
     void box(int cx, int cy, int w, int h, int color) const
     {
+        const int x0 = cx - w / 2;
+        const int x1 = cx + w / 2;
         for (int y = cy - h / 2; y < cy + h / 2; ++y) {
-            memset(pixels + y * 600 + (cx - w / 2) / 2, color * 17, w / 2);
+            if (y < 0 || y >= 1600) continue;
+            int x = std::max(0, x0);
+            const int end = std::min(1200, x1);
+            if ((x & 1) && x < end) {
+                put_px(x++, y, color);
+            }
+            if (x + 1 < end) {
+                const int pairs = (end - x) / 2;
+                memset(pixels + y * 600 + x / 2, color * 17, pairs);
+                x += pairs * 2;
+            }
+            if (x < end) {
+                put_px(x, y, color);
+            }
         }
     }
 
@@ -47,9 +71,61 @@ struct Sheet {
                 for (int x = 0; x < width; ++x) {
                     const int bit = y * 96 / height * 64 + x * 64 / width;
                     if (!(glyph[bit / 8] & (128 >> (bit % 8)))) continue;
-                    const int pos = (cy - height / 2 + y) * 1200 + left + x;
-                    uint8_t &byte = pixels[pos / 2];
-                    byte = pos % 2 ? (byte & 240) | color : (byte & 15) | (color << 4);
+                    put_px(left + x, cy - height / 2 + y, color);
+                }
+            }
+        }
+    }
+
+    static bool sprite_bounds(const uint8_t *atlas, int idx, int &min_x, int &max_x)
+    {
+        if (idx < 0 || idx >= int(kCalAtlasCount)) return false;
+        const uint8_t *bmp = atlas + size_t(idx) * kCalSpriteBytes;
+        min_x = int(kCalSpriteW);
+        max_x = -1;
+        for (int y = 0; y < int(kCalSpriteH); ++y) {
+            const uint8_t *row = bmp + size_t(y) * (kCalSpriteW / 8);
+            for (int x = 0; x < int(kCalSpriteW); ++x) {
+                if (row[x / 8] & (128 >> (x % 8))) {
+                    if (x < min_x) min_x = x;
+                    if (x > max_x) max_x = x;
+                }
+            }
+        }
+        return max_x >= min_x;
+    }
+
+    void sprite_at(const uint8_t *atlas, int idx, int left, int cy, int trim_x, int color) const
+    {
+        if (idx < 0 || idx >= int(kCalAtlasCount)) return;
+        const uint8_t *bmp = atlas + size_t(idx) * kCalSpriteBytes;
+        const int top = cy - int(kCalSpriteH) / 2;
+        for (int y = 0; y < int(kCalSpriteH); ++y) {
+            const uint8_t *row = bmp + size_t(y) * (kCalSpriteW / 8);
+            for (int x = trim_x; x < int(kCalSpriteW); ++x) {
+                if (row[x / 8] & (128 >> (x % 8))) {
+                    put_px(left + x - trim_x, top + y, color);
+                }
+            }
+        }
+    }
+
+    void sprite(const uint8_t *atlas, int idx, int cx, int cy, int color) const
+    {
+        sprite_at(atlas, idx, cx - int(kCalSpriteW) / 2, cy, 0, color);
+    }
+
+    void quote_blit(const uint8_t *quotes, int month, int cx, int cy, int color) const
+    {
+        if (month < 0 || month >= int(kCalQuoteCount)) return;
+        const uint8_t *bmp = quotes + size_t(month) * kCalQuoteBytes;
+        const int left = cx - int(kCalQuoteW) / 2;
+        const int top = cy - int(kCalQuoteH) / 2;
+        for (int y = 0; y < int(kCalQuoteH); ++y) {
+            const uint8_t *row = bmp + size_t(y) * (kCalQuoteW / 8);
+            for (int x = 0; x < int(kCalQuoteW); ++x) {
+                if (row[x / 8] & (128 >> (x % 8))) {
+                    put_px(left + x, top + y, color);
                 }
             }
         }
@@ -60,9 +136,9 @@ struct Sheet {
         const time_t seconds = time_t(today) * 86400;
         tm date = {};
         gmtime_r(&seconds, &date);
-        box(600, 320, 1080, 220, 1);
-        number(date.tm_year + 1900, 320, 320, 96, 0);
-        number(date.tm_mon + 1, 920, 320, 124, 3, 2);
+        box(600, 256, 1080, 260, 1);
+        number(date.tm_year + 1900, 320, 256, 112, 0);
+        number(date.tm_mon + 1, 920, 256, 152, 3, 2);
         box(600, 990, 1080, 840, 1);
         const int first = (date.tm_wday + 35 - date.tm_mday) % 7;
         constexpr int lengths[] = {31,28,31,30,31,30,31,31,30,31,30,31};
@@ -76,6 +152,113 @@ struct Sheet {
             const bool selected = day == date.tm_mday;
             if (selected) box(x, y, 130, 120, 3);
             number(day, x, y, 48, selected ? 1 : (slot % 7 >= 5 ? 3 : 0));
+        }
+    }
+
+    void calendar_v2(int today, const uint8_t *data, bool has_custom_body) const
+    {
+        const uint8_t *atlas = data + kWidgetPrefix;
+        const uint8_t *quotes = atlas + kCalAtlasBytes;
+        const uint8_t *hdr = quotes + kCalQuotesBytes;
+        const int start_day = hdr[0] | (hdr[1] << 8);
+        const int day_count = hdr[2] | (hdr[3] << 8);
+        const uint8_t *records = hdr + 4;
+
+        const time_t seconds = time_t(today) * 86400;
+        tm date = {};
+        gmtime_r(&seconds, &date);
+        box(600, 256, 1080, 260, 1);
+        number(date.tm_year + 1900, 320, 256, 112, 0);
+        number(date.tm_mon + 1, 920, 256, 152, 3, 2);
+        box(600, 990, 1080, 840, 1);
+
+        const int first = (date.tm_wday + 35 - date.tm_mday) % 7;
+        constexpr int lengths[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+        const int year = date.tm_year + 1900;
+        const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        const int days = lengths[date.tm_mon] + (date.tm_mon == 1 && leap);
+        for (int day = 1; day <= days; ++day) {
+            const int slot = first + day - 1;
+            const int x = 150 + slot % 7 * 150;
+            const int y = 640 + slot / 7 * 140;
+            const bool selected = day == date.tm_mday;
+            const int uday = today - date.tm_mday + day;
+            const int rec_idx = uday - start_day;
+            const bool has_rec = rec_idx >= 0 && rec_idx < day_count;
+            if (selected) box(x, y, 130, 120, 3);
+            number(day, x, has_rec ? y - 16 : y, has_rec ? 38 : 48,
+                   selected ? 1 : (slot % 7 >= 5 ? 3 : 0));
+            if (has_rec) {
+                const uint8_t *rec = records + size_t(rec_idx) * kCalDayBytes;
+                const uint8_t color_type = rec[1] & 0x03;
+                const int sub_color = selected ? 1 : (color_type == 1 ? 3 : (color_type == 2 ? 5 : 0));
+                sprite(atlas, rec[0], x, y + 32, sub_color);
+            }
+        }
+
+        const int today_idx = today - start_day;
+        if (today_idx < 0 || today_idx >= day_count) return;
+        const uint8_t *trec = records + size_t(today_idx) * kCalDayBytes;
+        const int zodiac = (trec[1] >> 2) & 0x0f;
+        const int lmonth = trec[2];
+        const int lday = trec[3];
+        const int next_term = trec[4];
+        const int next_days = trec[5];
+        const int weekday = (date.tm_wday + 6) % 7;
+
+        enum class TokKind : uint8_t { sprite, sep, num };
+        struct Tok { TokKind kind; int val; int min_x; int w; };
+        Tok toks[12] = {};
+        int count = 0;
+        auto push_sprite = [&](int idx, int pad_right) {
+            int min_x = 0, max_x = 0;
+            if (!sprite_bounds(atlas, idx, min_x, max_x)) return;
+            toks[count++] = {TokKind::sprite, idx, min_x, (max_x - min_x + 1) + pad_right};
+        };
+        auto push_sep = [&]() { toks[count++] = {TokKind::sep, 0, 0, 24}; };
+
+        if (zodiac < 12) {
+            push_sprite(96 + zodiac, 0);
+            push_sep();
+        }
+        push_sprite(108, 4);                  // 农历
+        if (lmonth < 24) push_sprite(30 + lmonth, 2);
+        if (lday < 30) push_sprite(lday, 0);
+        push_sep();
+        push_sprite(89 + weekday, 0);         // 星期X
+        if (next_term < 24) {
+            push_sep();
+            if (next_days == 0) {
+                push_sprite(109, 4);          // 今日
+            } else if (next_days == 1) {
+                push_sprite(110, 4);          // 明天
+            } else {
+                const int dlen = next_days >= 10 ? 2 : 1;
+                toks[count++] = {TokKind::num, next_days, 0, dlen * 18 + 3};
+                push_sprite(111, 4);          // 天后
+            }
+            push_sprite(54 + next_term, 0);   // 节气名
+        }
+
+        int total_w = 0;
+        for (int i = 0; i < count; ++i) total_w += toks[i].w;
+        box(600, 1446, 1080, 44, 1);
+        int cursor = 600 - total_w / 2;
+        for (int i = 0; i < count; ++i) {
+            const Tok &t = toks[i];
+            if (t.kind == TokKind::sprite) {
+                sprite_at(atlas, t.val, cursor, 1446, t.min_x, 0);
+            } else if (t.kind == TokKind::sep) {
+                box(cursor + 12, 1446, 6, 6, 0);
+            } else {
+                const int digits_w = t.val >= 10 ? 36 : 18;
+                number(t.val, cursor + digits_w / 2, 1446, 18, 0);
+            }
+            cursor += t.w;
+        }
+        if (!has_custom_body) {
+            box(600, 1494, 1080, 42, 1);
+            quote_blit(quotes, date.tm_mon, 600, 1494, 5);
         }
     }
 
@@ -94,6 +277,21 @@ struct Sheet {
 };
 }  // namespace
 
+size_t widget_json_offset(const uint8_t *data, size_t size)
+{
+    if (!data || size <= kWidgetPrefix || size > kWidgetLimit) return 0;
+    if (!memcmp(data, "LFW1", 4)) return kWidgetPrefix;
+    if (!memcmp(data, "LFW2", 4)) {
+        if (size <= kCalHeaderBytes) return 0;
+        const uint8_t *hdr = data + kWidgetPrefix + kCalAtlasBytes + kCalQuotesBytes;
+        const size_t day_count = size_t(hdr[2]) | (size_t(hdr[3]) << 8);
+        if (!day_count || day_count > kCalMaxDays) return 0;
+        const size_t offset = kCalHeaderBytes + day_count * kCalDayBytes;
+        return (size > offset && size - offset <= 4096) ? offset : 0;
+    }
+    return 0;
+}
+
 int widget_day()
 {
     const time_t now = time(nullptr);
@@ -109,11 +307,18 @@ bool widget_dynamic(const char *name)
 bool widget_valid(const char *name, const uint8_t *data, size_t size)
 {
     const char *type = kind(name);
-    if (!type || size <= kWidgetPrefix || size > kWidgetLimit || memcmp(data, "LFW1", 4)) return false;
-    const char *json = reinterpret_cast<const char *>(data + kWidgetPrefix);
+    const size_t offset = widget_json_offset(data, size);
+    if (!type || !offset) return false;
+    if (!memcmp(data, "LFW2", 4)) {
+        if (strcmp(type, "calendar")) return false;
+        const uint8_t *hdr = data + kWidgetPrefix + kCalAtlasBytes + kCalQuotesBytes;
+        const int start_day = int(hdr[0]) | (int(hdr[1]) << 8);
+        if (start_day < 20089 || start_day >= 47482) return false;
+    }
+    const char *json = reinterpret_cast<const char *>(data + offset);
     const char *end = nullptr;
     std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(
-        cJSON_ParseWithLengthOpts(json, size - kWidgetPrefix, &end, false), cJSON_Delete);
+        cJSON_ParseWithLengthOpts(json, size - offset, &end, false), cJSON_Delete);
     if (!root || end != reinterpret_cast<const char *>(data + size)) return false;
     auto get = [&](const char *key) { return cJSON_GetObjectItemCaseSensitive(root.get(), key); };
     if (!cJSON_IsString(get("kind")) || strcmp(get("kind")->valuestring, type) ||
@@ -140,14 +345,32 @@ void widget_overlay(FILE *file, const char *name, uint8_t *pixels)
         static_cast<uint8_t *>(heap_caps_malloc(kWidgetLimit + 1, MALLOC_CAP_SPIRAM)), free);
     if (!data) return;
     const size_t size = widget_read(file, name, data.get());
-    if (!size) return;
+    const size_t offset = widget_json_offset(data.get(), size);
+    if (!offset) return;
     Sheet sheet{pixels, data.get() + 4};
     if (!strcmp(name, "LF-calendar.bin")) {
-        sheet.calendar(today);
+        if (!memcmp(data.get(), "LFW2", 4)) {
+            char *json = reinterpret_cast<char *>(data.get() + offset);
+            std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(
+                cJSON_ParseWithLength(json, size - offset), cJSON_Delete);
+            auto *body = root ? cJSON_GetObjectItemCaseSensitive(root.get(), "body") : nullptr;
+            bool has_custom_body = false;
+            if (cJSON_IsString(body)) {
+                for (const char *p = body->valuestring; *p; ++p) {
+                    if (*p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
+                        has_custom_body = true;
+                        break;
+                    }
+                }
+            }
+            sheet.calendar_v2(today, data.get(), has_custom_body);
+        } else {
+            sheet.calendar(today);
+        }
     } else {
-        char *json = reinterpret_cast<char *>(data.get() + kWidgetPrefix);
+        char *json = reinterpret_cast<char *>(data.get() + offset);
         std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(
-            cJSON_ParseWithLength(json, size - kWidgetPrefix), cJSON_Delete);
+            cJSON_ParseWithLength(json, size - offset), cJSON_Delete);
         auto *target = cJSON_GetObjectItemCaseSensitive(root.get(), "target");
         if (cJSON_IsNumber(target)) sheet.countdown(target->valueint - today);
     }

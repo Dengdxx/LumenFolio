@@ -525,10 +525,11 @@ esp_err_t handle_widget(httpd_req_t *request)
     auto *data = static_cast<uint8_t *>(heap_caps_malloc(kWidgetLimit + 1, MALLOC_CAP_SPIRAM));
     if (!data) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
     const size_t size = board_sd_widget(id, data);
+    const size_t offset = size ? widget_json_offset(data, size) : 0;
     httpd_resp_set_type(request, "application/json");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
-    const esp_err_t err = size ? httpd_resp_send(request, reinterpret_cast<char *>(data + kWidgetPrefix), size - kWidgetPrefix)
-                               : httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "组件不存在");
+    const esp_err_t err = offset ? httpd_resp_send(request, reinterpret_cast<char *>(data + offset), size - offset)
+                                 : httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "组件不存在");
     free(data);
     return err;
 }

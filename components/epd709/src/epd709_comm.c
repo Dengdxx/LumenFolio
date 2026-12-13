@@ -14,7 +14,7 @@
 
 static const char *TAG = "epd709_comm";
 
-#define SPI_MAX_BUFFER_SIZE  32768
+#define SPI_MAX_BUFFER_SIZE  EPD_SPI_CHUNK_SIZE
 
 static spi_device_handle_t spi;
 static uint8_t *s_chunk;

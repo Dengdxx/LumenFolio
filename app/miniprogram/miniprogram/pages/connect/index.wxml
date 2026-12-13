@@ -42,9 +42,9 @@
       </view>
     </view>
 
-    <navigator class="bento-tile tone-mint" hover-class="tap-pressed" hover-stay-time="110" url="/pages/widgets/index">
+    <navigator class="bento-tile tone-mint" hover-class="tap-pressed" hover-stay-time="110" url="/pages/widgets/index" open-type="switchTab">
       <view class="bento-top">
-        <view class="line-icon icon-palette"></view>
+        <view class="line-icon icon-widgets"></view>
         <view class="bento-tag">画报</view>
       </view>
       <view class="bento-body">

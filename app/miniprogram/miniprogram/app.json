@@ -36,6 +36,12 @@
         "selectedIconPath": "@tabSelectedIconCompose"
       },
       {
+        "pagePath": "pages/widgets/index",
+        "text": "组件",
+        "iconPath": "@tabIconWidgets",
+        "selectedIconPath": "@tabSelectedIconWidgets"
+      },
+      {
         "pagePath": "pages/gallery/index",
         "text": "图库",
         "iconPath": "@tabIconGallery",

@@ -1,0 +1,79 @@
+const assert = require("node:assert/strict")
+const almanac = require("../miniprogram/frame/almanac")
+
+assert.equal(almanac.ATLAS_LABELS.length, 112)
+assert.equal(almanac.MONTHLY_QUOTES.length, 12)
+
+const sample = almanac.lookup(Date.parse("2026-12-13T00:00:00Z") / 86400000)
+assert.equal(sample.valid, true)
+assert.equal(sample.lunarMonth, 11)
+assert.equal(sample.lunarDay, 5)
+assert.equal(sample.cellText, "初五")
+assert.match(sample.summary, /马年 · 农历冬月初五 · 星期日 · 9天后冬至/)
+
+const eve = almanac.lookup(Date.parse("2025-01-28T00:00:00Z") / 86400000)
+assert.equal(eve.cellKind, "festival")
+assert.equal(eve.cellText, "除夕")
+
+const leapSix = almanac.lookup(Date.parse("2025-07-25T00:00:00Z") / 86400000)
+assert.equal(leapSix.leap, true)
+assert.equal(leapSix.cellText, "闰六月")
+
+const solstice = almanac.lookup(Date.parse("2026-12-22T00:00:00Z") / 86400000)
+assert.equal(solstice.cellKind, "term")
+assert.equal(solstice.cellText, "冬至")
+assert.match(solstice.summary, /今日冬至/)
+
+// 用轻量 mock ctx 验证三类组件排版行为，不依赖原生画布扩展。
+function mockCtx() {
+  const texts = []
+  const rects = []
+  const fonts = []
+  return {
+    texts,
+    rects,
+    fonts,
+    fillStyle: "",
+    textAlign: "",
+    textBaseline: "",
+    set font(v) { this._font = v; fonts.push(v) },
+    get font() { return this._font || "" },
+    fillRect(x, y, w, h) { rects.push({ x, y, w, h, color: this.fillStyle }) },
+    fillText(text, x, y) { texts.push({ text, x, y, color: this.fillStyle, font: this._font }) },
+    measureText(text) { return { width: Array.from(text).length * 40 } },
+  }
+}
+
+const widget = require("../miniprogram/frame/widget")
+
+// 1. 月历：不画“日历”标题，留空时自动填充当月寄语，包含农历与节气。
+{
+  const ctx = mockCtx()
+  const day = Date.parse("2026-12-13T00:00:00Z") / 86400000
+  widget.paint(ctx, { kind: "calendar", title: "日历", body: "", target: 0 }, day)
+  assert.equal(ctx.texts.some((t) => t.text === "日历"), false)
+  assert.equal(ctx.texts.some((t) => t.text === "初五"), true)
+  assert.equal(ctx.texts.some((t) => t.text === "冬至"), true)
+  assert.equal(ctx.texts.some((t) => t.text === almanac.MONTHLY_QUOTES[11]), true)
+}
+
+// 2. 倒数日：去除固定说明，支持自定义祝福语。
+{
+  const ctx = mockCtx()
+  const day = Date.parse("2026-12-13T00:00:00Z") / 86400000
+  widget.paint(ctx, { kind: "countdown", title: "新年", body: "岁岁常欢愉", target: day + 19 }, day)
+  assert.equal(ctx.texts.some((t) => t.text.includes("当天为 0")), false)
+  assert.equal(ctx.texts.some((t) => t.text === "岁岁常欢愉"), true)
+}
+
+// 3. 备忘录：按 bold 52px 测宽，并下移到接近下划线（y=420, 线在 y=452）。
+{
+  const ctx = mockCtx()
+  widget.paint(ctx, { kind: "memo", title: "清单", body: "第一行", target: 0 }, 20800)
+  assert.equal(ctx.fonts.includes("bold 52px sans-serif"), true)
+  const row = ctx.texts.find((t) => t.text === "第一行")
+  assert.ok(row)
+  assert.equal(row.y, 420)
+}
+
+console.log("widget ok")
