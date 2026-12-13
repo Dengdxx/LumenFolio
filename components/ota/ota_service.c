@@ -265,6 +265,8 @@ esp_err_t otaServiceStart(void)
     config.task_priority = 5;
     config.stack_size = 9216;
     config.max_open_sockets = 3;
+    config.send_wait_timeout = 15;
+    config.recv_wait_timeout = 15;
     config.open_fn = configureSocket;
     // OTA 3 条、画面浏览 9 条、控制台 1 条、Wi-Fi 配置 2 条，再留余量。
     config.max_uri_handlers = 18;

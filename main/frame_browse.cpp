@@ -33,22 +33,27 @@ public:
 
 constexpr size_t kThumbDefaultScale = 10;
 
-/** @brief 将每块 scale×scale 的墨水近似色平均，保留抖动混色，输出行优先小端 RGB565。 */
-bool make_thumbnail(const uint8_t *frame, uint8_t *out, size_t scale)
-{
-    // 与 app/pc/panel/panel.go 的 Preview 颜色一致，未使用的色码留零。
-    constexpr uint8_t inks[16][3] = {
-        {20, 20, 20}, {245, 245, 240}, {240, 200, 30}, {190, 30, 40}, {}, {25, 70, 170}, {30, 140, 60},
-    };
-    const size_t width = EPD_FRAME_WIDTH / scale;
-    const size_t height = EPD_FRAME_HEIGHT / scale;
-    if (scale == 2) {
-        // 高清预览常用 2×2 采样：按字节预建双像素分量和与合法性掩码，减少 PSRAM 随机读与除法开销。
-        struct Pair { uint16_t r, g, b; bool valid; };
-        Pair pair[256];
+constexpr uint8_t kThumbInks[16][3] = {
+    {20, 20, 20}, {245, 245, 240}, {240, 200, 30}, {190, 30, 40}, {}, {25, 70, 170}, {30, 140, 60},
+};
+constexpr int8_t kInkOrdinal[16] = {0, 1, 2, 3, -1, 4, 5, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+constexpr uint8_t kOrdinalInk[6] = {0, 1, 2, 3, 5, 6};
+
+struct ThumbPair {
+    uint16_t r, g, b;
+    bool valid;
+};
+
+struct ThumbTables {
+    ThumbPair pair[256];
+    uint16_t palette[126];
+    uint8_t lut[6][6][6][6];
+
+    constexpr ThumbTables() : pair{}, palette{}, lut{}
+    {
         for (size_t byte = 0; byte < 256; ++byte) {
-            const auto &hi = inks[byte >> 4];
-            const auto &lo = inks[byte & 0xf];
+            const auto &hi = kThumbInks[byte >> 4];
+            const auto &lo = kThumbInks[byte & 0xf];
             pair[byte] = {
                 static_cast<uint16_t>(hi[0] + lo[0]),
                 static_cast<uint16_t>(hi[1] + lo[1]),
@@ -56,13 +61,125 @@ bool make_thumbnail(const uint8_t *frame, uint8_t *out, size_t scale)
                 hi[0] != 0 && lo[0] != 0,
             };
         }
+        uint8_t count = 0;
+        uint8_t canon[6][6][6][6] = {};
+        for (int a = 0; a < 6; ++a) {
+            for (int b = a; b < 6; ++b) {
+                for (int c = b; c < 6; ++c) {
+                    for (int d = c; d < 6; ++d) {
+                        const auto &ia = kThumbInks[kOrdinalInk[a]];
+                        const auto &ib = kThumbInks[kOrdinalInk[b]];
+                        const auto &ic = kThumbInks[kOrdinalInk[c]];
+                        const auto &id = kThumbInks[kOrdinalInk[d]];
+                        const unsigned r = (ia[0] + ib[0] + ic[0] + id[0] + 2) >> 2;
+                        const unsigned g = (ia[1] + ib[1] + ic[1] + id[1] + 2) >> 2;
+                        const unsigned bl = (ia[2] + ib[2] + ic[2] + id[2] + 2) >> 2;
+                        palette[count] = static_cast<uint16_t>(((r >> 3) << 11) | ((g >> 2) << 5) | (bl >> 3));
+                        canon[a][b][c][d] = count++;
+                    }
+                }
+            }
+        }
+        for (int a = 0; a < 6; ++a) {
+            for (int b = 0; b < 6; ++b) {
+                for (int c = 0; c < 6; ++c) {
+                    for (int d = 0; d < 6; ++d) {
+                        int s[4] = {a, b, c, d};
+                        auto swap2 = [&](int i, int j) {
+                            if (s[i] > s[j]) { const int t = s[i]; s[i] = s[j]; s[j] = t; }
+                        };
+                        swap2(0, 1); swap2(2, 3); swap2(0, 2); swap2(1, 3); swap2(1, 2);
+                        lut[a][b][c][d] = canon[s[0]][s[1]][s[2]][s[3]];
+                    }
+                }
+            }
+        }
+    }
+};
+
+const ThumbTables kThumbTables;
+
+size_t packbits_row(const uint8_t *src, size_t len, uint8_t *dst)
+{
+    size_t i = 0, out = 0;
+    while (i < len) {
+        size_t run = 1;
+        while (i + run < len && run < 128 && src[i + run] == src[i]) ++run;
+        if (run >= 3) {
+            dst[out++] = static_cast<uint8_t>(257 - run);
+            dst[out++] = src[i];
+            i += run;
+            continue;
+        }
+        const size_t lit_start = i;
+        size_t lit = 0;
+        while (i + lit < len && lit < 128) {
+            if (i + lit + 2 < len && src[i + lit] == src[i + lit + 1] && src[i + lit] == src[i + lit + 2]) {
+                break;
+            }
+            ++lit;
+        }
+        if (lit == 0) lit = 1;
+        dst[out++] = static_cast<uint8_t>(lit - 1);
+        memcpy(dst + out, src + lit_start, lit);
+        out += lit;
+        i += lit;
+    }
+    return out;
+}
+
+/** @brief 针对 scale=2 输出无损调色板 + PackBits 压缩流（LTH1），体积通常仅为原 RGB565 的 10%~50%。 */
+bool make_thumbnail_rle(const uint8_t *frame, uint8_t *out, size_t *out_bytes)
+{
+    constexpr size_t width = EPD_FRAME_WIDTH / 2;
+    constexpr size_t height = EPD_FRAME_HEIGHT / 2;
+    constexpr size_t row_bytes = EPD_FRAME_WIDTH / 2;
+
+    out[0] = 'L'; out[1] = 'T'; out[2] = 'H'; out[3] = '1';
+    out[4] = static_cast<uint8_t>(width & 0xff);
+    out[5] = static_cast<uint8_t>(width >> 8);
+    out[6] = static_cast<uint8_t>(height & 0xff);
+    out[7] = static_cast<uint8_t>(height >> 8);
+    size_t pos = 8;
+    for (size_t i = 0; i < 126; ++i) {
+        const uint16_t rgb = kThumbTables.palette[i];
+        out[pos++] = static_cast<uint8_t>(rgb);
+        out[pos++] = static_cast<uint8_t>(rgb >> 8);
+    }
+
+    uint8_t row_idx[width];
+    for (size_t y = 0; y < height; ++y) {
+        const uint8_t *top = frame + (y * 2) * row_bytes;
+        const uint8_t *bot = top + row_bytes;
+        for (size_t x = 0; x < width; ++x) {
+            const uint8_t b0 = top[x];
+            const uint8_t b1 = bot[x];
+            const int8_t k0 = kInkOrdinal[b0 >> 4];
+            const int8_t k1 = kInkOrdinal[b0 & 0xf];
+            const int8_t k2 = kInkOrdinal[b1 >> 4];
+            const int8_t k3 = kInkOrdinal[b1 & 0xf];
+            if ((k0 | k1 | k2 | k3) < 0) return false;
+            row_idx[x] = kThumbTables.lut[k0][k1][k2][k3];
+        }
+        pos += packbits_row(row_idx, width, out + pos);
+    }
+    *out_bytes = pos;
+    return true;
+}
+
+/** @brief 将每块 scale×scale 的墨水近似色平均，保留抖动混色，输出行优先小端 RGB565。 */
+bool make_thumbnail(const uint8_t *frame, uint8_t *out, size_t scale)
+{
+    const size_t width = EPD_FRAME_WIDTH / scale;
+    const size_t height = EPD_FRAME_HEIGHT / scale;
+    if (scale == 2) {
         constexpr size_t row_bytes = EPD_FRAME_WIDTH / 2;
         for (size_t y = 0; y < height; ++y) {
             const uint8_t *top = frame + (y * 2) * row_bytes;
             const uint8_t *bot = top + row_bytes;
             for (size_t x = 0; x < width; ++x) {
-                const auto &a = pair[top[x]];
-                const auto &b = pair[bot[x]];
+                const auto &a = kThumbTables.pair[top[x]];
+                const auto &b = kThumbTables.pair[bot[x]];
                 if (!a.valid || !b.valid) return false;
                 const unsigned r = (a.r + b.r + 2) >> 2;
                 const unsigned g = (a.g + b.g + 2) >> 2;
@@ -81,8 +198,8 @@ bool make_thumbnail(const uint8_t *frame, uint8_t *out, size_t scale)
             for (size_t row = 0; row < scale; ++row) {
                 const uint8_t *pixels = frame + ((y * scale + row) * EPD_FRAME_WIDTH + x * scale) / 2;
                 for (size_t i = 0; i < scale / 2; ++i) {
-                    const auto &hi = inks[pixels[i] >> 4];
-                    const auto &lo = inks[pixels[i] & 0xf];
+                    const auto &hi = kThumbInks[pixels[i] >> 4];
+                    const auto &lo = kThumbInks[pixels[i] & 0xf];
                     if (hi[0] == 0 || lo[0] == 0) {
                         return false;
                     }
@@ -569,6 +686,7 @@ struct thumbnail_request {
     httpd_req_t *http;
     char id[BOARD_SD_FRAME_NAME_BYTES];
     uint8_t scale;
+    bool rle;
     transfer_light_t light;
 };
 
@@ -587,19 +705,24 @@ void send_thumbnail(const thumbnail_request &job)
     uint8_t *scratch = pixels + EPD_FRAME_PIXEL_BYTES;
     const esp_err_t err = board_sd_decode_frame(job.id, pixels, scratch);
 
-    // 解压完成后压缩输入已用完，将工作区复用为 RGB565 响应。
+    size_t bytes = (EPD_FRAME_WIDTH / job.scale) * (EPD_FRAME_HEIGHT / job.scale) * 2;
+    const bool built = err == ESP_OK &&
+        (job.rle && job.scale == 2 ? make_thumbnail_rle(pixels, scratch, &bytes)
+                                   : make_thumbnail(pixels, scratch, job.scale));
+    // 解压完成后压缩输入已用完，将工作区复用为缩略图响应。
     if (err == ESP_ERR_NO_MEM) {
         httpd_resp_set_status(job.http, "503 Service Unavailable");
         httpd_resp_sendstr(job.http, "缩略图工作区不足\n");
     } else if (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_ARG) {
         httpd_resp_send_err(job.http, HTTPD_404_NOT_FOUND, "画面不存在");
-    } else if (err != ESP_OK || !make_thumbnail(pixels, scratch, job.scale)) {
+    } else if (!built) {
         httpd_resp_send_err(job.http, HTTPD_500_INTERNAL_SERVER_ERROR, "无法生成缩略图");
     } else {
-        const size_t bytes = (EPD_FRAME_WIDTH / job.scale) * (EPD_FRAME_HEIGHT / job.scale) * 2;
         httpd_resp_set_type(job.http, "application/octet-stream");
         httpd_resp_set_hdr(job.http, "Cache-Control", "no-store");
-        httpd_resp_send(job.http, reinterpret_cast<const char *>(scratch), bytes);
+        if (httpd_resp_send(job.http, reinterpret_cast<const char *>(scratch), bytes) != ESP_OK) {
+            httpd_sess_trigger_close(job.http->handle, httpd_req_to_sockfd(job.http));
+        }
     }
     heap_caps_free(pixels);
 }
@@ -622,7 +745,7 @@ bool start_thumbnail_task()
     if (s_thumb_queue != nullptr) return true;
     s_thumb_queue = xQueueCreate(1, sizeof(thumbnail_request));
     if (s_thumb_queue == nullptr) return false;
-    if (xTaskCreatePinnedToCore(thumbnail_task, "frame_thumb", 4096, s_thumb_queue, 3, nullptr, 1) != pdPASS) {
+    if (xTaskCreatePinnedToCore(thumbnail_task, "frame_thumb", 8192, s_thumb_queue, 3, nullptr, 1) != pdPASS) {
         vQueueDelete(s_thumb_queue);
         s_thumb_queue = nullptr;
         return false;
@@ -639,16 +762,22 @@ esp_err_t handle_frame_thumbnail(httpd_req_t *request)
         return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "需要有效的 source 和 id");
     }
     uint8_t scale = kThumbDefaultScale;
+    bool rle = false;
     char query[sizeof(encoded_id) + 64];
     char scale_text[3] = {};
-    if (httpd_req_get_url_query_str(request, query, sizeof(query)) == ESP_OK &&
-        httpd_query_key_value(query, "scale", scale_text, sizeof(scale_text)) == ESP_OK) {
-        if (strcmp(scale_text, "2") == 0) scale = 2;
-        else if (strcmp(scale_text, "4") == 0) scale = 4;
-        else if (strcmp(scale_text, "10") == 0) scale = 10;
-        else return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "缩略图 scale 必须是 2、4 或 10");
+    char format_text[8] = {};
+    if (httpd_req_get_url_query_str(request, query, sizeof(query)) == ESP_OK) {
+        if (httpd_query_key_value(query, "scale", scale_text, sizeof(scale_text)) == ESP_OK) {
+            if (strcmp(scale_text, "2") == 0) scale = 2;
+            else if (strcmp(scale_text, "4") == 0) scale = 4;
+            else if (strcmp(scale_text, "10") == 0) scale = 10;
+            else return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "缩略图 scale 必须是 2、4 或 10");
+        }
+        if (httpd_query_key_value(query, "format", format_text, sizeof(format_text)) == ESP_OK) {
+            rle = strcmp(format_text, "rle") == 0;
+        }
     }
-    thumbnail_request job{nullptr, {}, scale, transfer_light_channel(request)};
+    thumbnail_request job{nullptr, {}, scale, rle, transfer_light_channel(request)};
     if (strlen(id) >= sizeof(job.id)) {
         return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "画面不存在");
     }
