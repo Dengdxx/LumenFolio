@@ -21,8 +21,8 @@
 
 /** httpd 句柄；启动失败或路由注册失败时置 NULL。 */
 static httpd_handle_t server;
-// httpd 同步 handler 串行使用此缓冲，不将整包放入 RAM 或 HTTP 任务栈。
-static unsigned char uploadBuffer[16384];
+// httpd 同步 handler 串行使用此缓冲，保留为 4 KiB 节省内部 SRAM。
+static unsigned char uploadBuffer[4096];
 /** 运行状态附加字段提供者，未注册时为 NULL。启动阶段单线程写入，之后只读。 */
 static otaStatusExtra_t statusExtraProvider;
 /** OTA 大包传输灯语回调，未注册时为 NULL。 */
@@ -265,8 +265,8 @@ esp_err_t otaServiceStart(void)
     config.task_priority = 5;
     config.stack_size = 9216;
     config.max_open_sockets = 3;
-    config.send_wait_timeout = 15;
-    config.recv_wait_timeout = 15;
+    config.send_wait_timeout = 8;
+    config.recv_wait_timeout = 10;
     config.open_fn = configureSocket;
     // OTA 3 条、画面浏览 9 条、控制台 1 条、Wi-Fi 配置 2 条，再留余量。
     config.max_uri_handlers = 18;

@@ -9,6 +9,8 @@
 #include "playlist.h"
 #include "epd_frame.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -20,9 +22,9 @@ namespace {
 
 enum class frame_source { invalid, sd };
 
-// 同步 HTTP handler 独占，复用缓冲而不占显示任务的 PSRAM 或 httpd 的栈。
+// 同步 HTTP handler 独占，保留 4 KiB 以节省内部 SRAM。
 board_sd_frame_page s_sd_page;
-uint8_t s_chunk[16384];
+uint8_t s_chunk[4096];
 
 /** @brief 在一次有效的画面浏览请求中暂停自动深睡，所有返回路径都会恢复空闲计时。 */
 class FrameTransfer {
@@ -696,6 +698,7 @@ QueueHandle_t s_thumb_queue;
 void send_thumbnail(const thumbnail_request &job)
 {
     const TransferLight transfer_light(job.light);
+    const int64_t t0 = esp_timer_get_time();
     auto *pixels = static_cast<uint8_t *>(heap_caps_malloc(2 * EPD_FRAME_PIXEL_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (pixels == nullptr) {
         httpd_resp_set_status(job.http, "503 Service Unavailable");
@@ -704,11 +707,13 @@ void send_thumbnail(const thumbnail_request &job)
     }
     uint8_t *scratch = pixels + EPD_FRAME_PIXEL_BYTES;
     const esp_err_t err = board_sd_decode_frame(job.id, pixels, scratch);
+    const int64_t t1 = esp_timer_get_time();
 
     size_t bytes = (EPD_FRAME_WIDTH / job.scale) * (EPD_FRAME_HEIGHT / job.scale) * 2;
     const bool built = err == ESP_OK &&
         (job.rle && job.scale == 2 ? make_thumbnail_rle(pixels, scratch, &bytes)
                                    : make_thumbnail(pixels, scratch, job.scale));
+    const int64_t t2 = esp_timer_get_time();
     // 解压完成后压缩输入已用完，将工作区复用为缩略图响应。
     if (err == ESP_ERR_NO_MEM) {
         httpd_resp_set_status(job.http, "503 Service Unavailable");
@@ -720,8 +725,17 @@ void send_thumbnail(const thumbnail_request &job)
     } else {
         httpd_resp_set_type(job.http, "application/octet-stream");
         httpd_resp_set_hdr(job.http, "Cache-Control", "no-store");
-        if (httpd_resp_send(job.http, reinterpret_cast<const char *>(scratch), bytes) != ESP_OK) {
+        const esp_err_t send_err = httpd_resp_send(job.http, reinterpret_cast<const char *>(scratch), bytes);
+        const int64_t t3 = esp_timer_get_time();
+        if (send_err != ESP_OK) {
+            ESP_LOGW("thumb", "%s 发送失败(%s) bytes=%zu heap=%u", job.id, esp_err_to_name(send_err), bytes,
+                     static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
             httpd_sess_trigger_close(job.http->handle, httpd_req_to_sockfd(job.http));
+        } else {
+            ESP_LOGI("thumb", "%s rle=%d bytes=%zu decode=%lldms pack=%lldms send=%lldms heap=%u",
+                     job.id, job.rle ? 1 : 0, bytes, static_cast<long long>((t1 - t0) / 1000),
+                     static_cast<long long>((t2 - t1) / 1000), static_cast<long long>((t3 - t2) / 1000),
+                     static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
         }
     }
     heap_caps_free(pixels);
