@@ -2,6 +2,14 @@ const { durationLabel, chooseDuration } = require("../../frame/duration")
 const { bmpFromThumb, writeThumbnail, removeFile } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
 
+function wifiPrewarmLabel(session) {
+  if (!session || session.link.kind !== "bluetooth") return ""
+  if (session.wifiWarmState === "ready") return "Wi-Fi 预览就绪"
+  if (session.wifiWarmState === "warming") return "Wi-Fi 预唤醒中…"
+  if (session.wifiWarmState === "unavailable") return "重试 Wi-Fi 唤醒"
+  return "准备 Wi-Fi…"
+}
+
 Page({
   data: {
     connected: false,
@@ -9,6 +17,7 @@ Page({
     pictures: [],
     next: "",
     sd: "",
+    wifiPrewarmLabel: "",
     rule: null,
     selected: "",
     preview: "",
@@ -24,12 +33,18 @@ Page({
   onShow() {
     this.pageHidden = false
     this.resetDragState()
+    if (!this.unsubscribe) {
+      this.unsubscribe = workspace.subscribe(() => {
+        if (!this.pageHidden) this.syncWifiPrewarm()
+      })
+    }
     const session = workspace.current()
     if (!session) {
       this.setData({
         connected: false,
         pictures: [],
         next: "",
+        wifiPrewarmLabel: "",
         selected: "",
         preview: "",
         previewLoading: false,
@@ -41,8 +56,22 @@ Page({
       })
       return
     }
-    this.setData({ connected: true, selected: "", preview: "" })
+    this.setData({ connected: true, selected: "", preview: "", wifiPrewarmLabel: wifiPrewarmLabel(session) })
     this.refresh()
+  },
+
+  syncWifiPrewarm() {
+    const label = wifiPrewarmLabel(workspace.current())
+    if (label !== this.data.wifiPrewarmLabel) {
+      this.setData({ wifiPrewarmLabel: label })
+    }
+  },
+
+  retryPrewarm() {
+    const session = workspace.current()
+    if (!session || session.link.kind !== "bluetooth" || session.wifiWarmState === "warming") return
+    session.prewarmWifi()
+    this.syncWifiPrewarm()
   },
 
   goConnect() {
@@ -55,9 +84,17 @@ Page({
 
   onHide() {
     this.pageHidden = true
+    if (this.unsubscribe) {
+      this.unsubscribe()
+      this.unsubscribe = null
+    }
   },
 
   onUnload() {
+    if (this.unsubscribe) {
+      this.unsubscribe()
+      this.unsubscribe = null
+    }
     this.resetDragState()
     removeFile(this.thumbPath)
     this.thumbPath = ""
@@ -221,12 +258,26 @@ Page({
     const session = workspace.current()
     this.setData({ busy: true, error: "" })
     try {
-      if (session.link.kind === "bluetooth") await this.refreshBluetooth(session)
-      else await this.refreshWifi(session)
+      if (session.link.kind === "bluetooth") {
+        if (session.lanSession) {
+          try {
+            await this.refreshWifi(session.lanSession)
+            session.setWifiWarmState("ready", session.lanSession.link.host)
+            return
+          } catch {
+            session.lanSession = null
+            session.setWifiWarmState("idle")
+          }
+        }
+        await this.refreshBluetooth(session)
+      } else {
+        await this.refreshWifi(session)
+      }
     } catch (error) {
       this.setData({ error: error.message })
     } finally {
       this.setData({ busy: false })
+      this.syncWifiPrewarm()
     }
   },
 

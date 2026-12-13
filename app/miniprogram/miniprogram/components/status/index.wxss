@@ -5,7 +5,7 @@
 
 .status-bar {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 16rpx;
   width: 100%;
   padding: 4rpx 0 8rpx;
@@ -13,13 +13,21 @@
 
 .status-brand {
   flex: none;
+  display: flex;
+  align-items: center;
   width: 320rpx;
+  height: 52rpx;
 }
 
 .status-copy {
   flex: 1;
   min-width: 0;
   text-align: right;
+  transition: opacity 0.15s ease;
+}
+
+.status-tapped {
+  opacity: 0.68;
 }
 
 .status-line {
@@ -28,6 +36,7 @@
   justify-content: flex-end;
   gap: 8rpx;
   min-width: 0;
+  min-height: 52rpx;
   font-size: 24rpx;
   font-weight: 800;
   line-height: 1.25;
@@ -52,6 +61,10 @@
 
 .status-dot.error {
   background: #F08A8A;
+}
+
+.status-dot.refreshing {
+  animation: statusPulse 0.75s ease-in-out infinite;
 }
 
 .status-battery {
@@ -105,6 +118,17 @@
   }
   to {
     transform: translateX(-50%);
+  }
+}
+
+@keyframes statusPulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.22);
+    opacity: 0.55;
   }
 }
 

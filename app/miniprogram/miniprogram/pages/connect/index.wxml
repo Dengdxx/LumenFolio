@@ -1,5 +1,5 @@
 <view class="page stack">
-  <status-info show-environment="{{true}}" />
+  <status-info />
 
   <view class="hero-header">
     <view class="grow">

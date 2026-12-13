@@ -2,9 +2,9 @@
   <view class="status-brand">
     <brand-mark size="status" />
   </view>
-  <view class="status-copy">
+  <view class="status-copy" hover-class="status-tapped" hover-stay-time="110" bindtap="tapStatus">
     <view class="status-line">
-      <view class="status-dot {{state}}"></view>
+      <view class="status-dot {{state}} {{refreshing ? 'refreshing' : ''}}"></view>
       <view class="status-scroll" id="status-scroll">
         <view
           class="status-scroll-track {{marquee ? 'is-marquee' : ''}}"

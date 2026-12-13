@@ -24,7 +24,31 @@ class FrameSession {
     this.lanSession = null
     this.borrowingWifi = 0
     this.onTransferState = null
+    this.lastStatus = null
+    this.statusError = false
+    this.statusPending = null
+    this.wifiWarmState = link.kind === "wifi" ? "ready" : "idle"
+    this.lanAddress = link.kind === "wifi" ? link.host : ""
     this.closed = false
+  }
+
+  notifyState() {
+    if (this.onTransferState) this.onTransferState()
+  }
+
+  recordStatus(status) {
+    this.lastStatus = status
+    this.statusError = false
+    this.notifyState()
+    return status
+  }
+
+  setWifiWarmState(state, address = "") {
+    if (this.wifiWarmState === state && (!address || this.lanAddress === address)) return
+    this.wifiWarmState = state
+    if (address) this.lanAddress = address
+    else if (state !== "ready") this.lanAddress = ""
+    this.notifyState()
   }
 
   activeKind() {
@@ -32,8 +56,24 @@ class FrameSession {
   }
 
   liveStatus(timeout) {
-    if (this.borrowingWifi > 0 && this.lanSession) return this.lanSession.status(timeout)
-    return this.status(timeout)
+    if (this.statusPending) return this.statusPending
+    const task = (async () => {
+      try {
+        if (this.borrowingWifi > 0 && this.lanSession) {
+          const status = await this.lanSession.status(timeout)
+          return this.recordStatus(status)
+        }
+        return await this.status(timeout)
+      } catch (error) {
+        this.statusError = true
+        this.notifyState()
+        throw error
+      } finally {
+        if (this.statusPending === task) this.statusPending = null
+      }
+    })()
+    this.statusPending = task
+    return task
   }
 
   static wifi(address) {
@@ -61,6 +101,9 @@ class FrameSession {
   close() {
     this.closed = true
     this.lanSession = null
+    this.statusPending = null
+    this.wifiWarmState = "idle"
+    this.lanAddress = ""
     return this.link.close()
   }
 
@@ -75,7 +118,7 @@ class FrameSession {
     }
     if (this.identity && this.identity !== reported) throw new Error("相框地址已变化，请重新连接")
     this.identity = reported
-    return { ...status, summary: formatStatus(status), identity: reported }
+    return this.recordStatus({ ...status, summary: formatStatus(status), identity: reported })
   }
 
   /** 读取设备当前 Wi-Fi 配置；该接口只允许 BLE 回环访问。 */
@@ -101,34 +144,47 @@ class FrameSession {
 
   /** 优先复用仍连通的局域网缓存；否则直接发 action=wake 唤醒 STA 并轮询拿 IP。 */
   async prepareWifi() {
-    if (this.lanSession) {
-      try {
-        const status = await this.lanSession.status(1500)
-        if (this.identity && status.identity === this.identity) return this.lanSession
-      } catch {}
-      this.lanSession = null
+    this.setWifiWarmState("warming", this.lanAddress)
+    try {
+      if (this.lanSession) {
+        try {
+          const status = await this.lanSession.status(1500)
+          if (this.identity && status.identity === this.identity) {
+            this.recordStatus(status)
+            this.setWifiWarmState("ready", this.lanSession.link.host)
+            return this.lanSession
+          }
+        } catch {}
+        this.lanSession = null
+      }
+      let wifi = await this.wireless("action=wake", 3500)
+      for (let i = 0; !wifi.connected && i < 18; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 400))
+        wifi = await this.wifiStatus(3000)
+      }
+      if (!wifi.connected || !wifi.ip || this.closed || this.link.closed) throw new Error("相框 Wi-Fi 未就绪")
+      const next = FrameSession.wifi(wifi.ip)
+      const status = await next.status(3000)
+      if (!this.identity || this.identity !== status.identity) throw new Error("局域网设备与蓝牙相框不一致")
+      if (this.closed || this.link.closed) throw new Error("连接已关闭")
+      this.lanSession = next
+      this.recordStatus(status)
+      this.setWifiWarmState("ready", wifi.ip)
+      rememberAddress(wifi.ip)
+      return next
+    } catch (error) {
+      if (!this.closed && !this.link.closed) this.setWifiWarmState("unavailable")
+      throw error
     }
-    let wifi = await this.wireless("action=wake", 3500)
-    for (let i = 0; !wifi.connected && i < 18; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 400))
-      wifi = await this.wifiStatus(3000)
-    }
-    if (!wifi.connected || !wifi.ip || this.closed || this.link.closed) throw new Error("相框 Wi-Fi 未就绪")
-    const next = FrameSession.wifi(wifi.ip)
-    const status = await next.status(3000)
-    if (!this.identity || this.identity !== status.identity) throw new Error("局域网设备与蓝牙相框不一致")
-    if (this.closed || this.link.closed) throw new Error("连接已关闭")
-    this.lanSession = next
-    rememberAddress(wifi.ip)
-    return next
   }
 
   /** 后台静默预唤醒局域网通道，不弹降级弹窗，避免用户点预览时才等 Wi-Fi 关联。 */
   prewarmWifi() {
-    if (this.link.kind !== "bluetooth" || this.closed || this.link.closed) return
+    if (this.link.kind !== "bluetooth" || this.closed || this.link.closed) return null
     if (!this.prewarming) {
       this.prewarming = this.transport(true).catch(() => null).finally(() => { this.prewarming = null })
     }
+    return this.prewarming
   }
 
   /** 只在发送前降级，已发送的请求由回执判定结果，禁止跨通道重复提交。 */
