@@ -26,6 +26,17 @@
   animation: sheetUp 0.44s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+.sheet-panel.keyboard-open {
+  overflow-y: auto;
+}
+
+.sheet-panel.keyboard-open > view,
+.sheet-panel.keyboard-open > input,
+.sheet-panel.keyboard-open > button,
+.sheet-panel.keyboard-open > scroll-view {
+  flex-shrink: 0;
+}
+
 .sheet-handle {
   width: 84rpx;
   height: 10rpx;
