@@ -2,11 +2,13 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "board_sd.h"
 #include "esp_err.h"
 #include "weather.h"
 
-/** @brief 合成画面标识，不与 SD 根目录 .bin 文件重名。 */
+/** @brief 合成画面旧标识与根目录标准天气文件名。 */
 inline constexpr char kWeatherId[] = "@weather";
+inline constexpr char kWeatherFile[] = "weather.bin";
 /** @brief 复制配置后释放锁，HTTPS 请求不占用轮播锁。 */
 WeatherOptions playlist_weather();
 
@@ -18,6 +20,16 @@ struct PhotoRule {
 
 /** @brief 挂卡后加载设置。自动任务沿用深睡前的剩余时间。 */
 esp_err_t playlist_init();
+/** @brief 按自定义顺序查询根目录帧数量（含 weather.bin）。 */
+int playlist_frame_count();
+/** @brief 按自定义顺序读取第 index 个帧完整路径。 */
+esp_err_t playlist_frame_at(int index, char *path, size_t size);
+/** @brief 查找文件名在自定义顺序中的索引，未找到返回 -1。 */
+int playlist_frame_index(const char *name);
+/** @brief 按自定义顺序列出根目录有效帧（兼容不带分页的 /frames）。 */
+esp_err_t playlist_browse_frames(board_sd_frame_names &names, int &count);
+/** @brief 按自定义顺序分页列出根目录有效帧（/frames?source=sd&limit=...）。 */
+esp_err_t playlist_browse_page(const char *after, int limit, board_sd_frame_page &page);
 /** @brief 快照供图库和显示任务查询，文件名遵循 SD 卡排序规则。 */
 PhotoRule playlist_rule(const char *name);
 /** @brief RTC 计时，早期唤醒路径可在挂卡和建立网络前调用。 */

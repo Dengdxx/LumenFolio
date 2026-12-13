@@ -16,7 +16,9 @@ struct WeatherOptions {
 bool weather_provision(const char *line);
 /** @brief 仅上报是否配置，凭据保存在 NVS。 */
 bool weather_configured();
-/** @brief 由显示任务独占，联网、绘制并保存合法 EPD1 帧。成功后由调用者排队送屏。 */
+/** @brief 确保已配置凭据且已插卡时根目录存在可用的 weather.bin。 */
+bool weather_ensure_file(const WeatherOptions &options);
+/** @brief 由显示任务独占，联网、绘制并保存合法 EPD1 帧。失败时闪红灯并回退上次缓存。 */
 bool weather_prepare(const WeatherOptions &options, bool force);
 /** @brief 返回不含请求头或凭据的最近一次天气任务结果。 */
 const char *weather_status();

@@ -175,3 +175,21 @@ esp_err_t board_sd_load_frame(const char *path);
 esp_err_t board_sd_save_system(const char *name, const void *bytes, size_t size);
 /** @brief 读取不超过 limit 的完整系统文件，成功时返回实际长度。 */
 size_t board_sd_read_system(const char *name, void *bytes, size_t limit);
+
+/** @brief 原子写入根目录天气帧 weather.bin，供轮播、手动翻页与图库统一访问。 */
+esp_err_t board_sd_save_weather(const void *bytes, size_t size);
+/** @brief 读取根目录文件至多 limit 字节，成功返回实际长度，失败返回 0。 */
+size_t board_sd_read_root(const char *name, void *bytes, size_t limit);
+
+/**
+ * @brief 扫描根目录 .bin 帧并按默认字典序返回，供轮播自定义排序与浏览复用。
+ * @param[out] names           输出文件名数组（至少 max_count 项）。
+ * @param[out] revisions       可选的文件版本数组（可传 nullptr）。
+ * @param[in]  max_count       数组容量。
+ * @param[out] mfg             可选的卡制造商 ID。
+ * @param[out] serial          可选的卡序列号。
+ * @param[in]  validate_header 为 true 时跳过坏帧头或截断的文件。
+ * @return 扫描到的数量；未挂载或读目录失败返回 -1。
+ */
+int board_sd_scan_frames(char (*names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_frame_revision *revisions,
+                         int max_count, uint32_t *mfg, uint32_t *serial, bool validate_header);

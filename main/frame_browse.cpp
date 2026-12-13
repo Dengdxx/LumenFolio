@@ -14,6 +14,7 @@
 #include "freertos/task.h"
 #include "ota_service.h"
 #include "transfer_light.h"
+#include "weather.h"
 
 namespace {
 
@@ -461,8 +462,8 @@ esp_err_t handle_frame_list(httpd_req_t *request)
     const FrameTransfer transfer;
     bool available = true;
     int count = 0;
-    const esp_err_t err = page.limit != 0 ? board_sd_browse_page(page.after, page.limit, s_sd_page)
-                                         : board_sd_browse_frames(s_sd_page.names, s_sd_page.count);
+    const esp_err_t err = page.limit != 0 ? playlist_browse_page(page.after, page.limit, s_sd_page)
+                                         : playlist_browse_frames(s_sd_page.names, s_sd_page.count);
     count = s_sd_page.count;
     available = err != ESP_ERR_INVALID_STATE;
     if (err == ESP_ERR_INVALID_ARG) {
@@ -710,6 +711,9 @@ esp_err_t handle_frame_delete(httpd_req_t *request)
         return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "需要有效的 source 和 id，且请求体须为空");
     }
     const FrameTransfer transfer;
+    if (strcasecmp(id, kWeatherFile) == 0 && weather_configured()) {
+        return send_text(request, "409 Conflict", "天气画面受保护\n");
+    }
     if (app_storage_transfer_pending()) {
         return send_text(request, "409 Conflict", "SD 卡有上传画面正在等待送屏\n");
     }

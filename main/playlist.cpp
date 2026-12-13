@@ -5,6 +5,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <strings.h>
 
 #include "app.h"
 #include "board_sd.h"
@@ -22,6 +23,8 @@
 namespace {
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 constexpr size_t kLimit = 32768;
+constexpr size_t kMaxPostBytes = 16384;
+constexpr int kMaxOrderedFrames = 128;
 constexpr uint64_t kSecond = 1000000ULL;
 std::mutex config_lock;
 Json config(nullptr, cJSON_Delete);
@@ -43,19 +46,12 @@ bool valid_rule(const cJSON *obj, bool inherit)
            minutes->valueint <= 1440;
 }
 
-PhotoRule rule_for(const char *name)
-{
-    auto *rule = cJSON_GetObjectItem(field(config.get(), "photos"), name);
-    if (!valid_rule(rule, true)) return {true, 0};
-    return {bool(cJSON_IsTrue(field(rule, "enabled"))), field(rule, "minutes")->valueint};
-}
-
 bool valid_weather(const cJSON *value)
 {
     auto *h = field(value, "hours");
     auto *lat = field(value, "latitude");
     auto *lon = field(value, "longitude");
-    return valid_rule(value, false) && cJSON_IsNumber(h) &&
+    return valid_rule(value, true) && cJSON_IsNumber(h) &&
            (h->valuedouble == 6 || h->valuedouble == 12 || h->valuedouble == 24) &&
            cJSON_IsNumber(lat) && lat->valuedouble >= -90 && lat->valuedouble <= 90 &&
            cJSON_IsNumber(lon) && lon->valuedouble >= -180 && lon->valuedouble <= 180;
@@ -69,52 +65,212 @@ WeatherOptions weather_options()
             field(w, "hours")->valueint, field(w, "latitude")->valuedouble, field(w, "longitude")->valuedouble};
 }
 
+PhotoRule rule_for(const char *name)
+{
+    auto *rule = cJSON_GetObjectItem(field(config.get(), "photos"), name);
+    if (!valid_rule(rule, true)) {
+        if (strcasecmp(name, kWeatherFile) == 0) {
+            const auto w = weather_options();
+            return {w.enabled, w.minutes};
+        }
+        return {true, 0};
+    }
+    return {bool(cJSON_IsTrue(field(rule, "enabled"))), field(rule, "minutes")->valueint};
+}
+
+bool valid_order_name(const char *name)
+{
+    const size_t len = strlen(name);
+    return len >= 5 && len < BOARD_SD_FRAME_NAME_BYTES && strpbrk(name, "/\\:") == nullptr;
+}
+
+/**
+ * @brief 把根目录扫描到的文件按 playlist.json 的 order 排列；未登记的新文件按原字典序附在末尾。
+ * @note 调用者必须持有 config_lock。
+ */
+int build_ordered_frames(char (*out_names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_frame_revision *out_revs,
+                         int max_count, uint32_t *mfg, uint32_t *serial, bool validate_header)
+{
+    if (!out_names || max_count <= 0) return -1;
+    const int cap = std::min(max_count, kMaxOrderedFrames);
+    auto *scanned = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
+        heap_caps_malloc(sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    auto *scanned_revs = out_revs
+        ? static_cast<board_sd_frame_revision *>(
+              heap_caps_malloc(sizeof(board_sd_frame_revision) * cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT))
+        : nullptr;
+    auto *used = static_cast<uint8_t *>(heap_caps_calloc(cap, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!scanned || (out_revs && !scanned_revs) || !used) {
+        free(scanned);
+        free(scanned_revs);
+        free(used);
+        return -1;
+    }
+
+    const int n = board_sd_scan_frames(scanned, scanned_revs, cap, mfg, serial, validate_header);
+    if (n < 0) {
+        free(scanned);
+        free(scanned_revs);
+        free(used);
+        return -1;
+    }
+
+    int out_count = 0;
+    const cJSON *order = field(config.get(), "order");
+    if (cJSON_IsArray(order)) {
+        const cJSON *item = nullptr;
+        cJSON_ArrayForEach(item, order) {
+            if (!cJSON_IsString(item) || !item->valuestring[0]) continue;
+            for (int i = 0; i < n; ++i) {
+                if (used[i]) continue;
+                if (strcasecmp(scanned[i], item->valuestring) == 0) {
+                    strcpy(out_names[out_count], scanned[i]);
+                    if (out_revs) out_revs[out_count] = scanned_revs[i];
+                    used[i] = 1;
+                    ++out_count;
+                    break;
+                }
+            }
+            if (out_count >= max_count) break;
+        }
+    }
+    for (int i = 0; i < n && out_count < max_count; ++i) {
+        if (used[i]) continue;
+        strcpy(out_names[out_count], scanned[i]);
+        if (out_revs) out_revs[out_count] = scanned_revs[i];
+        ++out_count;
+    }
+
+    free(scanned);
+    free(scanned_revs);
+    free(used);
+    return out_count;
+}
+
 void schedule(bool success)
 {
     deadline = 0;
     const bool photos = cJSON_IsTrue(field(config.get(), "enabled"));
     const auto weather = weather_options();
     if (!photos && !weather.enabled) return;
+    const int global_minutes = field(config.get(), "minutes")->valueint;
     const int minutes = rule_for(current).minutes;
-    int duration = minutes ? minutes : field(config.get(), "minutes")->valueint;
-    if (weather.enabled && (!photos || !strcmp(current, kWeatherId))) duration = weather.minutes;
+    int duration = minutes ? minutes : global_minutes;
+    if (weather.enabled && (!photos || !strcasecmp(current, kWeatherFile) || !strcmp(current, kWeatherId))) {
+        duration = weather.minutes ? weather.minutes : global_minutes;
+    }
     deadline = esp_rtc_get_time_us() + kSecond * (success ? duration * 60 : 60);
+}
+
+bool set_photo_rule(cJSON *photos_obj, const char *name, bool enabled, int minutes)
+{
+    cJSON_DeleteItemFromObjectCaseSensitive(photos_obj, name);
+    cJSON *entry = cJSON_AddObjectToObject(photos_obj, name);
+    return entry && cJSON_AddBoolToObject(entry, "enabled", enabled) &&
+           cJSON_AddNumberToObject(entry, "minutes", minutes);
+}
+
+bool sync_weather_object(cJSON *root, const WeatherOptions &w)
+{
+    cJSON_DeleteItemFromObject(root, "weather");
+    cJSON *target = cJSON_AddObjectToObject(root, "weather");
+    if (!target) return false;
+    return cJSON_AddNumberToObject(target, "latitude", w.latitude) &&
+           cJSON_AddNumberToObject(target, "longitude", w.longitude) &&
+           cJSON_AddNumberToObject(target, "hours", w.hours) &&
+           cJSON_AddBoolToObject(target, "enabled", w.enabled) &&
+           cJSON_AddNumberToObject(target, "minutes", w.minutes);
 }
 
 /** @brief 校验输入后只拷贝支持的字段。落盘成功才切换内存快照。 */
 esp_err_t save_rule(cJSON *body)
 {
+    auto *order = field(body, "order");
     auto *id = field(body, "id");
-    if (!valid_rule(body, id != nullptr)) return ESP_ERR_INVALID_ARG;
-    const bool weather = cJSON_IsString(id) && !strcmp(id->valuestring, kWeatherId);
-    if (weather && !valid_weather(body)) return ESP_ERR_INVALID_ARG;
-    if (id && !weather && (!cJSON_IsString(id) || strlen(id->valuestring) >= sizeof(current) ||
-               board_sd_frame_index(id->valuestring) < 0)) return ESP_ERR_INVALID_ARG;
+    const bool has_rule = field(body, "enabled") != nullptr || field(body, "minutes") != nullptr;
+    if (!order && !valid_rule(body, id != nullptr)) return ESP_ERR_INVALID_ARG;
+    if (order && !cJSON_IsArray(order)) return ESP_ERR_INVALID_ARG;
+    if (order && has_rule && !valid_rule(body, false)) return ESP_ERR_INVALID_ARG;
+
+    const bool is_weather_id = cJSON_IsString(id) && !strcmp(id->valuestring, kWeatherId);
+    const bool is_weather_file = cJSON_IsString(id) && !strcasecmp(id->valuestring, kWeatherFile);
+    if (is_weather_id && !valid_weather(body)) return ESP_ERR_INVALID_ARG;
+    if (id && !is_weather_id && (!cJSON_IsString(id) || strlen(id->valuestring) >= sizeof(current) ||
+                                 board_sd_frame_index(id->valuestring) < 0)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
     Json next(cJSON_Duplicate(config.get(), true), cJSON_Delete);
     if (!next) return ESP_ERR_NO_MEM;
-    cJSON *target = next.get();
-    if (weather) {
-        cJSON_DeleteItemFromObject(target, "weather");
-        target = cJSON_AddObjectToObject(target, "weather");
-        if (!target) return ESP_ERR_NO_MEM;
-        for (const auto *key : {"latitude", "longitude", "hours"}) {
-            if (!cJSON_AddNumberToObject(target, key, field(body, key)->valuedouble)) return ESP_ERR_NO_MEM;
-        }
-    } else if (id) {
-        auto *photos = field(target, "photos");
-        cJSON_DeleteItemFromObject(photos, id->valuestring);
-        target = cJSON_AddObjectToObject(photos, id->valuestring);
-        if (!target) return ESP_ERR_NO_MEM;
+    if (!cJSON_IsObject(field(next.get(), "photos")) && !cJSON_AddObjectToObject(next.get(), "photos")) {
+        return ESP_ERR_NO_MEM;
     }
-    cJSON_DeleteItemFromObject(target, "enabled");
-    cJSON_DeleteItemFromObject(target, "minutes");
-    if (!cJSON_AddBoolToObject(target, "enabled", cJSON_IsTrue(field(body, "enabled"))) ||
-        !cJSON_AddNumberToObject(target, "minutes", field(body, "minutes")->valueint)) return ESP_ERR_NO_MEM;
+
+    if (order) {
+        cJSON_DeleteItemFromObject(next.get(), "order");
+        cJSON *arr = cJSON_AddArrayToObject(next.get(), "order");
+        if (!arr) return ESP_ERR_NO_MEM;
+        const cJSON *item = nullptr;
+        cJSON_ArrayForEach(item, order) {
+            if (!cJSON_IsString(item) || !valid_order_name(item->valuestring)) return ESP_ERR_INVALID_ARG;
+            bool dup = false;
+            const cJSON *existing = nullptr;
+            cJSON_ArrayForEach(existing, arr) {
+                if (cJSON_IsString(existing) && strcasecmp(existing->valuestring, item->valuestring) == 0) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                cJSON *str = cJSON_CreateString(item->valuestring);
+                if (!str || !cJSON_AddItemToArray(arr, str)) {
+                    cJSON_Delete(str);
+                    return ESP_ERR_NO_MEM;
+                }
+            }
+        }
+    }
+
+    if (!order || has_rule) {
+        if (is_weather_id) {
+            const WeatherOptions w{
+                bool(cJSON_IsTrue(field(body, "enabled"))),
+                field(body, "minutes")->valueint,
+                field(body, "hours")->valueint,
+                field(body, "latitude")->valuedouble,
+                field(body, "longitude")->valuedouble,
+            };
+            if (!sync_weather_object(next.get(), w) ||
+                !set_photo_rule(field(next.get(), "photos"), kWeatherFile, w.enabled, w.minutes)) {
+                return ESP_ERR_NO_MEM;
+            }
+        } else if (id) {
+            const bool en = cJSON_IsTrue(field(body, "enabled"));
+            const int mins = field(body, "minutes")->valueint;
+            if (!set_photo_rule(field(next.get(), "photos"), id->valuestring, en, mins)) {
+                return ESP_ERR_NO_MEM;
+            }
+            if (is_weather_file) {
+                WeatherOptions w = weather_options();
+                w.enabled = en;
+                w.minutes = mins;
+                if (!sync_weather_object(next.get(), w)) return ESP_ERR_NO_MEM;
+            }
+        } else {
+            cJSON_DeleteItemFromObject(next.get(), "enabled");
+            cJSON_DeleteItemFromObject(next.get(), "minutes");
+            if (!cJSON_AddBoolToObject(next.get(), "enabled", cJSON_IsTrue(field(body, "enabled"))) ||
+                !cJSON_AddNumberToObject(next.get(), "minutes", field(body, "minutes")->valueint)) {
+                return ESP_ERR_NO_MEM;
+            }
+        }
+    }
+
     std::unique_ptr<char, decltype(&cJSON_free)> data(cJSON_PrintUnformatted(next.get()), cJSON_free);
     if (!data || strlen(data.get()) > kLimit) return ESP_ERR_NO_MEM;
     if (board_sd_save_system("playlist.json", data.get(), strlen(data.get())) != ESP_OK) return ESP_FAIL;
     config.swap(next);
-    if (!id || weather || !strcasecmp(id->valuestring, current)) schedule(true);
+    if (!order && (!id || is_weather_id || is_weather_file || !strcasecmp(id->valuestring, current))) schedule(true);
     return ESP_OK;
 }
 
@@ -132,23 +288,33 @@ esp_err_t handle_playlist(httpd_req_t *request)
     }
     Json input(nullptr, cJSON_Delete);
     if (request->method == HTTP_POST) {
-        char data[512] = {};
-        if (!request->content_len || request->content_len >= sizeof(data))
+        if (!request->content_len || request->content_len > kMaxPostBytes) {
             return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "轮播参数长度错误");
+        }
+        std::unique_ptr<char, decltype(&free)> data(
+            static_cast<char *>(heap_caps_calloc(request->content_len + 1, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)),
+            free);
+        if (!data) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
         size_t used = 0;
         while (used < request->content_len) {
-            int n = httpd_req_recv(request, data + used, request->content_len - used);
+            int n = httpd_req_recv(request, data.get() + used, request->content_len - used);
             if (n <= 0) return ESP_FAIL;
             used += n;
         }
-        input.reset(cJSON_ParseWithOpts(data, nullptr, true));
+        input.reset(cJSON_ParseWithOpts(data.get(), nullptr, true));
         if (!input) return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "无效 JSON");
     }
-    char reply[512];
+    char reply[768];
     esp_err_t result = ESP_OK;
     {
         std::lock_guard lock(config_lock);
-        if (input) result = save_rule(input.get());
+        if (input) {
+            result = save_rule(input.get());
+            if (result == ESP_OK && field(input.get(), "id") &&
+                strcmp(field(input.get(), "id")->valuestring, kWeatherId) == 0) {
+                weather_ensure_file(weather_options());
+            }
+        }
         const auto w = weather_options();
         snprintf(reply, sizeof(reply),
                  "{\"enabled\":%s,\"minutes\":%d,\"weather\":{\"enabled\":%s,\"minutes\":%d,\"hours\":%d,"
@@ -157,13 +323,14 @@ esp_err_t handle_playlist(httpd_req_t *request)
                  w.enabled ? "true" : "false", w.minutes, w.hours, w.latitude, w.longitude,
                  weather_configured() ? "true" : "false", weather_busy() ? "true" : "false", weather_status());
     }
-    if (result == ESP_ERR_INVALID_ARG) return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "照片或轮播时长无效");
+    if (result == ESP_ERR_INVALID_ARG) return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "照片、排序或轮播时长无效");
     if (result != ESP_OK) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "无法保存轮播，请检查 SD 卡空间");
     httpd_resp_set_type(request, "application/json");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
     return httpd_resp_sendstr(request, reply);
 }
-/** @brief POST 只投递任务，GET 返回上次成功保存的 EPD1 快照。 */
+
+/** @brief POST 投递刷新 weather.bin，GET 返回根目录最新的天气 EPD1 快照。 */
 esp_err_t handle_weather(httpd_req_t *request)
 {
     const Activity activity;
@@ -175,7 +342,7 @@ esp_err_t handle_weather(httpd_req_t *request)
             httpd_resp_set_status(request, "409 Conflict");
             return httpd_resp_sendstr(request, "天气正在更新");
         }
-        if (app_post_display(display_cmd::weather) != ESP_OK) {
+        if (app_post_display(display_cmd::pick_sd, kWeatherFile) != ESP_OK) {
             weather_finish("显示队列忙");
             httpd_resp_set_status(request, "503 Service Unavailable");
             return httpd_resp_sendstr(request, "显示队列忙");
@@ -187,7 +354,7 @@ esp_err_t handle_weather(httpd_req_t *request)
     std::unique_ptr<uint8_t, decltype(&free)> data(
         static_cast<uint8_t *>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM)), free);
     if (!data) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
-    if (board_sd_read_system("weather.bin", data.get(), size) != size || memcmp(data.get(), "EPD1", 4))
+    if (board_sd_read_root(kWeatherFile, data.get(), size) != size || memcmp(data.get(), "EPD1", 4))
         return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "尚无天气画面");
     const TransferLight light(request);
     httpd_resp_set_type(request, "application/octet-stream");
@@ -210,6 +377,7 @@ esp_err_t playlist_init()
         deadline = 0;
     }
     if (!config) return ESP_ERR_NO_MEM;
+    weather_ensure_file(weather_options());
     if (!deadline || (!weather_options().enabled && !cJSON_IsTrue(field(config.get(), "enabled")))) schedule(true);
     for (auto method : {HTTP_GET, HTTP_POST}) {
         httpd_uri_t route = {.uri = "/playlist", .method = method, .handler = handle_playlist, .user_ctx = nullptr};
@@ -220,6 +388,115 @@ esp_err_t playlist_init()
         err = otaServiceRegisterHandler(&route);
         if (err != ESP_OK) return err;
     }
+    return ESP_OK;
+}
+
+int playlist_frame_count()
+{
+    std::lock_guard lock(config_lock);
+    if (!board_sd_mounted()) return 0;
+    auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
+        heap_caps_malloc(sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * kMaxOrderedFrames, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!names) return board_sd_frame_count();
+    const int n = build_ordered_frames(names, nullptr, kMaxOrderedFrames, nullptr, nullptr, false);
+    free(names);
+    return n < 0 ? 0 : n;
+}
+
+esp_err_t playlist_frame_at(int index, char *path, size_t size)
+{
+    if (path == nullptr || size < 64) return ESP_ERR_INVALID_ARG;
+    std::lock_guard lock(config_lock);
+    if (!board_sd_mounted()) return ESP_ERR_INVALID_STATE;
+    auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
+        heap_caps_malloc(sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * kMaxOrderedFrames, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!names) return board_sd_frame_at(index, path, size);
+    const int n = build_ordered_frames(names, nullptr, kMaxOrderedFrames, nullptr, nullptr, false);
+    esp_err_t err = ESP_ERR_NOT_FOUND;
+    if (index >= 0 && index < n) {
+        const int written = snprintf(path, size, "%s/%s", BOARD_SD_MOUNT_POINT, names[index]);
+        err = (written < 0 || static_cast<size_t>(written) >= size) ? ESP_ERR_INVALID_SIZE : ESP_OK;
+    }
+    free(names);
+    return err;
+}
+
+int playlist_frame_index(const char *name)
+{
+    if (name == nullptr) return -1;
+    std::lock_guard lock(config_lock);
+    if (!board_sd_mounted()) return -1;
+    auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
+        heap_caps_malloc(sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * kMaxOrderedFrames, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!names) return board_sd_frame_index(name);
+    const int n = build_ordered_frames(names, nullptr, kMaxOrderedFrames, nullptr, nullptr, false);
+    int found = -1;
+    for (int i = 0; i < n; ++i) {
+        if (strcasecmp(names[i], name) == 0) {
+            found = i;
+            break;
+        }
+    }
+    free(names);
+    return found;
+}
+
+esp_err_t playlist_browse_frames(board_sd_frame_names &names, int &count)
+{
+    std::lock_guard lock(config_lock);
+    count = 0;
+    if (!board_sd_mounted()) return ESP_ERR_INVALID_STATE;
+    const int n = build_ordered_frames(names, nullptr, BOARD_SD_MAX_FRAMES, nullptr, nullptr, true);
+    if (n < 0) return ESP_FAIL;
+    count = n;
+    return ESP_OK;
+}
+
+esp_err_t playlist_browse_page(const char *after, int limit, board_sd_frame_page &page)
+{
+    page.count = 0;
+    page.more = false;
+    if (limit < 1 || limit > BOARD_SD_MAX_FRAMES || (*after && !valid_order_name(after))) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    std::lock_guard lock(config_lock);
+    if (!board_sd_mounted()) return ESP_ERR_INVALID_STATE;
+    auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
+        heap_caps_malloc(sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * kMaxOrderedFrames, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    auto *revs = static_cast<board_sd_frame_revision *>(
+        heap_caps_malloc(sizeof(board_sd_frame_revision) * kMaxOrderedFrames, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!names || !revs) {
+        free(names);
+        free(revs);
+        return ESP_ERR_NO_MEM;
+    }
+    const int n = build_ordered_frames(names, revs, kMaxOrderedFrames,
+                                       &page.card_manufacturer, &page.card_serial, true);
+    if (n < 0) {
+        free(names);
+        free(revs);
+        return ESP_FAIL;
+    }
+    int start = 0;
+    if (*after) {
+        start = n;
+        for (int i = 0; i < n; ++i) {
+            if (strcasecmp(names[i], after) == 0) {
+                start = i + 1;
+                break;
+            }
+        }
+    }
+    for (int i = start; i < n; ++i) {
+        if (page.count == limit) {
+            page.more = true;
+            break;
+        }
+        strcpy(page.names[page.count], names[i]);
+        page.revisions[page.count++] = revs[i];
+    }
+    free(names);
+    free(revs);
     return ESP_OK;
 }
 
@@ -249,26 +526,51 @@ bool playlist_next(char *name, size_t size)
 {
     std::lock_guard lock(config_lock);
     if (!deadline || esp_rtc_get_time_us() < deadline) return false;
-    const int count = cJSON_IsTrue(field(config.get(), "enabled")) ? board_sd_frame_count() : 0;
-    const bool weather = weather_options().enabled;
-    const int total = count + int(weather);
-    const int previous = !strcmp(cursor, kWeatherId) ? total - 1 : board_sd_frame_index(cursor);
-    for (int i = 1; i <= total; ++i) {
-        int index = (previous + i) % total;
-        if (index == count) {
-            strlcpy(cursor, kWeatherId, sizeof(cursor));
-            strlcpy(name, kWeatherId, size);
+    const bool photos_on = cJSON_IsTrue(field(config.get(), "enabled"));
+    const bool weather_on = weather_options().enabled;
+    if (!photos_on) {
+        if (weather_on && weather_configured()) {
+            strlcpy(cursor, kWeatherFile, sizeof(cursor));
+            strlcpy(name, kWeatherFile, size);
             return true;
         }
-        char path[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
-        if (board_sd_frame_at(index, path, sizeof(path)) != ESP_OK) break;
-        const char *id = strrchr(path, '/') + 1;
+        schedule(true);
+        return false;
+    }
+
+    auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
+        heap_caps_malloc(sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * kMaxOrderedFrames, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!names) {
+        schedule(true);
+        return false;
+    }
+    const int total = build_ordered_frames(names, nullptr, kMaxOrderedFrames, nullptr, nullptr, false);
+    if (total <= 0) {
+        free(names);
+        schedule(true);
+        return false;
+    }
+    int previous = -1;
+    if (cursor[0]) {
+        for (int i = 0; i < total; ++i) {
+            if (strcasecmp(names[i], cursor) == 0) {
+                previous = i;
+                break;
+            }
+        }
+    }
+    for (int i = 1; i <= total; ++i) {
+        const int index = (previous + i) % total;
+        const char *id = names[index];
         if (!rule_for(id).enabled) continue;
         strlcpy(cursor, id, sizeof(cursor));
-        if (!strcasecmp(current, id)) break;
+        const bool is_weather = strcasecmp(id, kWeatherFile) == 0;
+        if (!is_weather && !strcasecmp(current, id)) break;
         strlcpy(name, id, size);
+        free(names);
         return true;
     }
+    free(names);
     schedule(true);
     return false;
 }

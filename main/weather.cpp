@@ -23,6 +23,7 @@
 #include "esp_rom_crc.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "led_fsm.h"
 #include "miniz.h"
 #include "nvs.h"
 #include "sodium.h"
@@ -35,10 +36,75 @@ constexpr char kTag[] = "weather";
 constexpr size_t kPayload = 49152;
 constexpr size_t kJson = 98304;
 constexpr time_t kValidClock = 1735689600;
+constexpr uint32_t kCacheVersion = 2;
+constexpr char kStaleSuffix[] = "（非最新！）";
 std::atomic<bool> updating;
 std::atomic<const char *> status{"尚未更新"};
 using Buffer = std::unique_ptr<uint8_t, decltype(&free)>;
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
+
+struct WeatherCache {
+    uint32_t crc;
+    uint32_t version;
+    time_t updated;
+    Bulletin bulletin;
+};
+
+uint32_t cache_checksum(const WeatherCache &cache)
+{
+    return esp_rom_crc32_le(0, reinterpret_cast<const uint8_t *>(&cache.version),
+                            sizeof(cache) - sizeof(cache.crc));
+}
+
+bool load_cache(WeatherCache &cache)
+{
+    if (board_sd_read_system("weather.cache", &cache, sizeof(cache)) != sizeof(cache)) return false;
+    return cache.version == kCacheVersion && cache.crc == cache_checksum(cache) &&
+           cache.updated >= kValidClock && cache.bulletin.stamp[sizeof(cache.bulletin.stamp) - 1] == '\0';
+}
+
+void append_stale_mark(Bulletin &b)
+{
+    const size_t current_len = strnlen(b.stamp, sizeof(b.stamp));
+    const size_t suffix_len = sizeof(kStaleSuffix) - 1;
+    if (current_len >= suffix_len &&
+        strcmp(b.stamp + current_len - suffix_len, kStaleSuffix) == 0) {
+        return;
+    }
+    if (current_len + suffix_len < sizeof(b.stamp)) {
+        memcpy(b.stamp + current_len, kStaleSuffix, suffix_len + 1);
+    } else {
+        snprintf(b.stamp, sizeof(b.stamp), "上次预报%s", kStaleSuffix);
+    }
+}
+
+bool render_and_save_weather(Bulletin &b)
+{
+    shtc3_sample_t room = {};
+    b.indoor = deviceStatusEnv(&room);
+    b.roomTemperature = room.temperature_c;
+    b.roomHumidity = room.humidity_percent;
+    board_power_sample_t battery = {};
+    b.battery = deviceStatusPower(&battery) ? battery.percent : -1;
+    auto frame = static_cast<uint8_t *>(
+        heap_caps_malloc(EPD_FRAME_RAW_HEADER_BYTES + EPD_FRAME_PIXEL_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!frame) {
+        status = "渲染内存不足";
+        return false;
+    }
+    constexpr uint8_t header[] = {'E', 'P', 'D', '1', 0, 0, 0, 0, 0xb0, 4, 0x40, 6};
+    static_assert(sizeof(header) == EPD_FRAME_RAW_HEADER_BYTES);
+    memcpy(frame, header, sizeof(header));
+    draw_bulletin(frame + sizeof(header), b, bulletin_font);
+    const esp_err_t err = board_sd_save_weather(frame, sizeof(header) + EPD_FRAME_PIXEL_BYTES);
+    free(frame);
+    if (err != ESP_OK) {
+        status = "天气文件写入失败";
+        return false;
+    }
+    ESP_LOGI(kTag, "EPD1 %s, stack free %u", b.stamp, unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+    return true;
+}
 
 struct Credentials {
     char host[81], issuer[11], project[11], keyId[11];
@@ -297,61 +363,74 @@ void weather_finish(const char *message)
     updating = false;
 }
 
+bool weather_ensure_file(const WeatherOptions &w)
+{
+    if (!weather_configured() || !board_sd_mounted()) return false;
+    size_t existing = 0;
+    if (board_sd_browse_open("weather.bin", existing) == ESP_OK) {
+        board_sd_browse_close();
+        return true;
+    }
+    WeatherCache cache = {};
+    if (load_cache(cache)) {
+        append_stale_mark(cache.bulletin);
+        return render_and_save_weather(cache.bulletin);
+    }
+    Bulletin initial = {};
+    snprintf(initial.stamp, sizeof(initial.stamp), "尚未更新");
+    initial.code = 100;
+    initial.tomorrowCode = 100;
+    initial.latitude = w.latitude;
+    initial.longitude = w.longitude;
+    initial.hours = 0;
+    return render_and_save_weather(initial);
+}
+
 bool weather_prepare(const WeatherOptions &w, bool force)
 {
     Credentials c;
     if (!load(c)) {
         status = "请通过 USB 配置天气凭据";
+        led_event_post(LED_EV_ANOMALY, 0);
         return false;
     }
-    // 只缓存相同地点和时段的短期预报，室内数据始终在本次渲染前采样。
-    struct Cache {
-        uint32_t crc;
-        uint32_t version;
-        time_t updated;
-        Bulletin bulletin;
-    } cache = {};
-    auto checksum = [&]() {
-        return esp_rom_crc32_le(0, reinterpret_cast<const uint8_t *>(&cache.version), sizeof(cache) - sizeof(cache.crc));
-    };
+    WeatherCache cache = {};
     auto &b = cache.bulletin;
     status = "正在更新天气";
-    auto now = time(nullptr);
-    const bool cached = !force && board_sd_read_system("weather.cache", &cache, sizeof(cache)) == sizeof(cache) &&
-                        cache.version == 1 && cache.crc == checksum() && cache.updated >= kValidClock &&
-                        cache.updated <= now && now - cache.updated < 900 && b.latitude == w.latitude &&
-                        b.longitude == w.longitude && b.hours == w.hours && b.stamp[sizeof(b.stamp)-1] == 0;
-    if (!cached) {
+    const auto now = time(nullptr);
+    const bool hit_fresh_cache = !force && load_cache(cache) && cache.updated <= now &&
+                                 now - cache.updated < 900 && b.latitude == w.latitude &&
+                                 b.longitude == w.longitude && b.hours == w.hours;
+    bool stale_fallback = false;
+    if (!hit_fresh_cache) {
         cache = {};
-        cache.version = 1;
+        cache.version = kCacheVersion;
         b.latitude = w.latitude;
         b.longitude = w.longitude;
-        if (!connect_and_sync() || !fetch(c, w, b)) return false;
-        cache.updated = time(nullptr);
-        cache.crc = checksum();
-        board_sd_save_system("weather.cache", &cache, sizeof(cache));
+        if (connect_and_sync() && fetch(c, w, b)) {
+            cache.updated = time(nullptr);
+            cache.crc = cache_checksum(cache);
+            board_sd_save_system("weather.cache", &cache, sizeof(cache));
+        } else {
+            // 联网或接口超时：亮红灯报错，并尽量沿用上次缓存的数据重新绘制并标记（非最新！）。
+            const char *err_reason = status.load();
+            led_event_post(LED_EV_ANOMALY, 0);
+            WeatherCache prev = {};
+            if (!load_cache(prev)) {
+                return false;
+            }
+            cache = prev;
+            append_stale_mark(b);
+            stale_fallback = true;
+            if (err_reason && strstr(err_reason, "Wi-Fi")) status = "Wi-Fi 未连接，显示上次预报";
+            else if (err_reason && strstr(err_reason, "校时")) status = "校时失败，显示上次预报";
+            else status = "更新失败，显示上次预报";
+        }
     }
-    shtc3_sample_t room = {};
-    b.indoor = deviceStatusEnv(&room);
-    b.roomTemperature = room.temperature_c;
-    b.roomHumidity = room.humidity_percent;
-    board_power_sample_t battery = {};
-    b.battery = deviceStatusPower(&battery) ? battery.percent : -1;
+    const char *final_status = stale_fallback ? status.load()
+                             : (hit_fresh_cache ? "近期预报正在刷屏" : "新预报正在刷屏");
     status = "正在绘制天气";
-    auto frame = buffer(EPD_FRAME_RAW_HEADER_BYTES + EPD_FRAME_PIXEL_BYTES);
-    if (!frame) {
-        status = "渲染内存不足";
-        return false;
-    }
-    constexpr uint8_t header[] = {'E','P','D','1',0,0,0,0,0xb0,4,0x40,6};
-    static_assert(sizeof(header) == EPD_FRAME_RAW_HEADER_BYTES);
-    memcpy(frame.get(), header, sizeof(header));
-    draw_bulletin(frame.get() + sizeof(header), b, bulletin_font);
-    if (board_sd_save_system("weather.bin", frame.get(), sizeof(header) + EPD_FRAME_PIXEL_BYTES) != ESP_OK) {
-        status = "天气文件写入失败";
-        return false;
-    }
-    ESP_LOGI(kTag, "EPD1 %s, stack free %u", b.stamp, unsigned(uxTaskGetStackHighWaterMark(nullptr)));
-    status = cached ? "近期预报正在刷屏" : "新预报正在刷屏";
+    if (!render_and_save_weather(b)) return false;
+    status = final_status;
     return true;
 }

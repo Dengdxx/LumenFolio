@@ -15,6 +15,7 @@
 #include "board_power.h"
 #include "board_sd.h"
 #include "playlist.h"
+#include "weather.h"
 #include "board_sleep.h"
 #include "board_wifi.h"
 #include "device_status.h"
@@ -226,20 +227,53 @@ bool present_back(const char *what, uint32_t transfer_id = 0)
     return true;
 }
 
+/** @brief 统一从 SD 根目录加载并刷新画面；目标为 weather.bin 时先联网获取最新预报并重绘。 */
+esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id)
+{
+    if (sd_name == nullptr || sd_name[0] == '\0') return ESP_ERR_INVALID_ARG;
+    const bool is_weather = strcasecmp(sd_name, kWeatherFile) == 0;
+    if (is_weather) {
+        if (!weather_busy() && !weather_begin()) {
+            return ESP_FAIL;
+        }
+        if (!weather_prepare(playlist_weather(), true)) {
+            weather_finish(nullptr);
+            playlist_shown(kWeatherFile, false);
+            return ESP_FAIL;
+        }
+    }
+
+    char path[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
+    snprintf(path, sizeof(path), "%s/%s", BOARD_SD_MOUNT_POINT, sd_name);
+    const DisplayBusyLight busy_light;
+    if (transfer_id != 0) {
+        update_transfer(transfer_id, transfer_stage::spi, "正在读取并准备画面");
+    }
+    const esp_err_t err = board_sd_load_frame(path);
+    const bool shown = err == ESP_OK && present_back(is_weather ? "天气" : path, transfer_id);
+    if (is_weather) {
+        weather_finish(shown ? "天气已上屏" : "天气送屏失败");
+    }
+    playlist_shown(sd_name, shown);
+    if (shown) {
+        const int index = playlist_frame_index(sd_name);
+        if (index >= 0) s_frame_index = index;
+        return ESP_OK;
+    }
+    return err != ESP_OK ? err : ESP_FAIL;
+}
+
 /** @brief 把卡上第 index 张读进帧缓冲并刷上屏。 */
 bool show_card_frame(int index, int count)
 {
-    char path[300] = {};
-    if (board_sd_frame_at(index, path, sizeof(path)) != ESP_OK) {
+    char path[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES] = {};
+    if (playlist_frame_at(index, path, sizeof(path)) != ESP_OK) {
         return false;
     }
-    if (board_sd_load_frame(path) != ESP_OK) {
-        return false;
-    }
+    const char *name = strrchr(path, '/');
+    if (name == nullptr) return false;
     ESP_LOGI(kTag, "第 %d/%d 张：%s", index + 1, count, path);
-    const bool shown = present_back("画面");
-    playlist_shown(strrchr(path, '/') + 1, shown);
-    return shown;
+    return show_sd_file(name + 1, 0) == ESP_OK;
 }
 
 /** @brief 队列按值保存目标，显示任务不借用 HTTP 请求缓冲。 */
@@ -252,16 +286,7 @@ struct display_request {
 /** @brief 只刷指定来源，读取失败时保留屏幕现有画面。 */
 esp_err_t show_picked_frame(const display_request &request)
 {
-    char path[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
-    snprintf(path, sizeof(path), "%s/%s", BOARD_SD_MOUNT_POINT, request.sd_name);
-    const esp_err_t err = board_sd_load_frame(path);
-    if (err != ESP_OK) return err;
-    if (!present_back(path, request.transfer_id)) return ESP_FAIL;
-    const int index = board_sd_frame_index(request.sd_name);
-    if (index >= 0) {
-        s_frame_index = index;
-    }
-    return ESP_OK;
+    return show_sd_file(request.sd_name, request.transfer_id);
 }
 
 /**
@@ -356,6 +381,7 @@ void serial_cmd_task(void *)
             if (strncmp(line, "!weather ", 9) == 0) {
                 const bool saved = weather_provision(line + 9);
                 explicit_bzero(line, sizeof(line));
+                if (saved) weather_ensure_file(playlist_weather());
                 snprintf(out, sizeof(out), "weather provision %s", saved ? "ok" : "failed");
             } else {
                 console_execute(line, out, sizeof(out));
@@ -495,9 +521,17 @@ void display_task(void *)
             } else if (request.cmd == display_cmd::prev) {
                 --step;
             } else if (request.cmd != display_cmd::refresh) {
-                if (picked.cmd == display_cmd::weather) weather_finish("已切换到其他画面");
+                if (picked.cmd == display_cmd::pick_sd && strcasecmp(picked.sd_name, kWeatherFile) == 0) {
+                    weather_finish("已切换到其他画面");
+                }
                 update_transfer(picked.transfer_id, transfer_stage::failed, "显示请求被后续命令替代");
-                picked = request;
+                if (request.cmd == display_cmd::weather) {
+                    picked.cmd = display_cmd::pick_sd;
+                    strlcpy(picked.sd_name, kWeatherFile, sizeof(picked.sd_name));
+                    picked.transfer_id = request.transfer_id;
+                } else {
+                    picked = request;
+                }
             }
         }
 
@@ -520,52 +554,27 @@ void display_task(void *)
                 s_display_state = display_state::idle;
                 continue;
             }
-            picked.cmd = strcmp(picked.sd_name, kWeatherId) == 0 ? display_cmd::weather : display_cmd::pick_sd;
+            picked.cmd = display_cmd::pick_sd;
             automatic = true;
         }
         s_idle_since_us = esp_timer_get_time();
 
-        const int count = board_sd_frame_count();
+        const int count = playlist_frame_count();
         s_frame_count = count;
         s_display_state = display_state::busy;
         const DisplayKeyLock key_lock;
-        const bool weather = picked.cmd == display_cmd::weather ||
-            (picked.cmd == display_cmd::refresh && step == 0 && current_pick.cmd == display_cmd::weather);
-        if (weather) {
-            // GET 沿用青色传输灯。只有开始读天气帧才允许黄色刷屏灯接管。
-            if ((automatic || picked.cmd != display_cmd::weather) && !weather_begin()) {
-                s_display_state = display_state::idle;
-                continue;
-            }
-            bool shown = false;
-            if (weather_prepare(playlist_weather(), !automatic)) {
-                const DisplayBusyLight busy_light;
-                shown = board_sd_load_frame(BOARD_SD_MOUNT_POINT "/LumenFolio/weather.bin") == ESP_OK && present_back("天气");
-                weather_finish(shown ? "天气已上屏" : "天气送屏失败");
-            } else {
-                weather_finish(nullptr);
-            }
-            playlist_shown(kWeatherId, shown);
-            if (shown) current_pick = {display_cmd::weather, {}, 0};
-            s_last_result = shown ? "weather-ok" : "weather-failed";
-            if (automatic && s_wake.timer && !s_frame_transfer_busy) s_idle_since_us = esp_timer_get_time() - int64_t(kIdleSleepMs) * 1000;
-            s_display_state = display_state::idle;
-            continue;
-        }
-        const DisplayBusyLight busy_light;
         // 丢弃从本轮取键到锁定之间到达的边沿，防止刷新结束后再补翻一张。
         while (keys != nullptr && xQueueReceive(keys, &key, 0) == pdTRUE) {}
-        if (picked.transfer_id != 0) {
-            update_transfer(picked.transfer_id, transfer_stage::spi, "正在读取并准备画面");
-        }
 
         // 同一批选图只刷最后一张，原地重刷仍读取选中的来源。
         if (picked.cmd != display_cmd::refresh ||
             (step == 0 && current_pick.cmd != display_cmd::refresh)) {
             const auto &target = picked.cmd != display_cmd::refresh ? picked : current_pick;
+            const bool is_weather = strcasecmp(target.sd_name, kWeatherFile) == 0;
             const esp_err_t err = show_picked_frame(target);
-            playlist_shown(target.sd_name, err == ESP_OK);
-            if (automatic && s_wake.timer && !s_frame_transfer_busy) s_idle_since_us = esp_timer_get_time() - int64_t(kIdleSleepMs) * 1000;
+            if (automatic && s_wake.timer && !s_frame_transfer_busy) {
+                s_idle_since_us = esp_timer_get_time() - int64_t(kIdleSleepMs) * 1000;
+            }
             if (picked.cmd == display_cmd::refresh && err == ESP_ERR_NOT_FOUND) {
                 // 原件已被删除，由本次主动刷新重新走默认来源。
                 current_pick = {};
@@ -573,12 +582,12 @@ void display_task(void *)
                 if (err == ESP_OK) {
                     current_pick = target;
                     current_pick.transfer_id = 0;
-                    s_last_result = "ok";
+                    s_last_result = is_weather ? "weather-ok" : "ok";
                 } else {
                     update_transfer(target.transfer_id, transfer_stage::failed, "无法读取画面或送达面板");
                     ESP_LOGW(kTag, "选中的画面载入或上屏失败");
-                    s_last_result = "load-failed";
-                    led_event_post(LED_EV_ANOMALY, 0);
+                    s_last_result = is_weather ? "weather-failed" : "load-failed";
+                    if (!is_weather) led_event_post(LED_EV_ANOMALY, 0);
                 }
                 s_display_state = display_state::idle;
                 continue;
@@ -587,6 +596,9 @@ void display_task(void *)
         if (count > 0) {
             s_frame_index = ((s_frame_index + step) % count + count) % count;
             const bool shown = show_card_frame(s_frame_index, count);
+            if (automatic && s_wake.timer && !s_frame_transfer_busy) {
+                s_idle_since_us = esp_timer_get_time() - int64_t(kIdleSleepMs) * 1000;
+            }
             s_last_result = shown ? "ok" : "load-failed";
             if (shown) {
                 current_pick = {};

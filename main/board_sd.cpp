@@ -483,6 +483,7 @@ esp_err_t board_sd_save_frame(const char *name, const uint8_t *data, size_t size
 
     // 保留给上传；重启遗留的临时文件可重用，图库和翻页只识别 .bin。
     constexpr char temp[] = BOARD_SD_MOUNT_POINT "/LumenFolio-upload.tmp";
+    if (strcasecmp(name, "weather.bin") == 0) return ESP_ERR_NOT_ALLOWED;
     FILE *file = fopen(temp, "wb");
     if (file == nullptr) return errno == ENOSPC ? ESP_ERR_NO_MEM : ESP_FAIL;
     esp_err_t err = ESP_OK;
@@ -623,4 +624,92 @@ size_t board_sd_read_system(const char *name, void *bytes, size_t limit)
     const bool complete = fgetc(file) == EOF && !ferror(file);
     fclose(file);
     return complete ? size : 0;
+}
+
+esp_err_t board_sd_save_weather(const void *bytes, size_t size)
+{
+    std::lock_guard lock(s_sd_mutex);
+    if (!s_card || !bytes || !size) return ESP_ERR_INVALID_STATE;
+    constexpr char path[] = BOARD_SD_MOUNT_POINT "/weather.bin";
+    constexpr char temp[] = BOARD_SD_MOUNT_POINT "/LumenFolio-weather.tmp";
+    constexpr char backup[] = BOARD_SD_MOUNT_POINT "/LumenFolio-weather.bak";
+    FILE *out = fopen(temp, "wb");
+    if (!out) return errno == ENOSPC ? ESP_ERR_NO_MEM : ESP_FAIL;
+    const bool written = fwrite(bytes, 1, size, out) == size;
+    if (fclose(out) || !written) {
+        unlink(temp);
+        return errno == ENOSPC ? ESP_ERR_NO_MEM : ESP_FAIL;
+    }
+    struct stat info = {};
+    if (stat(path, &info) == 0) {
+        unlink(backup);
+        if (rename(path, backup) != 0) {
+            unlink(temp);
+            return ESP_FAIL;
+        }
+    }
+    if (rename(temp, path) != 0) {
+        rename(backup, path);
+        unlink(temp);
+        return ESP_FAIL;
+    }
+    unlink(backup);
+    return ESP_OK;
+}
+
+size_t board_sd_read_root(const char *name, void *bytes, size_t limit)
+{
+    if (!is_frame_name(name) || !bytes || !limit) return 0;
+    std::lock_guard lock(s_sd_mutex);
+    if (!s_card) return 0;
+    char path[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
+    snprintf(path, sizeof(path), "%s/%s", BOARD_SD_MOUNT_POINT, name);
+    FILE *file = fopen(path, "rb");
+    if (!file) return 0;
+    const size_t size = fread(bytes, 1, limit, file);
+    const bool complete = fgetc(file) == EOF && !ferror(file);
+    fclose(file);
+    return complete ? size : 0;
+}
+
+int board_sd_scan_frames(char (*names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_frame_revision *revisions,
+                         int max_count, uint32_t *mfg, uint32_t *serial, bool validate_header)
+{
+    if (names == nullptr || max_count <= 0) return -1;
+    std::lock_guard lock(s_sd_mutex);
+    const auto *card = s_card.load();
+    if (card == nullptr) return -1;
+    if (mfg != nullptr) *mfg = static_cast<uint32_t>(card->cid.mfg_id);
+    if (serial != nullptr) *serial = static_cast<uint32_t>(card->cid.serial);
+
+    DIR *dir = opendir(BOARD_SD_MOUNT_POINT);
+    if (dir == nullptr) return -1;
+
+    int count = 0;
+    struct dirent *entry = nullptr;
+    while ((entry = readdir(dir)) != nullptr) {
+        const char *name = entry->d_name;
+        if (!frame_entry(entry)) continue;
+
+        board_sd_frame_revision rev = {};
+        if (validate_header) {
+            size_t sz = 0;
+            FILE *file = open_browse_frame(name, sz, revisions != nullptr ? &rev : nullptr);
+            if (file == nullptr) continue;
+            fclose(file);
+        }
+        if (count == max_count) {
+            if (strcasecmp(name, names[count - 1]) >= 0) continue;
+        }
+        int at = count < max_count ? count++ : count - 1;
+        while (at > 0 && strcasecmp(name, names[at - 1]) < 0) {
+            memcpy(names[at], names[at - 1], BOARD_SD_FRAME_NAME_BYTES);
+            if (revisions != nullptr) revisions[at] = revisions[at - 1];
+            --at;
+        }
+        strcpy(names[at], name);
+        if (revisions != nullptr) revisions[at] = rev;
+    }
+    closedir(dir);
+    return count;
 }
