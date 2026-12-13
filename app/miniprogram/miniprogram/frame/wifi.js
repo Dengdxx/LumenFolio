@@ -35,6 +35,16 @@ function wifiSummary(wifi) {
   return reason ? `已配网 · ${reason}` : "已配网 · 正在连接…"
 }
 
+/** 首页配网条只显示结论；SSID、IP 与错误原因放在点开的详情里。 */
+function wifiBrief(wifi) {
+  if (!wifi) return "读取中…"
+  if (wifi.connected) return "已配网 · 已连接"
+  if (!wifi.configured) return "未配网"
+  if (wifi.active === false) return "已配网 · 休眠"
+  if (Number(wifi.reason)) return "已配网 · 连接异常"
+  return "已配网 · 连接中…"
+}
+
 /** 生成一次配网失败的可操作提示；超时时带上最后一次设备状态。 */
 function wifiFailure(wifi, options = {}) {
   const ssid = wifi && wifi.ssid ? `「${wifi.ssid}」` : ""
@@ -117,6 +127,7 @@ async function pollWifi(session, onStatus, options = {}) {
 
 module.exports = {
   wifiSummary,
+  wifiBrief,
   wifiReasonLabel,
   wifiFailure,
   validationError,

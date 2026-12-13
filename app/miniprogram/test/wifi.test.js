@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict")
-const { wifiSummary, wifiFailure, wifiReasonLabel, validationError, standbyMode, standbyInfo } = require("../miniprogram/frame/wifi")
+const { wifiSummary, wifiBrief, wifiFailure, wifiReasonLabel, validationError, standbyMode, standbyInfo } = require("../miniprogram/frame/wifi")
 
 assert.equal(
   wifiSummary({ connected: true, configured: true, ssid: "smd", ip: "192.168.1.23" }),
@@ -12,6 +12,10 @@ assert.equal(
   "已配网 · 找不到该 Wi-Fi（请确认名称并只使用 2.4GHz）",
 )
 assert.equal(wifiSummary({ connected: false, configured: true, active: true }), "已配网 · 正在连接…")
+assert.equal(wifiBrief({ connected: true, configured: true, ssid: "smd", ip: "192.168.1.23" }), "已配网 · 已连接")
+assert.equal(wifiBrief({ configured: false, active: false }), "未配网")
+assert.equal(wifiBrief({ configured: true, active: false }), "已配网 · 休眠")
+assert.equal(wifiBrief({ configured: true, active: true, reason: 201 }), "已配网 · 连接异常")
 assert.equal(wifiReasonLabel(15), "密码错误或握手超时")
 assert.match(wifiFailure({ ssid: "smd", reason: 15 }), /密码错误/)
 assert.match(wifiFailure({ ssid: "smd", reason: 201 }), /2\.4GHz/)

@@ -24,7 +24,7 @@
       <view class="line-icon sm icon-wifi"></view>
     </view>
     <view class="task-content">
-      <view class="task-meta">设备 Wi-Fi · {{wifiSummary || (wifiLoading ? '读取中…' : '点击查看')}}</view>
+      <view class="task-meta">设备 Wi-Fi · {{wifiBrief || (wifiLoading ? '读取中…' : '点击查看')}}</view>
       <view class="task-title">配置相框联网</view>
     </view>
     <view class="task-pill">设置 ▸</view>

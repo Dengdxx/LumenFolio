@@ -1,7 +1,7 @@
 const { FrameSession, rememberAddress, rememberedAddress } = require("../../frame/session")
 const { watchFrames } = require("../../frame/link")
 const workspace = require("../../frame/workspace")
-const { wifiSummary, wifiFailure, validationError, pollWifi } = require("../../frame/wifi")
+const { wifiSummary, wifiBrief, wifiFailure, validationError, pollWifi } = require("../../frame/wifi")
 
 function targetLabel(value) {
   const trimmed = String(value || "").trim()
@@ -23,6 +23,7 @@ Page({
     currentKind: "",
     wifi: null,
     wifiSummary: "",
+    wifiBrief: "",
     wifiLoading: false,
     wifiBusy: false,
     wifiSsid: "",
@@ -158,13 +159,20 @@ Page({
     this.setData({ wifiLoading: true })
     try {
       const wifi = await session.wifiStatus()
-      this.setData({ wifi, wifiSummary: wifiSummary(wifi), wifiLoading: false })
+      this.setData({
+        wifi,
+        wifiSummary: wifiSummary(wifi),
+        wifiBrief: wifiBrief(wifi),
+        wifiLoading: false,
+      })
       return wifi
     } catch (error) {
       console.log("[wifi] status failed", error.message || error)
       const message = error.message || "读取相框 Wi-Fi 失败"
+      const brief = message.includes("暂不支持") ? "固件暂不支持" : "读取失败"
       this.setData({
-        wifiSummary: message.includes("暂不支持") ? "固件暂不支持" : "读取失败",
+        wifiSummary: brief,
+        wifiBrief: brief,
         wifiLoading: false,
         wifiError: reportError ? message : "",
       })
@@ -213,7 +221,7 @@ Page({
         session,
         (next) => {
           lastStatus = next
-          this.setData({ wifi: next, wifiSummary: wifiSummary(next) })
+          this.setData({ wifi: next, wifiSummary: wifiSummary(next), wifiBrief: wifiBrief(next) })
         },
         { cancelled: () => token !== this.wifiToken },
       )
