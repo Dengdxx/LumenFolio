@@ -45,6 +45,19 @@ Page({
     this.refresh()
   },
 
+  onTabItemTap(event) {
+    const pagePath = String(event && event.pagePath || "").replace(/^\//, "")
+    if (pagePath && pagePath !== "pages/gallery/index") return
+    this.prewarm()
+  },
+
+  /** 每次点图库 Tab 或进入图库都重新触发一次后台 Wi-Fi 预唤醒。 */
+  prewarm() {
+    const session = workspace.current()
+    if (!session || this.pageHidden || session.link.kind !== "bluetooth") return
+    session.prewarmWifi()
+  },
+
   goConnect() {
     wx.switchTab({ url: "/pages/connect/index" })
   },
@@ -240,6 +253,7 @@ Page({
       this.setData({ error: error.message })
     } finally {
       this.setData({ busy: false })
+      this.prewarm()
     }
   },
 
@@ -279,9 +293,6 @@ Page({
       this.setData({ sd: storage.sd })
     } catch (error) {
       this.setData({ error: error.message })
-    }
-    if (session === workspace.current() && !this.pageHidden) {
-      session.prewarmWifi()
     }
   },
 
