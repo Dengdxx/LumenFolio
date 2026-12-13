@@ -1,4 +1,5 @@
 #include "board_ble.h"
+#include "board_wifi.h"
 
 #include <algorithm>
 #include <atomic>
@@ -52,11 +53,13 @@ bool s_started;
 std::atomic<bool> s_stopping;
 std::atomic<bool> s_bonded;
 bool s_public;
+uint16_t s_adv_interval;
 std::atomic<uint32_t> s_awake_until_s;
 RTC_NOINIT_ATTR uint32_t s_resume_marker;
 
 // 除初始化外，以下状态由 NimBLE 任务独占。每条 GATT 链路同一时刻只拥有一个本地连接。
 ble_npl_event s_open_event;
+ble_npl_event s_refresh_event;
 ble_npl_callout s_window_timer;
 int64_t s_window_until_us;
 bool s_synced;
@@ -236,8 +239,9 @@ void update_advertising()
         return;
     }
     const bool pairing = esp_timer_get_time() < s_window_until_us;
+    const uint16_t interval = (pairing || board_wifi_standby_mode() == 2) ? 160 : 1600; // 单位 0.625 ms
     if (ble_gap_adv_active()) {
-        if (s_public == pairing) return;
+        if (s_public == pairing && s_adv_interval == interval) return;
         if (ble_gap_adv_stop() != 0) return;
     }
     led_state_set(LED_STATE_PAIR_WAIT, false);
@@ -248,6 +252,7 @@ void update_advertising()
     s_bonded.store(bonded);
     if (!pairing && (!bonded || ble_gap_wl_set(peers, count) != 0)) return;
     s_public = pairing;
+    s_adv_interval = interval;
 
     ble_hs_adv_fields adv = {};
     adv.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
@@ -262,7 +267,7 @@ void update_advertising()
     ble_gap_adv_params params = {};
     params.conn_mode = BLE_GAP_CONN_MODE_UND;
     params.disc_mode = BLE_GAP_DISC_MODE_GEN;
-    params.itvl_min = params.itvl_max = pairing ? 160 : 1600; // 单位 0.625 ms
+    params.itvl_min = params.itvl_max = interval; // 单位 0.625 ms
     if (!pairing) params.filter_policy = BLE_HCI_ADV_FILT_CONN;
     int result = ble_gap_adv_set_fields(&adv);
     if (result == 0) result = ble_gap_adv_rsp_set_fields(&response);
@@ -343,6 +348,11 @@ void open_window(ble_npl_event *)
     update_advertising();
 }
 
+void refresh_advertising(ble_npl_event *)
+{
+    if (!s_stopping) update_advertising();
+}
+
 void run_host(void *)
 {
     nimble_port_run();
@@ -380,6 +390,7 @@ bool start_host()
     }
     ble_store_config_init();
     ble_npl_event_init(&s_open_event, open_window, nullptr);
+    ble_npl_event_init(&s_refresh_event, refresh_advertising, nullptr);
     ble_npl_callout_init(&s_window_timer, nimble_port_get_dflt_eventq(), expire_window, nullptr);
     nimble_port_freertos_init(run_host);
     return true;
@@ -428,4 +439,12 @@ void board_ble_suspend()
 bool board_ble_has_bonds()
 {
     return s_bonded.load();
+}
+
+void board_ble_refresh_advertising()
+{
+    std::lock_guard lock(s_init_mutex);
+    if (!s_started || s_stopping) return;
+    ble_npl_eventq *queue = nimble_port_get_dflt_eventq();
+    if (queue) ble_npl_eventq_put(queue, &s_refresh_event);
 }

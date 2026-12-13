@@ -17,7 +17,7 @@
           <view class="task-meta">{{connectionKind === 'bluetooth' ? (wifi ? (wifi.connected ? (wifi.ssid + (wifi.ip ? ' · ' + wifi.ip : '')) : '蓝牙配网') : '读取中…') : (connectionKind === 'wifi' ? '当前 Wi-Fi · ' + connectionLabel : '尚未连接相框')}}</view>
         </view>
       </view>
-      <view class="task-pill">{{openSection === 'wifi' ? '收起 ▴' : '展开 ▾'}}</view>
+      <view class="task-pill">{{!connected ? '未连接' : (connectionKind === 'wifi' || (wifi && wifi.connected) ? '已连接' : (wifi ? '未连接' : '读取中'))}}</view>
     </view>
 
     <view class="setting-body stack" wx:if="{{openSection === 'wifi'}}">
@@ -85,18 +85,80 @@
       <view class="row grow">
         <view class="check-circle solid"><view class="line-icon sm icon-bluetooth"></view></view>
         <view class="task-content">
-          <view class="task-title">电池供电时随时连接</view>
-          <view class="task-meta">{{connectionKind === 'bluetooth' && wifi && wifi.standby != null ? (wifi.standby ? '已开启 · 低频广播自动浅睡' : '已关闭 · 空闲 2 分钟深睡') : (connected ? '需通过蓝牙会话调整' : '尚未连接相框')}}</view>
+          <view class="task-title">随时蓝牙开关</view>
+          <view class="task-meta">{{connectionKind === 'bluetooth' ? (standbyMode !== null ? standbyDesc : (wifi ? '当前固件不支持待机档位' : '读取中…')) : (connected ? '需通过蓝牙会话调整' : '尚未连接相框')}}</view>
         </view>
       </view>
-      <switch wx:if="{{connectionKind === 'bluetooth' && wifi && wifi.standby != null}}" color="#249970" checked="{{wifi.standby}}" disabled="{{wifiBusy}}" catchtap="noop" bindchange="changeStandby" />
-      <view wx:else class="task-pill">{{openSection === 'standby' ? '收起 ▴' : '展开 ▾'}}</view>
+      <view class="task-pill">{{!connected ? '未连接' : (connectionKind !== 'bluetooth' ? '需蓝牙' : (standbyShort || '读取中'))}}</view>
     </view>
 
     <view class="setting-body stack" wx:if="{{openSection === 'standby'}}">
-      <view class="muted">开启后保持低频蓝牙广播并进入自动浅睡，手机可随时连接；关闭则空闲两分钟后进入深度睡眠，短按重刷键唤醒。</view>
-      <view class="muted" wx:if="{{connectionKind === 'wifi'}}">当前处于 Wi-Fi 会话，请先到连接页改用蓝牙连接相框后切换。</view>
-      <view class="muted" wx:elif="{{!connected}}">尚未连接相框，蓝牙连接后可直接切换此开关。</view>
+      <block wx:if="{{connectionKind === 'bluetooth' && wifi && standbyMode !== null}}">
+        <view class="muted">电池供电下的蓝牙待机策略；接入 USB 供电时始终保持在线。</view>
+        <view class="task-list">
+          <view
+            class="task-bar {{standbyMode === 0 ? 'tone-mint selected-bar' : ''}}"
+            data-mode="0"
+            hover-class="tap-pressed"
+            hover-stay-time="110"
+            bindtap="selectStandbyMode"
+          >
+            <view class="check-circle {{standbyMode === 0 ? 'solid' : ''}}">
+              <view class="line-icon sm icon-check" wx:if="{{standbyMode === 0}}"></view>
+            </view>
+            <view class="task-content">
+              <view class="task-title">关闭</view>
+              <view class="task-meta">空闲 2 分钟进入深睡，按重刷键唤醒</view>
+            </view>
+            <view class="task-pill">{{standbyMode === 0 ? '已选' : '切换'}}</view>
+          </view>
+
+          <view
+            class="task-bar {{standbyMode === 1 ? 'tone-mint selected-bar' : ''}}"
+            data-mode="1"
+            hover-class="tap-pressed"
+            hover-stay-time="110"
+            bindtap="selectStandbyMode"
+          >
+            <view class="check-circle {{standbyMode === 1 ? 'solid' : ''}}">
+              <view class="line-icon sm icon-check" wx:if="{{standbyMode === 1}}"></view>
+            </view>
+            <view class="task-content">
+              <view class="task-title">间歇（推荐）</view>
+              <view class="task-meta">1 秒低频广播与自动浅睡，兼顾续航和唤醒</view>
+            </view>
+            <view class="task-pill">{{standbyMode === 1 ? '已选' : '切换'}}</view>
+          </view>
+
+          <view
+            class="task-bar {{standbyMode === 2 ? 'tone-mint selected-bar' : ''}}"
+            data-mode="2"
+            hover-class="tap-pressed"
+            hover-stay-time="110"
+            bindtap="selectStandbyMode"
+          >
+            <view class="check-circle {{standbyMode === 2 ? 'solid' : ''}}">
+              <view class="line-icon sm icon-check" wx:if="{{standbyMode === 2}}"></view>
+            </view>
+            <view class="task-content">
+              <view class="task-title">持续</view>
+              <view class="task-meta">100 ms 高频广播不休眠，手机极速连接（费电）</view>
+            </view>
+            <view class="task-pill">{{standbyMode === 2 ? '已选' : '切换'}}</view>
+          </view>
+        </view>
+      </block>
+      <view class="empty-card stack" wx:elif="{{connectionKind === 'wifi'}}">
+        <view class="line-icon icon-bluetooth"></view>
+        <view class="heading">需通过蓝牙调整</view>
+        <view class="muted">当前处于 Wi-Fi 会话，请先到连接页改用蓝牙连接相框后再切换档位。</view>
+      </view>
+      <view class="empty-card stack" wx:elif="{{!connected}}">
+        <view class="line-icon icon-bluetooth"></view>
+        <view class="heading">尚未连接相框</view>
+        <view class="muted">蓝牙连接相框后，可在这里选择关闭、间歇（推荐）或持续。</view>
+      </view>
+      <view wx:elif="{{!wifi}}" class="muted">正在读取蓝牙待机设置…</view>
       <view class="error-banner" wx:if="{{wifiError}}">{{wifiError}}</view>
     </view>
   </view>
@@ -110,7 +172,7 @@
           <view class="task-meta">{{!connected ? '尚未连接相框' : (playlist ? (playlist.enabled ? '已开启 · 默认 ' + duration : '已关闭 · ' + duration) : '读取中…')}}</view>
         </view>
       </view>
-      <view class="task-pill">{{openSection === 'playlist' ? '收起 ▴' : '展开 ▾'}}</view>
+      <view class="task-pill">{{!connected ? '未连接' : (playlist ? (playlist.enabled ? '已开启' : '已关闭') : '读取中')}}</view>
     </view>
 
     <view class="setting-body stack" wx:if="{{openSection === 'playlist'}}">
@@ -147,7 +209,7 @@
           <view class="task-meta">{{!connected ? '尚未连接相框' : (selected ? '已就绪 · ' + version : (files.length ? '云端可用 ' + files.length + ' 项' : '本地文件或云端升级'))}}</view>
         </view>
       </view>
-      <view class="task-pill">{{openSection === 'ota' ? '收起 ▴' : '展开 ▾'}}</view>
+      <view class="task-pill">{{!connected ? '未连接' : (selected ? version : '已连接')}}</view>
     </view>
 
     <view class="setting-body stack" wx:if="{{openSection === 'ota'}}">
@@ -165,7 +227,7 @@
             </view>
             <view class="bento-body">
               <view class="bento-time">微信聊天文件</view>
-              <view class="bento-name">从手机文件选择</view>
+              <view class="bento-name">选择 bin</view>
             </view>
           </view>
 
@@ -176,7 +238,7 @@
             </view>
             <view class="bento-body">
               <view class="bento-time">{{files.length ? '已发现 ' + files.length + ' 个镜像' : '云端发布清单'}}</view>
-              <view class="bento-name">云存储固件</view>
+              <view class="bento-name">云端 bin</view>
             </view>
           </view>
         </view>

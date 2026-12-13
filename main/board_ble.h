@@ -20,3 +20,6 @@ void board_ble_suspend();
 
 /** @brief 是否有可重连的绑定记录。 */
 bool board_ble_has_bonds();
+
+/** @brief 按当前待机策略刷新广播间隔，安全可重入。 */
+void board_ble_refresh_advertising();

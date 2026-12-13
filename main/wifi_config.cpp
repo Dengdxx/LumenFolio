@@ -154,9 +154,10 @@ esp_err_t handle_status(httpd_req_t *request)
     char json[512];
     escape_json(escaped, sizeof(escaped), status.ssid);
     snprintf(json, sizeof(json),
-             "{\"configured\":%s,\"connected\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"reason\":%d,\"standby\":%s}",
+             "{\"configured\":%s,\"connected\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"reason\":%d,\"standby\":%s,\"standby_mode\":%u}",
              status.configured ? "true" : "false", status.connected ? "true" : "false", escaped,
-             status.ip, status.reason, board_wifi_standby() ? "true" : "false");
+             status.ip, status.reason, board_wifi_standby() ? "true" : "false",
+             static_cast<unsigned>(board_wifi_standby_mode()));
     httpd_resp_set_type(request, "application/json");
     return httpd_resp_sendstr(request, json);
 }
@@ -192,8 +193,10 @@ esp_err_t handle_update(httpd_req_t *request)
         if (board_wifi_start_sta() != ESP_OK) return send_text(request, "503 Service Unavailable", "Wi-Fi 启动失败");
         return handle_status(request);
     }
-    if (!strcmp(body, "standby=1") || !strcmp(body, "standby=0")) {
-        if (board_wifi_set_standby(body[8] == '1') != ESP_OK) return send_text(request, "500 Internal Server Error", "保存失败");
+    if (!strcmp(body, "standby=0") || !strcmp(body, "standby=1") || !strcmp(body, "standby=2")) {
+        if (board_wifi_set_standby_mode(static_cast<uint8_t>(body[8] - '0')) != ESP_OK) {
+            return send_text(request, "500 Internal Server Error", "保存失败");
+        }
         return handle_status(request);
     }
     char ssid[33] = {};

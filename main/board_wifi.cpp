@@ -1,4 +1,5 @@
 #include "board_wifi.h"
+#include "board_ble.h"
 
 #include <atomic>
 #include <cstdio>
@@ -31,7 +32,7 @@ constexpr char kPasswordKey[] = "password";
 
 std::atomic<bool> started{false};
 std::atomic<uint32_t> last_use;
-std::atomic<bool> standby;
+std::atomic<uint8_t> standby_mode{0};
 bool initialized;
 
 std::atomic<bool> connected{false};
@@ -55,7 +56,11 @@ void load_config()
         return;
     }
     uint8_t value = 0;
-    standby.store(nvs_get_u8(handle, "standby", &value) == ESP_OK && value == 1);
+    if (nvs_get_u8(handle, "standby", &value) == ESP_OK && value <= 2) {
+        standby_mode.store(value);
+    } else {
+        standby_mode.store(0);
+    }
     size_t length = sizeof(current_ssid);
     if (nvs_get_str(handle, kSsidKey, current_ssid, &length) != ESP_OK || current_ssid[0] == '\0') {
         snprintf(current_ssid, sizeof(current_ssid), "%s", lumenfolio::board_wifi::kDefaultSsid);
@@ -368,19 +373,33 @@ void board_wifi_stop(bool idle_only)
     current_ip[0] = 0;
 }
 
+uint8_t board_wifi_standby_mode()
+{
+    return standby_mode.load();
+}
+
+esp_err_t board_wifi_set_standby_mode(uint8_t mode)
+{
+    if (mode > 2) return ESP_ERR_INVALID_ARG;
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
+    if (err != ESP_OK) return err;
+    err = nvs_set_u8(handle, "standby", mode);
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
+    if (err == ESP_OK) {
+        standby_mode.store(mode);
+        board_ble_refresh_advertising();
+    }
+    return err;
+}
+
 bool board_wifi_standby()
 {
-    return standby.load();
+    return standby_mode.load() != 0;
 }
 
 esp_err_t board_wifi_set_standby(bool enabled)
 {
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
-    if (err != ESP_OK) return err;
-    err = nvs_set_u8(handle, "standby", enabled);
-    if (err == ESP_OK) err = nvs_commit(handle);
-    nvs_close(handle);
-    if (err == ESP_OK) standby.store(enabled);
-    return err;
+    return board_wifi_set_standby_mode(enabled ? 1 : 0);
 }

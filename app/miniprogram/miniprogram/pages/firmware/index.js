@@ -2,7 +2,7 @@ const { durationLabel, chooseDuration } = require("../../frame/duration")
 const workspace = require("../../frame/workspace")
 const { formatBytes, inspectFirmware } = require("../../frame/protocol")
 const firmwareCloud = require("../../frame/firmware")
-const { wifiSummary, wifiFailure, validationError, pollWifi } = require("../../frame/wifi")
+const { wifiSummary, wifiFailure, validationError, standbyInfo, pollWifi } = require("../../frame/wifi")
 
 Page({
   data: {
@@ -14,6 +14,9 @@ Page({
     connectionLabel: "",
     wifi: null,
     wifiSummary: "",
+    standbyMode: null,
+    standbyShort: "",
+    standbyDesc: "",
     wifiSsid: "",
     wifiPassword: "",
     wifiBusy: false,
@@ -35,14 +38,14 @@ Page({
     const connectionKind = session ? session.link.kind : ""
     this.setData({ connected: Boolean(session), connectionKind, connectionLabel: session ? session.label() : "" })
     if (!session) {
-      this.setData({ error: "", wifi: null, wifiSummary: "", wifiError: "", wifiMessage: "" })
+      this.applyWifi(null, { error: "", wifiSummary: "", wifiError: "", wifiMessage: "" })
       return
     }
     this.setData({ playlist: null, playlistError: "" })
     this.syncPlaylist()
     this.loadCloud()
     if (connectionKind === "bluetooth") this.loadWifi()
-    else this.setData({ wifi: null, wifiSummary: "", wifiError: "", wifiMessage: "" })
+    else this.applyWifi(null, { wifiSummary: "", wifiError: "", wifiMessage: "" })
   },
 
   onHide() {
@@ -60,7 +63,17 @@ Page({
     this.setData({ openSection: this.data.openSection === section ? "" : section })
   },
 
-  noop() {},
+  applyWifi(wifi, extra = {}) {
+    const standby = standbyInfo(wifi)
+    this.setData({
+      wifi,
+      wifiSummary: wifi ? wifiSummary(wifi) : "",
+      standbyMode: standby.mode,
+      standbyShort: standby.short,
+      standbyDesc: standby.desc,
+      ...extra,
+    })
+  },
 
   async syncPlaylist(rule) {
     const session = workspace.current()
@@ -88,15 +101,17 @@ Page({
     })
   },
 
-  async changeStandby(event) {
+  async selectStandbyMode(event) {
+    const mode = Number(event.currentTarget.dataset.mode)
     const session = workspace.current()
-    if (!session || this.data.wifiBusy) return
+    if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy || this.data.busy || ![0, 1, 2].includes(mode)) return
+    if (mode === this.data.standbyMode) return
     this.setData({ wifiBusy: true, wifiError: "" })
     try {
-      const wifi = await session.wireless(`standby=${event.detail.value ? 1 : 0}`)
-      if (session === workspace.current()) this.setData({ wifi })
+      const wifi = await session.wireless(`standby=${mode}`)
+      if (session === workspace.current()) this.applyWifi(wifi)
     } catch (error) {
-      this.setData({ wifiError: error.message, wifi: this.data.wifi })
+      this.setData({ wifiError: error.message || "切换蓝牙待机模式失败" })
     } finally {
       this.setData({ wifiBusy: false })
     }
@@ -107,14 +122,12 @@ Page({
     if (!session || session.link.kind !== "bluetooth") return
     try {
       const wifi = await session.wifiStatus()
-      this.setData({
-        wifi,
-        wifiSummary: wifiSummary(wifi),
+      this.applyWifi(wifi, {
         wifiSsid: wifi.ssid || "",
         wifiError: "",
       })
     } catch (error) {
-      this.setData({ wifi: null, wifiSummary: "", wifiError: error.message || "读取相框 Wi-Fi 失败" })
+      this.applyWifi(null, { wifiSummary: "", wifiError: error.message || "读取相框 Wi-Fi 失败" })
     }
   },
 
@@ -147,7 +160,7 @@ Page({
         session,
         (next) => {
           lastStatus = next
-          this.setData({ wifi: next, wifiSummary: wifiSummary(next) })
+          this.applyWifi(next)
         },
         { cancelled: () => token !== this.wifiToken },
       )

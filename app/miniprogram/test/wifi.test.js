@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict")
-const { wifiSummary, wifiFailure, wifiReasonLabel, validationError } = require("../miniprogram/frame/wifi")
+const { wifiSummary, wifiFailure, wifiReasonLabel, validationError, standbyMode, standbyInfo } = require("../miniprogram/frame/wifi")
 
 assert.equal(wifiSummary({ connected: true, ssid: "smd", ip: "192.168.1.23" }), "smd · 192.168.1.23")
 assert.equal(
@@ -14,4 +14,11 @@ assert.equal(validationError("", ""), "请输入 Wi-Fi 名称")
 assert.equal(validationError("smd", "1234567"), "Wi-Fi 密码必须为空或 8–63 位")
 assert.equal(validationError("smd", ""), "")
 assert.equal(validationError("smd", "88888888"), "")
+assert.equal(standbyMode(null), null)
+assert.equal(standbyMode({ standby: false }), 0)
+assert.equal(standbyMode({ standby: true }), 1)
+assert.equal(standbyMode({ standby: true, standby_mode: 2 }), 2)
+assert.equal(standbyMode({ standby: false, standby_mode: 9 }), 2)
+assert.equal(standbyInfo({ standby_mode: 1 }).short, "间歇(推荐)")
+assert.equal(standbyInfo({ standby_mode: 2 }).short, "持续")
 console.log("wifi ok")

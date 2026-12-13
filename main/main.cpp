@@ -391,10 +391,12 @@ void power_guard_task(void *)
         was_powered = powered;
         if (!powered && !busy) board_wifi_stop(true);
         if (s_sleep_requested && !busy) enter_deep_sleep();
+        const uint8_t standby_mode = board_wifi_standby_mode();
+        const bool keep_ble = !s_low_battery && board_ble_has_bonds() && standby_mode != 0;
 #if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
-        // 被动广播不刷新活跃计时，真实交互和接入 USB 后恢复全速。
-        const bool standby = awake && !powered && !busy && !s_sleep_hold && !s_low_battery &&
-                             board_wifi_standby() && board_ble_has_bonds() && !board_ble_active();
+        // 仅「间歇」模式在被动广播期间释放锁进入自动浅睡；「持续」模式保持高频唤醒待连。
+        const bool standby = awake && !powered && !busy && !s_sleep_hold &&
+                             keep_ble && standby_mode == 1 && !board_ble_active();
         if (sleeping != standby) {
             if (standby) esp_pm_lock_release(awake);
             else esp_pm_lock_acquire(awake);
@@ -405,7 +407,10 @@ void power_guard_task(void *)
         if (board_ble_active()) {
             s_interactive_wake.store(true);
         }
-        if (s_sleep_hold || powered || busy || board_ble_active() || !gpio_get_level(lumenfolio::board::kKey3)) continue;
+        if (s_sleep_hold || powered || busy || (keep_ble && standby_mode == 2) ||
+            board_ble_active() || !gpio_get_level(lumenfolio::board::kKey3)) {
+            continue;
+        }
         const uint32_t timeout_ms = active_idle_timeout_ms();
         if (esp_timer_get_time() - s_idle_since_us < static_cast<int64_t>(timeout_ms) * 1000) {
             continue;

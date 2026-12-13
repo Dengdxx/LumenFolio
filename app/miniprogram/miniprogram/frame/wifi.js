@@ -57,6 +57,28 @@ function validationError(ssid, password) {
   return ""
 }
 
+const STANDBY_META = {
+  0: { short: "关闭", desc: "关闭 · 空闲 2 分钟深睡" },
+  1: { short: "间歇(推荐)", desc: "间歇（推荐） · 低频广播浅睡" },
+  2: { short: "持续", desc: "持续 · 高频广播不休眠" },
+}
+
+/** 统一解析固件返回的蓝牙待机档位，兼容旧版布尔值字段 standby。 */
+function standbyMode(wifi) {
+  if (!wifi) return null
+  if (typeof wifi.standby_mode === "number" && Number.isFinite(wifi.standby_mode)) {
+    return Math.min(2, Math.max(0, Math.trunc(wifi.standby_mode)))
+  }
+  if (typeof wifi.standby === "boolean") return wifi.standby ? 1 : 0
+  return null
+}
+
+function standbyInfo(wifi) {
+  const mode = standbyMode(wifi)
+  if (mode === null) return { mode: null, short: "", desc: "" }
+  return { mode, ...STANDBY_META[mode] }
+}
+
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -96,5 +118,7 @@ module.exports = {
   wifiReasonLabel,
   wifiFailure,
   validationError,
+  standbyMode,
+  standbyInfo,
   pollWifi,
 }
