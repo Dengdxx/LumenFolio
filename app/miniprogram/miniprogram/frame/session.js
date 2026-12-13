@@ -1,6 +1,6 @@
 /** 相框会话上的取景、图库和固件操作。页面不拼 HTTP。 */
 
-const { formatStatus, formatUsage, frameFileName, identityFromBluetooth, inspectFirmware, parseMac } = require("./protocol")
+const { formatStatus, formatUsage, frameFileName, identityFromBluetooth, inspectFirmware, nextFilmName, parseMac } = require("./protocol")
 const { decodeText } = require("./http")
 const { FrameLink, textBytes } = require("./link")
 
@@ -234,27 +234,15 @@ class FrameSession {
     if (response.status !== 204) throw fail(response.status, response.body, "没有删除这张图片")
   }
 
-  /**
-   * 上传取景页编码的完整帧，SD 文件名遵守固件的字节上限。
-   * @param {ArrayBuffer} frame
-   * @param {"sd"} source
-   * @param {string} name
-   * @param {(sent: number, total: number) => void} [progress]
-   */
-  async uploadFrame(frame, source, name, progress, options = {}) {
+  async withTransferChannel(action) {
     const channel = await this.transport()
-    if (options.signal && options.signal.aborted) {
-      const err = new Error("已取消上传")
-      err.cancelled = true
-      throw err
-    }
     const viaWifi = this.link.kind === "bluetooth" && channel.link.kind === "wifi"
     if (viaWifi) {
       this.borrowingWifi += 1
       if (this.onTransferState) this.onTransferState()
     }
     try {
-      return await channel.sendFrame(frame, source, name, progress, false, options)
+      return await action(channel)
     } finally {
       if (viaWifi) {
         this.borrowingWifi -= 1
@@ -263,11 +251,59 @@ class FrameSession {
     }
   }
 
+  async allFrameIds(source) {
+    const ids = []
+    let after = ""
+    do {
+      const page = await this.pictures(source, after)
+      for (const picture of page.pictures) {
+        if (picture && picture.id) ids.push(picture.id)
+      }
+      after = page.next
+    } while (after)
+    return ids
+  }
+
+  /**
+   * 上传取景页编码的完整帧，默认按时间递增命名为 "Film x.bin"。
+   * @param {ArrayBuffer} frame
+   * @param {"sd"} source
+   * @param {string} name
+   * @param {(sent: number, total: number) => void} [progress]
+   * @param {{signal?: object, film?: boolean, exactName?: boolean}} [options]
+   */
+  async uploadFrame(frame, source, name, progress, options = {}) {
+    return this.withTransferChannel(async (channel) => {
+      if (options.signal && options.signal.aborted) {
+        const err = new Error("已取消上传")
+        err.cancelled = true
+        throw err
+      }
+      await channel.syncClock().catch(() => {})
+      if (options.signal && options.signal.aborted) {
+        const err = new Error("已取消上传")
+        err.cancelled = true
+        throw err
+      }
+      let targetName = name
+      let exactName = Boolean(options.exactName)
+      if (source === "sd" && options.film) {
+        const ids = await channel.allFrameIds("sd").catch(() => null)
+        if (ids) {
+          targetName = nextFilmName(ids)
+          exactName = true
+        }
+      }
+      return channel.sendFrame(frame, source, targetName, progress, false, { ...options, exactName })
+    })
+  }
+
   /** 组件源数据和字形与 EPD1 一起提交，服务端按稳定 id 原位更新。 */
   async saveWidget(frame, id, progress) {
-    const channel = await this.transport()
-    await channel.syncClock()
-    return channel.sendFrame(frame, "sd", id, progress, true)
+    return this.withTransferChannel(async (channel) => {
+      await channel.syncClock()
+      return channel.sendFrame(frame, "sd", id, progress, true)
+    })
   }
 
   async widget(id) {
@@ -285,7 +321,7 @@ class FrameSession {
   async sendFrame(frame, source, name, progress, widget = false, options = {}) {
     const endpoint = widget ? "/widget" : "/frame/transfer"
     const query = { source }
-    if (source === "sd") query.id = widget ? name : frameFileName(name)
+    if (source === "sd") query.id = (widget || options.exactName) ? name : frameFileName(name)
     let response
     if (this.link.kind === "wifi") {
       const path = `${wx.env.USER_DATA_PATH}/lumen-upload-${Date.now()}-${Math.floor(Math.random() * 100000)}.bin`

@@ -279,7 +279,7 @@ Page({
       const started = Date.now()
       this.setData({ percent: 70, progress: "正在上传 0% · 正在估算剩余时间" })
       await yieldToPage()
-      const message = await session.uploadFrame(frame, "sd", fileName(this.data.picture), (sent, total) => {
+      const message = await session.uploadFrame(frame, "sd", "Film 1.bin", (sent, total) => {
         if (signal.aborted) return
         const fraction = Math.max(0, Math.min(1, total > 0 ? sent / total : 0))
         const uploaded = Math.min(99, Math.floor(fraction * 100))
@@ -293,7 +293,7 @@ Page({
           percent: 70 + Math.floor(fraction * 29),
           progress: `正在上传 ${uploaded}%${remaining}`,
         })
-      }, { signal })
+      }, { signal, film: true, exactName: true })
       this.setData({ percent: 100, progress: message || "已保存，屏幕还需要约 35 秒完成刷新" })
     } catch (error) {
       if ((error && error.cancelled) || signal.aborted) {
@@ -516,8 +516,4 @@ function pair(touches) {
     distance: Math.hypot(dx, dy),
     angle: Math.atan2(dy, dx),
   }
-}
-
-function fileName(path) {
-  return (path.split(/[/\\]/).pop() || "photo").replace(/\.[^.]+$/, "") || "photo"
 }

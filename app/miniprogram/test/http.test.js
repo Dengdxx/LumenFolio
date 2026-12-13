@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict")
 const { requestPath, binaryHeaders, decodeText, decodeHttp } = require("../miniprogram/frame/http")
-const { frameFileName } = require("../miniprogram/frame/protocol")
+const { frameFileName, nextFilmName } = require("../miniprogram/frame/protocol")
 
 assert.equal(requestPath("http://127.0.0.1:8080/frames?source=sd"), "/frames?source=sd")
 
@@ -25,6 +25,9 @@ const longName = "三十个汉字".repeat(3)
 const file = frameFileName(`${longName}.jpg`, 1700000000000)
 assert.ok(Buffer.byteLength(file) < 96, file)
 assert.ok(file.endsWith("-1700000000000.bin"))
+assert.equal(nextFilmName([]), "Film 1.bin")
+assert.equal(nextFilmName(["weather.bin", "Film 1.bin", "Film 2.bin", "Film 9.bin"]), "Film 10.bin")
+assert.equal(nextFilmName(["Film 3.bin", "LF-memo-1700000000000.bin"]), "Film 4.bin")
 
 console.log("http ok")
 

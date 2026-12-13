@@ -103,6 +103,19 @@ function frameFileName(name, now = Date.now()) {
   return `${cleaned}${suffix}`
 }
 
+/** 按现存 SD 文件编号递增生成下一个 "Film x.bin" 文件名（跳过已占用的序号）。 */
+function nextFilmName(ids = []) {
+  let max = 0
+  for (const id of ids) {
+    const match = /^Film (\d+)\.bin$/i.exec(String(id || "").trim())
+    if (match) {
+      const n = Number(match[1])
+      if (Number.isInteger(n) && n > max) max = n
+    }
+  }
+  return `Film ${max + 1}.bin`
+}
+
 function utf8Length(value) {
   return Array.from(value).reduce((total, char) => {
     const code = char.codePointAt(0)
@@ -124,4 +137,5 @@ module.exports = {
   formatStatus,
   inspectFirmware,
   frameFileName,
+  nextFilmName,
 }

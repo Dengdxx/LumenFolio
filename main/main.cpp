@@ -164,8 +164,31 @@ const char *charge_name(board_charge_t charge)
     }
 }
 
+void IRAM_ATTR charge_edge_isr(void *context)
+{
+    BaseType_t woken = pdFALSE;
+    vTaskNotifyGiveFromISR(static_cast<TaskHandle_t>(context), &woken);
+    if (woken == pdTRUE) {
+        portYIELD_FROM_ISR();
+    }
+}
+
+void install_charge_edge_watch(TaskHandle_t target)
+{
+    const esp_err_t err = gpio_install_isr_service(0);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(kTag, "充电中断服务不可用：%s", esp_err_to_name(err));
+        return;
+    }
+    for (gpio_num_t pin : {lumenfolio::board::kPowerChgStat, lumenfolio::board::kPowerFullStat}) {
+        gpio_set_intr_type(pin, GPIO_INTR_ANYEDGE);
+        gpio_isr_handler_add(pin, charge_edge_isr, target);
+    }
+}
+
 void power_task(void *)
 {
+    install_charge_edge_watch(xTaskGetCurrentTaskHandle());
     board_charge_t last_charge = BOARD_CHARGE_UNKNOWN;
     int last_percent = -1;
 
@@ -198,15 +221,20 @@ void power_task(void *)
             }
             led_state_set(LED_STATE_CHARGING, plugged);
             s_low_battery = sample.percent <= 10;
-            s_plugged = plugged;
+            const bool changed = s_plugged.exchange(plugged) != plugged;
             last_charge = sample.charge;
+            if (changed) app_wake_guard();
 
             ESP_LOGI(kTag, "电池 %d mV（%u%%），%s", sample.millivolts,
                      static_cast<unsigned>(sample.percent), charge_name(sample.charge));
         } else {
             ESP_LOGW(kTag, "电池采样失败");
         }
-        vTaskDelay(pdMS_TO_TICKS(kPowerPollMs));
+        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(kPowerPollMs)) != 0) {
+            // 消抖并合并 TP4056 插入瞬间的 CHRG/STDBY 跳变，立即重采更新灯语。
+            vTaskDelay(pdMS_TO_TICKS(60));
+            (void)ulTaskNotifyTake(pdTRUE, 0);
+        }
     }
 }
 
@@ -337,6 +365,8 @@ esp_err_t show_picked_frame(const display_request &request)
     s_going_to_sleep.store(true);
     {
         std::lock_guard lock(s_sensor_mutex);
+        gpio_intr_disable(lumenfolio::board::kPowerChgStat);
+        gpio_intr_disable(lumenfolio::board::kPowerFullStat);
         if (s_env_task != nullptr) {
             vTaskSuspend(s_env_task);
         }

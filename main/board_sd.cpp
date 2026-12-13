@@ -4,6 +4,7 @@
 #include <memory>
 
 #include <atomic>
+#include <cctype>
 #include <dirent.h>
 #include <errno.h>
 #include <mutex>
@@ -730,6 +731,44 @@ size_t board_sd_read_root(const char *name, void *bytes, size_t limit)
     return complete ? size : 0;
 }
 
+/** @brief 自然排序比较：数字段按数值比较（如 Film 2 < Film 10），其余忽略大小写。 */
+int compare_natural(const char *a, const char *b)
+{
+    while (*a && *b) {
+        const auto ua = static_cast<unsigned char>(*a);
+        const auto ub = static_cast<unsigned char>(*b);
+        if (std::isdigit(ua) && std::isdigit(ub)) {
+            while (*a == '0') ++a;
+            while (*b == '0') ++b;
+            const char *da = a;
+            const char *db = b;
+            while (std::isdigit(static_cast<unsigned char>(*da))) ++da;
+            while (std::isdigit(static_cast<unsigned char>(*db))) ++db;
+            if ((da - a) != (db - b)) return (da - a) < (db - b) ? -1 : 1;
+            while (a < da) {
+                if (*a != *b) return *a < *b ? -1 : 1;
+                ++a;
+                ++b;
+            }
+            continue;
+        }
+        const int ca = std::tolower(ua);
+        const int cb = std::tolower(ub);
+        if (ca != cb) return ca < cb ? -1 : 1;
+        ++a;
+        ++b;
+    }
+    if (*a == *b) return 0;
+    return *a ? 1 : -1;
+}
+
+bool frame_before(const board_sd_frame_revision &ra, const char *na,
+                  const board_sd_frame_revision &rb, const char *nb)
+{
+    if (ra.modified != rb.modified) return ra.modified < rb.modified;
+    return compare_natural(na, nb) < 0;
+}
+
 int board_sd_scan_frames(char (*names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_frame_revision *revisions,
                          int max_count, uint32_t *mfg, uint32_t *serial, bool validate_header)
 {
@@ -739,6 +778,15 @@ int board_sd_scan_frames(char (*names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_fram
     if (card == nullptr) return -1;
     if (mfg != nullptr) *mfg = static_cast<uint32_t>(card->cid.mfg_id);
     if (serial != nullptr) *serial = static_cast<uint32_t>(card->cid.serial);
+
+    std::unique_ptr<board_sd_frame_revision, decltype(&free)> local_revs(nullptr, free);
+    board_sd_frame_revision *revs = revisions;
+    if (revs == nullptr) {
+        local_revs.reset(static_cast<board_sd_frame_revision *>(
+            heap_caps_calloc(max_count, sizeof(board_sd_frame_revision), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
+        if (!local_revs) return -1;
+        revs = local_revs.get();
+    }
 
     DIR *dir = opendir(BOARD_SD_MOUNT_POINT);
     if (dir == nullptr) return -1;
@@ -752,21 +800,29 @@ int board_sd_scan_frames(char (*names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_fram
         board_sd_frame_revision rev = {};
         if (validate_header) {
             size_t sz = 0;
-            FILE *file = open_browse_frame(name, sz, revisions != nullptr ? &rev : nullptr);
+            FILE *file = open_browse_frame(name, sz, &rev);
             if (file == nullptr) continue;
             fclose(file);
+        } else {
+            char path[sizeof(BOARD_SD_MOUNT_POINT) + 256];
+            snprintf(path, sizeof(path), "%s/%s", BOARD_SD_MOUNT_POINT, name);
+            struct stat st = {};
+            if (stat(path, &st) == 0) {
+                rev.bytes = static_cast<size_t>(st.st_size);
+                rev.modified = st.st_mtime;
+            }
         }
-        if (count == max_count) {
-            if (strcasecmp(name, names[count - 1]) >= 0) continue;
+        if (count == max_count && !frame_before(rev, name, revs[count - 1], names[count - 1])) {
+            continue;
         }
         int at = count < max_count ? count++ : count - 1;
-        while (at > 0 && strcasecmp(name, names[at - 1]) < 0) {
+        while (at > 0 && frame_before(rev, name, revs[at - 1], names[at - 1])) {
             memcpy(names[at], names[at - 1], BOARD_SD_FRAME_NAME_BYTES);
-            if (revisions != nullptr) revisions[at] = revisions[at - 1];
+            revs[at] = revs[at - 1];
             --at;
         }
         strcpy(names[at], name);
-        if (revisions != nullptr) revisions[at] = rev;
+        revs[at] = rev;
     }
     closedir(dir);
     return count;

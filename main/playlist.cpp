@@ -98,7 +98,7 @@ bool valid_order_name(const char *name)
 }
 
 /**
- * @brief 把根目录扫描到的文件按 playlist.json 的 order 排列；未登记的新文件按原字典序附在末尾。
+ * @brief 把根目录扫描到的文件按 playlist.json 的 order 排列；未登记的新文件按时间顺序附在末尾。
  * @note 调用者必须持有 config_lock。
  */
 int build_ordered_frames(char (*out_names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_frame_revision *out_revs,

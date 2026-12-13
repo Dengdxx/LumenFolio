@@ -393,8 +393,10 @@ function present(picture, source) {
   const component = /^LF-(calendar|memo|countdown)(?:-\d{13})?\.bin$/.exec(picture.id)
   const label = component && { calendar: "日历", memo: "备忘录", countdown: "纪念日" }[component[1]]
   const isWidget = Boolean(isWeather || label)
+  const displayName = isWidget ? picture.name : String(picture.name || picture.id || "").replace(/\.bin$/i, "")
   return {
     ...picture,
+    name: displayName,
     label,
     isWeather,
     isWidget,
