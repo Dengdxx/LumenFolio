@@ -1,3 +1,59 @@
+.gallery-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 14rpx;
+  transition: transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.gallery-item.dragging {
+  z-index: 30;
+  transition: none;
+}
+
+.gallery-item.dragging .task-bar {
+  box-shadow: 0 10rpx 0 #161616;
+  transform: scale(1.015);
+}
+
+.drag-handle {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 68rpx;
+  height: 68rpx;
+  border-radius: 18rpx;
+  border: 3rpx solid #161616;
+  background: rgba(255, 253, 248, 0.88);
+}
+
+.drag-handle.active {
+  background: #FFFDF8;
+  box-shadow: 0 4rpx 0 #161616;
+}
+
+.drag-bars {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7rpx;
+  width: 28rpx;
+}
+
+.drag-bar {
+  width: 100%;
+  height: 4rpx;
+  border-radius: 999rpx;
+  background: #161616;
+}
+
+.inline-preview {
+  margin-top: 2rpx;
+  animation: previewIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 .preview-header {
   align-items: flex-start;
 }
@@ -150,6 +206,24 @@
 }
 
 @media (prefers-color-scheme: dark) {
+  .gallery-item.dragging .task-bar {
+    box-shadow: 0 10rpx 0 #F4EEE2;
+  }
+
+  .drag-handle {
+    border-color: #F4EEE2;
+    background: rgba(12, 17, 23, 0.72);
+  }
+
+  .drag-handle.active {
+    background: #1B242E;
+    box-shadow: 0 4rpx 0 #F4EEE2;
+  }
+
+  .drag-bar {
+    background: #F4EEE2;
+  }
+
   .preview-frame {
     background: #131921;
     border-color: #F4EEE2;

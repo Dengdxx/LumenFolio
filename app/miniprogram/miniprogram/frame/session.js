@@ -86,7 +86,7 @@ class FrameSession {
     return json(response.body)
   }
 
-  /** GET 读取全局设置，POST 只提交一个完整的全局或照片规则。 */
+  /** GET 读取全局设置，POST 可提交全局规则、单张规则或自定义播放顺序。 */
   async playlist(rule) {
     const options = rule ? {
       headers: { "Content-Type": "application/json" },
@@ -118,7 +118,7 @@ class FrameSession {
   async pictures(source, after = "") {
     const query = { source }
     if (source === "sd") {
-      query.limit = "16"
+      query.limit = "32"
       if (after) query.after = after
     }
     const response = await this.link.request("GET", "/frames", { query })

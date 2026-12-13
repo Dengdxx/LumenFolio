@@ -32,3 +32,6 @@ console.log("http ok")
 const { textBytes } = require("../miniprogram/frame/link")
 const rule = JSON.stringify({ id: "天津 + 夏天🌦.bin", enabled: true, minutes: 0 })
 assert.equal(decodeText(textBytes(rule)), rule)
+
+const orderBody = JSON.stringify({ order: ["weather.bin", "天津 + 夏天🌦.bin"] })
+assert.equal(decodeText(textBytes(orderBody)), orderBody)

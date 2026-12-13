@@ -115,7 +115,7 @@
         <view class="row"><view class="line-icon sm icon-weather"></view><view class="heading">天气播报</view></view>
         <switch color="#249970" checked="{{playlist.weather.enabled}}" disabled="{{playlistBusy || busy || !playlist.weather.configured}}" bindchange="toggleWeather" />
       </view>
-      <view class="muted">{{playlist.enabled ? '天气作为最后一张参与轮播。' : '单独开启时，相框按展示时长更新天气。'}}</view>
+      <view class="muted">{{playlist.enabled ? '天气画报（weather.bin）可在图库调整顺序，展示时自动联网更新。' : '单独开启时，相框按展示时长更新天气。'}}</view>
       <block wx:if="{{playlist.weather.configured}}">
         <view class="setting-line row-between" bindtap="chooseWeatherDuration">
           <view>展示时长</view><view class="setting-value">{{weatherLabel}} ›</view>

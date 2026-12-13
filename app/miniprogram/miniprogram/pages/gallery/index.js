@@ -14,10 +14,13 @@ Page({
     previewLoading: false,
     canPreview: false,
     busy: false,
+    orderBusy: false,
+    draggingIndex: -1,
     error: "",
   },
 
   onShow() {
+    this.resetDragState()
     const session = workspace.current()
     if (!session) {
       this.setData({
@@ -28,6 +31,8 @@ Page({
         preview: "",
         previewLoading: false,
         canPreview: false,
+        orderBusy: false,
+        draggingIndex: -1,
         error: "",
       })
       return
@@ -47,8 +52,125 @@ Page({
   },
 
   onUnload() {
+    this.resetDragState()
     removeFile(this.thumbPath)
     this.thumbPath = ""
+  },
+
+  noop() {},
+
+  resetDragState() {
+    this.dragActive = false
+    this.dragFrom = -1
+    this.dragTo = -1
+    this.dragStartY = 0
+    this.dragLastY = 0
+    this.dragStepPx = 0
+  },
+
+  onDragTouchStart(event) {
+    const touch = event.touches && event.touches[0]
+    if (!touch) return
+    this.dragStartY = touch.clientY
+    this.dragLastY = touch.clientY
+  },
+
+  startDrag(event) {
+    if (this.data.busy || this.data.orderBusy || this.savingRule || this.data.pictures.length < 2) return
+    const index = Number(event.currentTarget.dataset.index)
+    if (!Number.isInteger(index) || index < 0 || index >= this.data.pictures.length) return
+    const touch = (event.touches && event.touches[0]) || (event.changedTouches && event.changedTouches[0])
+    if (touch) {
+      this.dragStartY = touch.clientY
+      this.dragLastY = touch.clientY
+    }
+    this.dragActive = true
+    this.dragFrom = index
+    this.dragTo = index
+    this.dragStepPx = 0
+    if (wx.vibrateShort) wx.vibrateShort({ type: "light" })
+
+    const collapse = this.data.selected ? { selected: "", preview: "", previewLoading: false, rule: null } : {}
+    this.setData({ ...collapse, draggingIndex: index, error: "" }, () => this.measureDragStep())
+  },
+
+  measureDragStep() {
+    wx.createSelectorQuery().in(this).selectAll(".gallery-item").boundingClientRect((rects) => {
+      if (!this.dragActive || !rects || rects.length === 0) return
+      if (rects.length >= 2) {
+        this.dragStepPx = Math.max(40, rects[1].top - rects[0].top)
+      } else {
+        this.dragStepPx = Math.max(40, rects[0].height + 10)
+      }
+      this.updateDragLayout(this.dragLastY - this.dragStartY)
+    }).exec()
+  },
+
+  onDragTouchMove(event) {
+    const touch = event.touches && event.touches[0]
+    if (!touch) return
+    this.dragLastY = touch.clientY
+    if (!this.dragActive) return
+    this.updateDragLayout(touch.clientY - this.dragStartY)
+  },
+
+  updateDragLayout(rawOffset) {
+    const count = this.data.pictures.length
+    const step = this.dragStepPx || 74
+    const from = this.dragFrom
+    if (from < 0 || from >= count) return
+    const minOffset = -from * step
+    const maxOffset = (count - 1 - from) * step
+    const offset = Math.max(minOffset, Math.min(maxOffset, rawOffset))
+    const to = Math.max(0, Math.min(count - 1, from + Math.round(offset / step)))
+    this.dragTo = to
+
+    const patch = {}
+    for (let i = 0; i < count; i += 1) {
+      let style = ""
+      if (i === from) {
+        style = `transform: translateY(${offset.toFixed(1)}px);`
+      } else if (from < to && i > from && i <= to) {
+        style = `transform: translateY(${-step}px);`
+      } else if (from > to && i >= to && i < from) {
+        style = `transform: translateY(${step}px);`
+      }
+      if ((this.data.pictures[i].dragStyle || "") !== style) {
+        patch[`pictures[${i}].dragStyle`] = style
+      }
+    }
+    if (Object.keys(patch).length) this.setData(patch)
+  },
+
+  async onDragTouchEnd() {
+    if (!this.dragActive) return
+    const from = this.dragFrom
+    const to = this.dragTo
+    this.resetDragState()
+
+    const previous = this.data.pictures.map((item) => ({ ...item, dragStyle: "" }))
+    if (from < 0 || to < 0 || from === to || from >= previous.length || to >= previous.length) {
+      this.setData({ draggingIndex: -1, pictures: previous })
+      return
+    }
+    const next = previous.slice()
+    const [moved] = next.splice(from, 1)
+    next.splice(to, 0, moved)
+    this.setData({ draggingIndex: -1, pictures: next, orderBusy: true, error: "" })
+
+    const session = workspace.current()
+    if (!session) {
+      this.setData({ orderBusy: false })
+      return
+    }
+    try {
+      await session.playlist({ order: next.map((item) => item.id) })
+      wx.showToast({ title: "播放顺序已更新", icon: "none" })
+    } catch (error) {
+      this.setData({ pictures: previous, error: error.message || "保存播放顺序失败" })
+    } finally {
+      this.setData({ orderBusy: false })
+    }
   },
 
   async refresh() {
@@ -69,10 +191,15 @@ Page({
       session.storage(),
       session.pictures(this.data.source),
     ])
+    const pictures = page.pictures.map((picture) => present(picture, this.data.source))
+    const current = pictures.find((item) => item.id === this.data.selected)
     this.setData({
       sd: storage.sd,
-      pictures: page.pictures.map((picture) => present(picture, this.data.source)),
+      pictures,
       next: page.next,
+      selected: current ? current.id : "",
+      rule: current ? current.rule : null,
+      ...(current ? {} : { preview: "", previewLoading: false }),
     })
   },
 
@@ -82,9 +209,13 @@ Page({
    */
   async refreshBluetooth(session) {
     const page = await session.pictures(this.data.source)
+    const pictures = page.pictures.map((picture) => present(picture, this.data.source))
+    const current = pictures.find((item) => item.id === this.data.selected)
     this.setData({
-      pictures: page.pictures.map((picture) => present(picture, this.data.source)),
+      pictures,
       next: page.next,
+      selected: current ? current.id : "",
+      rule: current ? current.rule : null,
     })
     try {
       const storage = await session.storage()
@@ -96,7 +227,7 @@ Page({
 
   async more() {
     const session = workspace.current()
-    if (!session || !this.data.next || this.data.busy) return
+    if (!session || !this.data.next || this.data.busy || this.data.orderBusy) return
     this.setData({ busy: true })
     try {
       const page = await session.pictures(this.data.source, this.data.next)
@@ -111,8 +242,13 @@ Page({
 
   async openPicture(event) {
     const session = workspace.current()
-    if (this.savingRule) return
+    if (this.savingRule || this.dragActive || this.data.orderBusy) return
     const id = event.currentTarget.dataset.id
+    if (this.data.selected === id) {
+      this.previewRequest = (this.previewRequest || 0) + 1
+      this.setData({ selected: "", preview: "", previewLoading: false, rule: null, busy: false, error: "" })
+      return
+    }
     const picture = this.data.pictures.find((item) => item.id === id)
     this.setData({ rule: picture && picture.rule })
     const request = (this.previewRequest || 0) + 1
@@ -264,11 +400,14 @@ function removeFile(path) {
 }
 
 function present(picture, source) {
+  const isWeather = Boolean(picture.id) && picture.id.toLowerCase() === "weather.bin"
   return {
     ...picture,
+    isWeather,
+    dragStyle: "",
     rule: typeof picture.enabled === "boolean" ? {
       id: picture.id, enabled: picture.enabled, minutes: picture.minutes, label: durationLabel(picture.minutes),
     } : null,
-    removable: source === "sd" && Boolean(picture.id),
+    removable: source === "sd" && Boolean(picture.id) && !isWeather,
   }
 }
