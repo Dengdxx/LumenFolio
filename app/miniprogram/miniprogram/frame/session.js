@@ -92,7 +92,6 @@ class FrameSession {
     if (response.status !== 200) throw fail(response.status, response.body)
     const usage = json(response.body)
     return {
-      flash: formatUsage(usage.artifacts),
       sd: formatUsage(usage.sd),
       sdMounted: Number(usage.sd && usage.sd.total_bytes) > 0,
     }
@@ -108,7 +107,7 @@ class FrameSession {
     if (response.status === 404) throw new Error("相框固件暂不支持浏览图片，请更新固件")
     if (response.status !== 200) throw fail(response.status, response.body)
     const page = json(response.body)
-    if (!page.available) throw new Error(source === "sd" ? "SD 卡未挂载" : "Flash artifacts 区不可用")
+    if (!page.available) throw new Error("SD 卡未挂载")
     return { pictures: page.frames || [], next: page.next || "" }
   }
 
@@ -136,9 +135,9 @@ class FrameSession {
   }
 
   /**
-   * 上传一张已经编好的帧。小程序不做六色抖动，编码仍由 Windows 或 Android 完成。
+   * 上传取景页编码的完整帧，SD 文件名遵守固件的字节上限。
    * @param {ArrayBuffer} frame
-   * @param {"artifacts"|"sd"} source
+   * @param {"sd"} source
    * @param {string} name
    * @param {(sent: number, total: number) => void} [progress]
    */
@@ -168,19 +167,10 @@ class FrameSession {
         onUpload: progress,
       })
     }
-    if ((response.status === 404 || response.status === 405) && source === "artifacts") {
-      return this.legacyUpload(frame, progress)
-    }
     if (response.status !== 202) throw fail(response.status, response.body, "相框没有接收这张图片")
     const receipt = json(response.body)
     if (!receipt.id) throw new Error("相框已接收画面，但没有返回写屏回执")
     return this.waitTransfer(receipt.id)
-  }
-
-  async legacyUpload(frame, progress) {
-    const response = await this.link.request("POST", "/frame", { body: frame, timeout: 180000, onUpload: progress })
-    if (response.status !== 202) throw fail(response.status, response.body, "旧固件没有接收这张图片")
-    return "旧固件未提供 SPI 回执"
   }
 
   async waitTransfer(id) {

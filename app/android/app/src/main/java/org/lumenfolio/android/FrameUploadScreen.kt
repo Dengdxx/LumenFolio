@@ -381,28 +381,9 @@ private fun FrameUploadPanel(
         model.identityNotice?.let {
             Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall)
         }
-        if (online) Text("存储位置", style = MaterialTheme.typography.labelLarge)
-        if (online) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (destination in FrameDestination.entries) {
-                LumenFilterChip(
-                    selected = model.uploadDestination == destination,
-                    onClick = { model.selectUploadDestination(destination) },
-                    label = destination.label,
-                    enabled = !model.busy && connected,
-                    icon = when (destination) {
-                        FrameDestination.FLASH -> R.drawable.ic_flash
-                        FrameDestination.SD -> R.drawable.ic_sd
-                    },
-                    selectedTone = when (destination) {
-                        FrameDestination.FLASH -> apricotTone()
-                        FrameDestination.SD -> colors.tertiaryContainer
-                    },
-                )
-            }
-        }
         if (online && connected && model.uploadDestination == null) {
             Text(
-                "正在检测 SD 卡，也可以直接选择存储位置。",
+                "请检查相框 SD 卡挂载状态，必要时重新连接。",
                 color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )

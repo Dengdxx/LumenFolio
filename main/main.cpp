@@ -6,7 +6,6 @@
 #include <mutex>
 
 #include "app.h"
-#include "artifacts.h"
 #include "console.h"
 #include "board_ble.h"
 #include "board_i2c.h"
@@ -68,7 +67,6 @@ struct transfer_status {
     uint32_t id;
     transfer_stage stage;
     const char *message;
-    bool inbox;
 };
 std::mutex s_transfer_mutex;
 transfer_status s_transfers[kTransferHistory];
@@ -251,12 +249,6 @@ struct display_request {
 /** @brief 只刷指定来源，读取失败时保留屏幕现有画面。 */
 esp_err_t show_picked_frame(const display_request &request)
 {
-    if (request.cmd != display_cmd::pick_sd) {
-        const bool inbox = request.cmd == display_cmd::pick_inbox;
-        const esp_err_t err = inbox ? artifacts_draw_inbox_frame() : artifacts_draw_boot_frame();
-        if (err != ESP_OK) return err;
-        return present_back(inbox ? "上传画面" : "开机画面", request.transfer_id) ? ESP_OK : ESP_FAIL;
-    }
     char path[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
     snprintf(path, sizeof(path), "%s/%s", BOARD_SD_MOUNT_POINT, request.sd_name);
     const esp_err_t err = board_sd_load_frame(path);
@@ -333,17 +325,6 @@ display_cmd cmd_for_key(board_key_t key)
 QueueHandle_t s_cmds;
 
 // 投递入口 app_post_display() 在文件末尾实现，控制台和按键都走它。
-
-/** @brief 卡上没有帧文件时的退路：artifacts 里的画面，再没有就白屏。 */
-bool refresh_fallback()
-{
-    if (artifacts_draw_boot_frame() == ESP_OK) {
-        return present_back("artifacts 画面");
-    }
-    ESP_LOGW(kTag, "卡上和 artifacts 都没有可用画面，改刷白屏");
-    epd_fb_clear(WHITE);
-    return present_back("白屏");
-}
 
 /**
  * @brief 调试串口控制台：按行收，回车执行。
@@ -479,9 +460,6 @@ void display_task(void *)
         // 不建 queue set：两个队列各自取，省掉一种能把显示任务弄死的失败路径。
         // 刷新期间翻页键被锁定；HTTP/串口命令在这里合并成一个净步数，只刷一次。
         int step = 0;
-        bool force = false;
-        bool factory = false;
-        bool inbox = false;
         bool woke = false;
 
         board_key_event_t key = {};
@@ -491,8 +469,6 @@ void display_task(void *)
                 --step;
             } else if (key.key == BOARD_KEY_NEXT) {
                 ++step;
-            } else {
-                force = true;  // KEY3 = 原地重刷
             }
         }
 
@@ -508,20 +484,9 @@ void display_task(void *)
                 ++step;
             } else if (request.cmd == display_cmd::prev) {
                 --step;
-            } else if (request.cmd == display_cmd::refresh) {
-                force = true;
-            } else {
+            } else if (request.cmd != display_cmd::refresh) {
                 update_transfer(picked.transfer_id, transfer_stage::failed, "显示请求被后续命令替代");
-                if (request.cmd == display_cmd::factory) {
-                    factory = true;
-                    picked = {};
-                } else if (request.cmd == display_cmd::inbox) {
-                    inbox = true;
-                    picked = {};
-                } else {
-                    picked = request;
-                    inbox = factory = false;
-                }
+                picked = request;
             }
         }
 
@@ -550,7 +515,7 @@ void display_task(void *)
 
         // 同一批选图只刷最后一张，原地重刷仍读取选中的来源。
         if (picked.cmd != display_cmd::refresh ||
-            (!inbox && !factory && step == 0 && current_pick.cmd != display_cmd::refresh)) {
+            (step == 0 && current_pick.cmd != display_cmd::refresh)) {
             const auto &target = picked.cmd != display_cmd::refresh ? picked : current_pick;
             const esp_err_t err = show_picked_frame(target);
             if (picked.cmd == display_cmd::refresh && err == ESP_ERR_NOT_FOUND) {
@@ -571,31 +536,7 @@ void display_task(void *)
                 continue;
             }
         }
-        if (inbox) {
-            // 上传槽里的图优先于同一批里的翻页：图刚写进去，这一轮就该把它刷上屏。
-            if (artifacts_draw_inbox_frame() == ESP_OK) {
-                const bool shown = present_back("上传的画面");
-                s_last_result = shown ? "inbox" : "inbox-failed";
-                if (shown) current_pick = {};
-            } else {
-                ESP_LOGW(kTag, "上传槽里没有可用画面");
-                s_last_result = "inbox-empty";
-                led_event_post(LED_EV_ANOMALY, 0);
-            }
-        } else if (factory) {
-            // 出厂画面固定来自 artifacts，不管卡上有没有帧文件。
-            if (artifacts_draw_boot_frame() == ESP_OK) {
-                const bool shown = present_back("出厂画面");
-                s_last_result = shown ? "factory" : "factory-failed";
-                if (shown) current_pick = {};
-            } else {
-                ESP_LOGW(kTag, "artifacts 里没有出厂画面，改刷白屏");
-                epd_fb_clear(WHITE);
-                const bool shown = present_back("白屏");
-                s_last_result = shown ? "factory-white" : "factory-failed";
-                if (shown) current_pick = {};
-            }
-        } else if (count > 0) {
+        if (count > 0) {
             s_frame_index = ((s_frame_index + step) % count + count) % count;
             const bool shown = show_card_frame(s_frame_index, count);
             s_last_result = shown ? "ok" : "load-failed";
@@ -605,17 +546,9 @@ void display_task(void *)
                 ESP_LOGE(kTag, "第 %d/%d 张载入或上屏失败", s_frame_index + 1, count);
                 led_event_post(LED_EV_ANOMALY, 0);
             }
-        } else if (step != 0 && !force) {
-            ESP_LOGW(kTag, "卡上没有可用图片，不翻页");
+        } else {
             s_last_result = "no-image";
             led_event_post(LED_EV_NO_IMAGE, 0);
-        } else {
-            if (board_sd_mounted()) {
-                ESP_LOGI(kTag, "TF 卡上没有可用帧文件，改用 artifacts 里的画面");
-            }
-            const bool shown = refresh_fallback();
-            s_last_result = shown ? "fallback" : "fallback-failed";
-            if (shown) current_pick = {};
         }
         s_display_state = display_state::idle;
     }
@@ -660,7 +593,7 @@ uint32_t app_post_transfer_display(display_cmd cmd, const char *sd_name)
         }
         id = ++s_last_transfer_id;
         if (id == 0) id = ++s_last_transfer_id;
-        *oldest = {id, transfer_stage::queued, "已保存，等待发送到面板", cmd == display_cmd::pick_inbox};
+        *oldest = {id, transfer_stage::queued, "已保存，等待发送到面板"};
     }
     if (post_display(cmd, sd_name, id) != ESP_OK) {
         update_transfer(id, transfer_stage::failed, "显示任务不可用或队列已满");
@@ -682,11 +615,11 @@ bool app_display_transfer_status(uint32_t id, const char *&stage, const char *&m
     return false;
 }
 
-bool app_storage_transfer_pending(bool inbox)
+bool app_storage_transfer_pending()
 {
     std::lock_guard lock(s_transfer_mutex);
     for (const auto &record : s_transfers) {
-        if (record.id != 0 && record.inbox == inbox && transfer_active(record.stage)) return true;
+        if (record.id != 0 && transfer_active(record.stage)) return true;
     }
     return false;
 }

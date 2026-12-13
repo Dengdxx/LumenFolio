@@ -1,13 +1,9 @@
-# Name,    Type, SubType, Offset,   Size, Flags
-# 16 MB Flash。三个应用槽各 1.5 MB，统一限制 OTA 与 factory 的镜像大小。
-# 从相同起点的 1.5 MB 槽旧表升级时，仅将 artifacts 延伸到 0x1000000（16 MB 上界）。
-# 2 MB 槽旧表的 artifacts 起点为 0x620000，切换到本表前须迁移资产并重置启动选择。
-# otadata 结束于 0x192000；应用偏移按 64 KB 对齐，ota_0 从 0x1A0000 起。
-# artifacts 前两个 1 MB 槽分别存开机画面和上传帧，其余空间预留给后续资产。
+# Name, Type, SubType, Offset, Size, Flags
+# 16 MiB，保留原 NVS 与 PHY。迁移旧版时通过 USB 同步更新分区、启动选择和应用。
 nvs,       data, nvs,     0x9000,   0x6000,
 phy_init,  data, phy,     0xF000,   0x1000,
-factory,   app,  factory, 0x10000,  0x180000,
-otadata,   data, ota,     0x190000, 0x2000,
-ota_0,     app,  ota_0,   0x1A0000, 0x180000,
-ota_1,     app,  ota_1,   0x320000, 0x180000,
-artifacts, data, 0x40,    0x4A0000, 0xB60000,
+factory,   app,  factory, 0x10000,  0x400000,
+otadata,   data, ota,     0x410000, 0x2000,
+ota_0,     app,  ota_0,   0x420000, 0x400000,
+ota_1,     app,  ota_1,   0x820000, 0x400000,
+resources, data, 0x40,    0xC20000, 0x3E0000,

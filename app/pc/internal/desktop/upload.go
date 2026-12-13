@@ -21,7 +21,6 @@ const storageProbeDelay = 350 * time.Millisecond
 
 type uploadPanel struct {
 	sdAvailable bool
-	preferFlash bool
 	probeFailed bool
 	probe       context.Context
 	cancelProbe context.CancelFunc
@@ -32,7 +31,7 @@ type uploadPanel struct {
 	storageResults chan uploadStorageResult
 	updates        chan uploadUpdate
 
-	flashButton, sdButton, probeButton, sendButton widget.Clickable
+	probeButton, sendButton widget.Clickable
 }
 
 type uploadStorageResult struct {
@@ -46,13 +45,6 @@ type uploadStorageResult struct {
 type uploadUpdate struct {
 	progress frame.Progress
 	finished bool
-}
-
-func (p *uploadPanel) target() frame.Target {
-	if p.sdAvailable && !p.preferFlash {
-		return frame.SD
-	}
-	return frame.Flash
 }
 
 func (p *uploadPanel) stopProbe() {
@@ -168,14 +160,14 @@ func (u *ui) onUpload() {
 		}
 		return
 	}
-	if p.probe != nil {
+	if p.probe != nil || !p.sdAvailable {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancelSend = cancel
 	u.fileBusy = true
 	p.progress = frame.Progress{Message: "正在编码画面…"}
-	target, name := p.target(), u.name
+	target, name := frame.SD, u.name
 	alg, crop, src := u.alg, u.crop, u.rawImage
 	go func() {
 		var last frame.Progress
@@ -216,7 +208,7 @@ func (u *ui) postUpload(ctx context.Context, update uploadUpdate) {
 
 func (u *ui) uploadLayout(gtx layout.Context) layout.Dimensions {
 	p := &u.upload
-	status, detect := "上传位置", "检测"
+	status, detect := "SD 存储卡", "检测"
 	switch {
 	case p.probe != nil:
 		status = "正在检测 SD 卡…"
@@ -237,21 +229,9 @@ func (u *ui) uploadLayout(gtx layout.Context) layout.Dimensions {
 				}, iconRefresh)),
 			)
 		}),
-		layout.Rigid(gap(4)),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
-				layout.Rigid(u.uploadChoice("Flash", &p.flashButton, p.target() == frame.Flash, available, func() {
-					p.preferFlash = true
-				}, iconFlash)),
-				layout.Rigid(gap(6)),
-				layout.Rigid(u.uploadChoice("SD 卡", &p.sdButton, p.target() == frame.SD, available && p.sdAvailable, func() {
-					p.preferFlash = false
-				}, iconSD)),
-			)
-		}),
 		layout.Rigid(gap(6)),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			if p.probe != nil {
+			if p.probe != nil || !p.sdAvailable {
 				gtx = gtx.Disabled()
 			}
 			return u.primaryIconButtonFull("上传到相框", &p.sendButton, u.onUpload, iconUpload)(gtx)

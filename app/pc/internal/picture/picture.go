@@ -29,7 +29,7 @@ func Encode(alg int, src image.Image, crop panel.Crop) ([]byte, error) {
 	return encoded, nil
 }
 
-// Send 把当前构图编成一帧，经已打开的相框会话发到 Flash 上传槽。
+// Send 把当前构图编成一帧，经已打开的相框会话发到 SD 卡。
 //
 // 会话由调用方打开并在用完后关闭；命令行传入 frameclient.WiFi 建立的会话。
 func Send(ctx context.Context, session *frameclient.Frame, alg int, src image.Image, crop panel.Crop) (string, error) {
@@ -40,7 +40,7 @@ func Send(ctx context.Context, session *frameclient.Frame, alg int, src image.Im
 	if err != nil {
 		return "", err
 	}
-	return session.Send(ctx, encoded, frame.Flash, "", nil)
+	return session.Send(ctx, encoded, frame.SD, "photo", nil)
 }
 
 // SendTo 编码当前构图，保存到选定存储并等待相框完成 SPI 交付。

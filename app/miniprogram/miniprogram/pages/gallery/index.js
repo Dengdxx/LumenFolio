@@ -3,10 +3,9 @@ const workspace = require("../../frame/workspace")
 Page({
   data: {
     connected: false,
-    source: "artifacts",
+    source: "sd",
     pictures: [],
     next: "",
-    flash: "",
     sd: "",
     selected: "",
     preview: "",
@@ -69,7 +68,6 @@ Page({
       session.pictures(this.data.source),
     ])
     this.setData({
-      flash: storage.flash,
       sd: storage.sd,
       pictures: page.pictures.map((picture) => present(picture, this.data.source)),
       next: page.next,
@@ -88,21 +86,10 @@ Page({
     })
     try {
       const storage = await session.storage()
-      this.setData({ flash: storage.flash, sd: storage.sd })
+      this.setData({ sd: storage.sd })
     } catch (error) {
       this.setData({ error: error.message })
     }
-  },
-
-  async switchSource(event) {
-    this.previewRequest = (this.previewRequest || 0) + 1
-    this.setData({
-      source: event.currentTarget.dataset.source,
-      selected: "",
-      preview: "",
-      previewLoading: false,
-    })
-    await this.refresh()
   },
 
   async more() {
@@ -170,7 +157,7 @@ Page({
     if (!picture || !picture.removable) return
     wx.showModal({
       title: "删除图片",
-      content: `删除${this.data.source === "sd" ? " SD 卡" : " Flash 上传槽"}中的「${picture.name}」？`,
+      content: `删除 SD 卡中的「${picture.name}」？`,
       confirmText: "确认删除",
       success: (result) => { if (result.confirm) this.confirmRemove() },
     })
@@ -245,6 +232,6 @@ function removeFile(path) {
 function present(picture, source) {
   return {
     ...picture,
-    removable: (source === "sd" && Boolean(picture.id)) || picture.id === "inbox",
+    removable: source === "sd" && Boolean(picture.id),
   }
 }

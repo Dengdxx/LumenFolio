@@ -92,51 +92,16 @@
       <view class="heading">上传与存储</view>
       <view class="badge {{connected ? 'online' : ''}}">{{connected ? '已连接' : '离线模式'}}</view>
     </view>
-    <view class="muted">{{connected ? '已连接相框，选择目标存储后可一键编码并送屏。' : '当前为离线模式，可完整体验取景与 14 种抖动预览；连接相框后即可上传。'}}</view>
+    <view class="muted">{{connected ? '照片将保存到相框的 SD 卡并显示。' : '当前为离线模式，可完整体验取景与 14 种抖动预览；连接相框后即可上传。'}}</view>
 
     <block wx:if="{{connected}}">
-      <view class="bento-grid">
-        <view
-          class="bento-tile compact {{target === 'artifacts' ? 'tone-apricot active-tile' : 'tone-paper'}}"
-          hover-class="tap-pressed"
-          hover-stay-time="110"
-          data-target="artifacts"
-          bindtap="chooseTarget"
-        >
-          <view class="bento-top">
-            <view class="line-icon icon-flash"></view>
-            <view class="bento-tag">{{target === 'artifacts' ? '已选' : '槽位'}}</view>
-          </view>
-          <view class="bento-body">
-            <view class="bento-time">板载 1 MB 上传槽</view>
-            <view class="bento-name">Flash</view>
-          </view>
-        </view>
-
-        <view
-          class="bento-tile compact {{target === 'sd' ? 'tone-blue active-tile' : 'tone-paper'}} {{!sdMounted ? 'disabled-tile' : ''}}"
-          hover-class="tap-pressed"
-          hover-stay-time="110"
-          data-target="sd"
-          bindtap="chooseTarget"
-        >
-          <view class="bento-top">
-            <view class="line-icon icon-sd"></view>
-            <view class="bento-tag">{{!sdMounted ? '未挂载' : (target === 'sd' ? '已选' : '可选')}}</view>
-          </view>
-          <view class="bento-body">
-            <view class="bento-time">根目录 .bin 文件</view>
-            <view class="bento-name">SD 卡</view>
-          </view>
-        </view>
-      </view>
-
-      <button class="task-bar tone-mint" bindtap="upload" disabled="{{busy || !picture}}">
+      <view class="muted" wx:if="{{!sdMounted}}">请确认相框已装入 SD 卡，再重新连接。</view>
+      <button class="task-bar tone-mint" bindtap="upload" disabled="{{busy || !picture || !sdMounted}}">
         <view class="check-circle solid">
           <view class="line-icon sm icon-upload"></view>
         </view>
         <view class="task-content">
-          <view class="task-meta">目标：{{target === 'sd' ? 'SD 存储卡' : 'Flash 上传槽'}} · EPD1 编码</view>
+          <view class="task-meta">SD 存储卡 · EPD1 编码</view>
           <view class="task-title">{{busy ? '正在处理…' : '上传到相框'}}</view>
         </view>
         <view class="task-pill">送屏</view>

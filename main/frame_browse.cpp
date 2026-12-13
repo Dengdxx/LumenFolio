@@ -5,8 +5,8 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "artifacts.h"
 #include "board_sd.h"
+#include "epd_frame.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -16,14 +16,7 @@
 
 namespace {
 
-enum class frame_source { invalid, artifacts, sd };
-
-struct frame_slot {
-    const char *id;
-    const char *name;
-    bool inbox;
-};
-constexpr frame_slot kSlots[] = {{"boot", "开机画面", false}, {"inbox", "上传画面", true}};
+enum class frame_source { invalid, sd };
 
 // 同步 HTTP handler 独占，复用缓冲而不占显示任务的 PSRAM 或 httpd 的栈。
 board_sd_frame_page s_sd_page;
@@ -35,36 +28,6 @@ public:
     FrameTransfer() { app_frame_transfer_begin(); }
     ~FrameTransfer() { app_frame_transfer_end(); }
 };
-
-const frame_slot *find_slot(const char *id)
-{
-    for (const auto &slot : kSlots) {
-        if (strcmp(id, slot.id) == 0) {
-            return &slot;
-        }
-    }
-    return nullptr;
-}
-
-struct frame_reader {
-    frame_source source;
-    size_t size;
-    bool inbox;
-};
-
-/** @brief 查询帧头及编码长度。SD 成功时由 HTTP handler 负责关闭已打开的文件。 */
-esp_err_t open_frame(frame_reader &reader, const char *id)
-{
-    if (reader.source == frame_source::sd) {
-        return board_sd_browse_open(id, reader.size);
-    }
-    const auto *slot = find_slot(id);
-    if (slot == nullptr) {
-        return ESP_ERR_NOT_FOUND;
-    }
-    reader.inbox = slot->inbox;
-    return artifacts_frame_size(reader.inbox, &reader.size);
-}
 
 constexpr size_t kThumbDefaultScale = 10;
 
@@ -163,7 +126,6 @@ frame_source query_source(const char *query)
 {
     char source[16];
     if (httpd_query_key_value(query, "source", source, sizeof(source)) != ESP_OK) return frame_source::invalid;
-    if (strcmp(source, "artifacts") == 0) return frame_source::artifacts;
     if (strcmp(source, "sd") == 0) return frame_source::sd;
     return frame_source::invalid;
 }
@@ -250,26 +212,6 @@ void drain_request(httpd_req_t *request, size_t remaining)
     }
 }
 
-/** @brief 复用 Flash 上传槽，最后写魔数，断线时清理已擦写的槽。 */
-esp_err_t save_inbox_upload(httpd_req_t *request, const uint8_t *header, size_t size)
-{
-    esp_err_t err = artifacts_inbox_begin();
-    constexpr size_t kHeaderBytes = EPD_FRAME_ZLIB_HEADER_BYTES;
-    for (size_t offset = kHeaderBytes; err == ESP_OK && offset < size;) {
-        const size_t bytes = size - offset < sizeof(s_chunk) ? size - offset : sizeof(s_chunk);
-        if (!receive_exact(request, s_chunk, bytes)) {
-            err = ESP_ERR_INVALID_RESPONSE;
-            break;
-        }
-        err = artifacts_inbox_write(offset, s_chunk, bytes);
-        offset += bytes;
-    }
-    if (err == ESP_OK) err = artifacts_inbox_write(4, header + 4, kHeaderBytes - 4);
-    if (err == ESP_OK) err = artifacts_inbox_write(0, header, 4);
-    if (err != ESP_OK) artifacts_inbox_discard();
-    return err;
-}
-
 esp_err_t read_uploaded_frame(void *context, size_t offset, uint8_t *data, size_t size)
 {
     memcpy(data, static_cast<const uint8_t *>(context) + offset, size);
@@ -313,8 +255,8 @@ esp_err_t save_sd_upload(httpd_req_t *request, const char *name, const uint8_t *
     return err;
 }
 
-/** @brief 接收并保存 EPD1／EPD2；旧路由保留 Flash 写入及文本响应。 */
-esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool tracked)
+/** @brief 接收并校验完整帧，保存至 SD 后返回送屏回执。 */
+esp_err_t upload_frame(httpd_req_t *request, const char *sd_name)
 {
     if (httpd_req_get_hdr_value_len(request, "Transfer-Encoding") || !request->content_len) {
         return send_text(request, "411 Length Required", "需要固定的 Content-Length，不接受分块传输\n");
@@ -336,10 +278,7 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool tracked)
     if (frame_bytes < EPD_FRAME_ZLIB_HEADER_BYTES || frame_bytes > EPD_FRAME_MAX_BYTES) {
         return send_text(request, "413 Content Too Large", "帧长度必须在 16 到 960012 字节之间\n");
     }
-    if (sd_name == nullptr && app_storage_transfer_pending(true)) {
-        return send_text(request, "409 Conflict", "上一张上传画面仍在等待送屏\n");
-    }
-    if (sd_name != nullptr && !board_sd_mounted()) {
+    if (!board_sd_mounted()) {
         return send_text(request, "503 Service Unavailable", "SD 卡未挂载\n");
     }
 
@@ -361,8 +300,7 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool tracked)
         info.frame_bytes != frame_bytes) {
         return send_text(request, "422 Unprocessable Content", "帧头或帧长度无效\n");
     }
-    const esp_err_t err = sd_name == nullptr ? save_inbox_upload(request, header, info.frame_bytes)
-                                            : save_sd_upload(request, sd_name, header, info);
+    const esp_err_t err = save_sd_upload(request, sd_name, header, info);
     switch (err) {
     case ESP_OK: break;
     case ESP_ERR_INVALID_ARG:
@@ -377,20 +315,14 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool tracked)
     case ESP_ERR_INVALID_STATE:
         return send_text(request, "503 Service Unavailable", "SD 卡未挂载\n");
     case ESP_ERR_INVALID_SIZE:
-        if (sd_name != nullptr) return send_text(request, "507 Insufficient Storage", "SD 卡空间不足\n");
-        [[fallthrough]];
+        return send_text(request, "507 Insufficient Storage", "SD 卡空间不足\n");
     default:
         return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "画面没有写入");
     }
 
     if (multipart) drain_request(request, request->content_len - prefix_bytes - frame_bytes);
 
-    if (!tracked) {
-        const bool queued = app_post_display(display_cmd::inbox) == ESP_OK;
-        return send_text(request, "202 Accepted", queued ? "已写入，正在刷上屏\n" : "已写入，屏幕还没排上刷新\n");
-    }
-    const uint32_t id = app_post_transfer_display(sd_name == nullptr ? display_cmd::pick_inbox : display_cmd::pick_sd,
-                                                  sd_name);
+    const uint32_t id = app_post_transfer_display(display_cmd::pick_sd, sd_name);
     char body[32];
     snprintf(body, sizeof(body), "{\"id\":%" PRIu32 "}", id);
     httpd_resp_set_status(request, "202 Accepted");
@@ -398,20 +330,13 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool tracked)
     return httpd_resp_sendstr(request, body);
 }
 
-esp_err_t handle_frame_upload(httpd_req_t *request)
-{
-    return upload_frame(request, nullptr, false);
-}
-
-/** @brief POST /frame/transfer 独立于旧路由，旧固件不会把指定 SD 的图误写 Flash。 */
 esp_err_t handle_transfer_upload(httpd_req_t *request)
 {
     char query[sizeof(encoded_id) + 40];
     if (httpd_req_get_url_query_str(request, query, sizeof(query)) == ESP_OK) {
         const auto source = query_source(query);
-        if (source == frame_source::artifacts) return upload_frame(request, nullptr, true);
         encoded_id id;
-        if (source == frame_source::sd && query_frame_id(query, id)) return upload_frame(request, id, true);
+        if (source == frame_source::sd && query_frame_id(query, id)) return upload_frame(request, id);
     }
     return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "需要有效的 source，上传到 SD 须提供 id");
 }
@@ -485,27 +410,15 @@ esp_err_t handle_frame_list(httpd_req_t *request)
     const FrameTransfer transfer;
     bool available = true;
     int count = 0;
-    bool present[sizeof(kSlots) / sizeof(kSlots[0])] = {};
-    if (source == frame_source::sd) {
-        const esp_err_t err = page.limit != 0 ? board_sd_browse_page(page.after, page.limit, s_sd_page)
-                                             : board_sd_browse_frames(s_sd_page.names, s_sd_page.count);
-        count = s_sd_page.count;
-        available = err != ESP_ERR_INVALID_STATE;
-        if (err == ESP_ERR_INVALID_ARG) {
-            return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "SD 卡分页游标非法");
-        }
-        if (available && err != ESP_OK) {
-            return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "无法读取 SD 卡目录");
-        }
-    } else {
-        for (size_t i = 0; i < sizeof(present) / sizeof(present[0]); ++i) {
-            size_t size;
-            const esp_err_t err = artifacts_frame_size(kSlots[i].inbox, &size);
-            if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
-                return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "无法读取 Flash 帧头");
-            }
-            present[i] = err == ESP_OK;
-        }
+    const esp_err_t err = page.limit != 0 ? board_sd_browse_page(page.after, page.limit, s_sd_page)
+                                         : board_sd_browse_frames(s_sd_page.names, s_sd_page.count);
+    count = s_sd_page.count;
+    available = err != ESP_ERR_INVALID_STATE;
+    if (err == ESP_ERR_INVALID_ARG) {
+        return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "SD 卡分页游标非法");
+    }
+    if (available && err != ESP_OK) {
+        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "无法读取 SD 卡目录");
     }
 
     httpd_resp_set_type(request, "application/json");
@@ -514,25 +427,16 @@ esp_err_t handle_frame_list(httpd_req_t *request)
                                                    : "{\"available\":false,\"frames\":[") != ESP_OK) {
         return ESP_FAIL;
     }
-    if (source == frame_source::sd) {
-        for (int i = 0; i < count; ++i) {
-            const char *name = s_sd_page.names[i];
-            char revision[64];
-            if (page.limit != 0) {
-                const auto &file = s_sd_page.revisions[i];
-                snprintf(revision, sizeof(revision), "%" PRIx32 ":%" PRIx32 ":%zu:%" PRId64,
-                         s_sd_page.card_manufacturer, s_sd_page.card_serial, file.bytes, file.modified);
-            }
-            if (send_list_item(request, name, name, i == 0, page.limit != 0 ? revision : nullptr) != ESP_OK) {
-                return ESP_FAIL;
-            }
+    for (int i = 0; i < count; ++i) {
+        const char *name = s_sd_page.names[i];
+        char revision[64];
+        if (page.limit != 0) {
+            const auto &file = s_sd_page.revisions[i];
+            snprintf(revision, sizeof(revision), "%" PRIx32 ":%" PRIx32 ":%zu:%" PRId64,
+                     s_sd_page.card_manufacturer, s_sd_page.card_serial, file.bytes, file.modified);
         }
-    } else {
-        bool first = true;
-        for (size_t i = 0; i < sizeof(present) / sizeof(present[0]); ++i) {
-            if (!present[i]) continue;
-            if (send_list_item(request, kSlots[i].id, kSlots[i].name, first) != ESP_OK) return ESP_FAIL;
-            first = false;
+        if (send_list_item(request, name, name, i == 0, page.limit != 0 ? revision : nullptr) != ESP_OK) {
+            return ESP_FAIL;
         }
     }
     if (page.limit != 0) {
@@ -560,29 +464,13 @@ void format_storage(char *json, size_t size, uint64_t used, uint64_t total)
 esp_err_t handle_frame_storage(httpd_req_t *request)
 {
     const FrameTransfer transfer;
-    size_t flash_total = artifacts_capacity();
-    size_t flash_used = 0;
-    if (flash_total != 0) {
-        for (const auto &slot : kSlots) {
-            size_t size;
-            const esp_err_t err = artifacts_frame_size(slot.inbox, &size);
-            if (err == ESP_OK) {
-                flash_used += size;
-            } else if (err != ESP_ERR_NOT_FOUND) {
-                flash_total = 0;
-                break;
-            }
-        }
-    }
-
     uint64_t sd_used = 0, sd_total = 0;
     if (board_sd_storage(sd_used, sd_total) != ESP_OK) {
         sd_total = 0;
     }
-    char flash[80], sd[80], json[192];
-    format_storage(flash, sizeof(flash), flash_used, flash_total);
+    char sd[80], json[192];
     format_storage(sd, sizeof(sd), sd_used, sd_total);
-    snprintf(json, sizeof(json), "{\"artifacts\":%s,\"sd\":%s}", flash, sd);
+    snprintf(json, sizeof(json), "{\"artifacts\":null,\"sd\":%s}", sd);
     httpd_resp_set_type(request, "application/json");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
     return httpd_resp_sendstr(request, json);
@@ -597,9 +485,8 @@ esp_err_t handle_frame_download(httpd_req_t *request)
         return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "需要有效的 source 和 id");
     }
     const FrameTransfer transfer;
-    frame_reader reader{source, 0, false};
-    const bool from_sd = source == frame_source::sd;
-    esp_err_t err = open_frame(reader, id);
+    size_t frame_bytes;
+    esp_err_t err = board_sd_browse_open(id, frame_bytes);
     if (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_ARG) {
         return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "画面不存在");
     }
@@ -610,11 +497,10 @@ esp_err_t handle_frame_download(httpd_req_t *request)
     const TransferLight transfer_light(request);
     httpd_resp_set_type(request, "application/octet-stream");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
-    for (size_t offset = 0; offset < reader.size;) {
-        const size_t remaining = reader.size - offset;
+    for (size_t offset = 0; offset < frame_bytes;) {
+        const size_t remaining = frame_bytes - offset;
         const size_t count = remaining < sizeof(s_chunk) ? remaining : sizeof(s_chunk);
-        err = from_sd ? board_sd_browse_read(s_chunk, count)
-                      : artifacts_frame_read(reader.inbox, offset, s_chunk, count);
+        err = board_sd_browse_read(s_chunk, count);
         if (err != ESP_OK ||
             httpd_resp_send_chunk(request, reinterpret_cast<const char *>(s_chunk), count) != ESP_OK) {
             err = ESP_FAIL;
@@ -622,14 +508,13 @@ esp_err_t handle_frame_download(httpd_req_t *request)
         }
         offset += count;
     }
-    if (from_sd) board_sd_browse_close();
+    board_sd_browse_close();
     return err == ESP_OK ? httpd_resp_send_chunk(request, nullptr, 0) : ESP_FAIL;
 }
 
 /** @brief HTTP 任务复制请求，入队后把连接交给缩略图任务。 */
 struct thumbnail_request {
     httpd_req_t *http;
-    frame_source source;
     char id[BOARD_SD_FRAME_NAME_BYTES];
     uint8_t scale;
     transfer_light_t light;
@@ -641,13 +526,6 @@ QueueHandle_t s_thumb_queue;
 void send_thumbnail(const thumbnail_request &job)
 {
     const TransferLight transfer_light(job.light);
-    const bool from_sd = job.source == frame_source::sd;
-    const auto *slot = from_sd ? nullptr : find_slot(job.id);
-    if (!from_sd && slot == nullptr) {
-        httpd_resp_send_err(job.http, HTTPD_404_NOT_FOUND, "画面不存在");
-        return;
-    }
-
     auto *pixels = static_cast<uint8_t *>(heap_caps_malloc(2 * EPD_FRAME_PIXEL_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (pixels == nullptr) {
         httpd_resp_set_status(job.http, "503 Service Unavailable");
@@ -655,8 +533,7 @@ void send_thumbnail(const thumbnail_request &job)
         return;
     }
     uint8_t *scratch = pixels + EPD_FRAME_PIXEL_BYTES;
-    const esp_err_t err = from_sd ? board_sd_decode_frame(job.id, pixels, scratch)
-                                  : artifacts_decode_frame(slot->inbox, pixels, scratch);
+    const esp_err_t err = board_sd_decode_frame(job.id, pixels, scratch);
 
     // 解压完成后压缩输入已用完，将工作区复用为 RGB565 响应。
     if (err == ESP_ERR_NO_MEM) {
@@ -719,7 +596,7 @@ esp_err_t handle_frame_thumbnail(httpd_req_t *request)
         else if (strcmp(scale_text, "10") == 0) scale = 10;
         else return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "缩略图 scale 必须是 2、4 或 10");
     }
-    thumbnail_request job{nullptr, source, {}, scale, transfer_light_channel(request)};
+    thumbnail_request job{nullptr, {}, scale, transfer_light_channel(request)};
     if (strlen(id) >= sizeof(job.id)) {
         return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "画面不存在");
     }
@@ -751,9 +628,9 @@ esp_err_t handle_frame_display(httpd_req_t *request)
         return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "需要有效的 source 和 id，且请求体须为空");
     }
     const FrameTransfer transfer;
-    frame_reader reader{source, 0, false};
-    const esp_err_t err = open_frame(reader, id);
-    if (source == frame_source::sd && err == ESP_OK) board_sd_browse_close();
+    size_t bytes;
+    const esp_err_t err = board_sd_browse_open(id, bytes);
+    if (err == ESP_OK) board_sd_browse_close();
     if (err == ESP_ERR_INVALID_ARG) {
         return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "帧文件名非法");
     }
@@ -763,8 +640,7 @@ esp_err_t handle_frame_display(httpd_req_t *request)
     if (err != ESP_OK) {
         return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "无法读取画面");
     }
-    const display_cmd cmd = source == frame_source::sd ? display_cmd::pick_sd
-                          : reader.inbox ? display_cmd::pick_inbox : display_cmd::pick_boot;
+    const display_cmd cmd = display_cmd::pick_sd;
     httpd_resp_set_type(request, "text/plain; charset=utf-8");
     if (app_post_display(cmd, id) != ESP_OK) {
         httpd_resp_set_status(request, "503 Service Unavailable");
@@ -774,7 +650,7 @@ esp_err_t handle_frame_display(httpd_req_t *request)
     return httpd_resp_sendstr(request, "画面刷新已排队\n");
 }
 
-/** @brief DELETE /frame 仅删除 SD 根目录帧或上传槽原件，显示任务不入队。 */
+/** @brief 删除 SD 根目录帧，保留屏幕当前画面。 */
 esp_err_t handle_frame_delete(httpd_req_t *request)
 {
     encoded_id id;
@@ -783,29 +659,10 @@ esp_err_t handle_frame_delete(httpd_req_t *request)
         return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "需要有效的 source 和 id，且请求体须为空");
     }
     const FrameTransfer transfer;
-    esp_err_t err;
-    if (source == frame_source::sd) {
-        // 防止同名文件删除后重新上传，导致队列中的旧 ID 读到另一帧。
-        if (app_storage_transfer_pending(false)) {
-            return send_text(request, "409 Conflict", "SD 卡有上传画面正在等待送屏\n");
-        }
-        err = board_sd_delete_frame(id);
-    } else {
-        const auto *slot = find_slot(id);
-        if (slot == nullptr) {
-            return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "画面不存在");
-        }
-        if (!slot->inbox) {
-            return httpd_resp_send_err(request, HTTPD_403_FORBIDDEN, "开机画面受保护");
-        }
-        if (app_storage_transfer_pending(true)) {
-            return send_text(request, "409 Conflict", "上一张上传画面仍在等待送屏\n");
-        }
-        size_t size;
-        // HTTP 服务串行处理上传和删除，擦除与后台解码由 artifacts 锁互斥。
-        err = artifacts_frame_size(true, &size);
-        if (err == ESP_OK) err = artifacts_inbox_discard();
+    if (app_storage_transfer_pending()) {
+        return send_text(request, "409 Conflict", "SD 卡有上传画面正在等待送屏\n");
     }
+    const esp_err_t err = board_sd_delete_frame(id);
 
     switch (err) {
     case ESP_OK:
@@ -834,7 +691,6 @@ esp_err_t app_register_frame_browse()
         {.uri = "/frames", .method = HTTP_GET, .handler = handle_frame_list, .user_ctx = nullptr},
         {.uri = "/frames/storage", .method = HTTP_GET, .handler = handle_frame_storage, .user_ctx = nullptr},
         {.uri = "/frame", .method = HTTP_GET, .handler = handle_frame_download, .user_ctx = nullptr},
-        {.uri = "/frame", .method = HTTP_POST, .handler = handle_frame_upload, .user_ctx = nullptr},
         {.uri = "/frame", .method = HTTP_DELETE, .handler = handle_frame_delete, .user_ctx = nullptr},
         {.uri = "/frame/transfer", .method = HTTP_POST, .handler = handle_transfer_upload, .user_ctx = nullptr},
         {.uri = "/frame/transfer", .method = HTTP_GET, .handler = handle_transfer_status, .user_ctx = nullptr},

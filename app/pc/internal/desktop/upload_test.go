@@ -31,45 +31,25 @@ func TestUploadStorageChoosesAvailableTarget(t *testing.T) {
 	defer p.close()
 
 	p.storageResults <- uploadStorageResult{probe: old, sdAvailable: true}
-	if u.applyPendingResults() || p.target() != frame.Flash || p.probe == nil {
+	if u.applyPendingResults() || p.sdAvailable || p.probe == nil {
 		t.Fatal("过期容量结果不能选择 SD 卡或结束当前探测")
 	}
 	p.storageResults <- uploadStorageResult{probe: p.probe, sdAvailable: true}
-	if !u.applyPendingResults() || p.target() != frame.SD || p.probe != nil {
+	if !u.applyPendingResults() || !p.sdAvailable || p.probe != nil {
 		t.Fatal("已挂载 SD 卡时应默认选择 SD 卡")
 	}
 
-	u.enterOffline()
-	u.setSession(testWiFiSession(t, "frame"))
-	u.entry = entryWiFi
-	u.wifiAddress = "frame"
-	u.hostEditor.SetText("frame")
-	p.flashButton.Click()
-	var ops op.Ops
-	u.uploadLayout(layout.Context{Ops: &ops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
-		Constraints: layout.Exact(image.Pt(216, 116))})
-	if p.target() != frame.Flash {
-		t.Fatal("应允许从 SD 卡切换到 Flash")
-	}
-	p.probe, p.cancelProbe = context.WithCancel(context.Background())
-	p.storageResults <- uploadStorageResult{probe: p.probe, sdAvailable: true}
-	u.applyPendingResults()
-	if p.target() != frame.Flash {
-		t.Fatal("重检同一相框应保留手动选择")
-	}
-
-	p.preferFlash = false
 	p.probe, p.cancelProbe = context.WithCancel(context.Background())
 	p.storageResults <- uploadStorageResult{probe: p.probe}
 	u.applyPendingResults()
-	if p.target() != frame.Flash || p.probeFailed {
-		t.Fatal("没有挂载 SD 卡时应默认选择 Flash")
+	if p.sdAvailable || p.probeFailed {
+		t.Fatal("没有挂载 SD 卡时禁用上传")
 	}
 	p.probe, p.cancelProbe = context.WithCancel(context.Background())
 	p.storageResults <- uploadStorageResult{probe: p.probe, err: errors.New("设备离线")}
 	u.applyPendingResults()
-	if p.target() != frame.Flash || !p.probeFailed {
-		t.Fatal("探测失败时应提供重试和 Flash")
+	if p.sdAvailable || !p.probeFailed {
+		t.Fatal("探测失败时只可重试")
 	}
 }
 
@@ -134,7 +114,6 @@ func TestUploadControlsFitMinimumWindow(t *testing.T) {
 	}
 	draw()
 	buttons := map[string]*widget.Clickable{
-		"Flash": &u.upload.flashButton, "SD 卡": &u.upload.sdButton,
 		"上传到相框": &u.upload.sendButton, "导出帧文件": &u.exportButton,
 	}
 	points := make(map[string]image.Point)

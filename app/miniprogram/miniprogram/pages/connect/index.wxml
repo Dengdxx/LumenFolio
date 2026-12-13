@@ -70,7 +70,7 @@
         <view class="bento-tag">图库</view>
       </view>
       <view class="bento-body">
-        <view class="bento-time">{{connected ? '查看或切换画面' : 'Flash 与 SD 卡'}}</view>
+        <view class="bento-time">{{connected ? '查看或切换画面' : 'SD 卡画面'}}</view>
         <view class="bento-name">板端图库</view>
       </view>
     </view>

@@ -85,13 +85,13 @@ func (u *ui) chooseOTAFirmware() {
 // readOTAFirmware 按当前应用槽的容量限制文件快照，设备仍在升级前检查实际槽容量。
 func readOTAFirmware(file io.ReadCloser) (otaFirmware, error) {
 	defer file.Close()
-	const maxSize = 0x180000
+	const maxSize = 0x400000
 	data, err := io.ReadAll(io.LimitReader(file, maxSize+1))
 	if err != nil {
 		return otaFirmware{}, err
 	}
 	if len(data) > maxSize {
-		return otaFirmware{}, errors.New("应用镜像超过 1.5 MiB")
+		return otaFirmware{}, errors.New("应用镜像超过 4 MiB")
 	}
 	version, err := frameclient.InspectFirmware(data)
 	if err != nil {

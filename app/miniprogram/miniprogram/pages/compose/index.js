@@ -57,7 +57,6 @@ Page({
     algorithm: 0,
     algorithms: ALGORITHMS,
     inks: INKS,
-    target: "artifacts",
     sdMounted: false,
     progress: "",
     percent: -1,
@@ -77,13 +76,16 @@ Page({
   onShow() {
     const session = workspace.current()
     this.setData({ connected: Boolean(session), label: session ? session.label() : "离线" })
+    this.setData({ sdMounted: false })
     if (session) this.detectStorage()
   },
 
   async detectStorage() {
     try {
-      const storage = await workspace.current().storage()
-      this.setData({ sdMounted: storage.sdMounted, target: storage.sdMounted ? "sd" : "artifacts" })
+      const session = workspace.current()
+      const storage = await session.storage()
+      if (session !== workspace.current()) return
+      this.setData({ sdMounted: storage.sdMounted })
     } catch (error) {
       this.setData({ error: error.message })
     }
@@ -159,12 +161,6 @@ Page({
     this.crop.oy = 0
     this.crop.angle = 0
     this.afterCropChange()
-  },
-
-  chooseTarget(event) {
-    const target = event.currentTarget.dataset.target
-    if (target === "sd" && !this.data.sdMounted) return
-    this.setData({ target })
   },
 
   touchStart(event) {
@@ -273,7 +269,7 @@ Page({
       const transportHint = session.link.kind === "bluetooth" ? " · 蓝牙较慢，建议改用 Wi-Fi" : ""
       this.setData({ percent: 70, progress: "正在上传 0% · 正在估算剩余时间" })
       await yieldToPage()
-      const message = await session.uploadFrame(frame, this.data.target, fileName(this.data.picture), (sent, total) => {
+      const message = await session.uploadFrame(frame, "sd", fileName(this.data.picture), (sent, total) => {
         const fraction = Math.max(0, Math.min(1, total > 0 ? sent / total : 0))
         const uploaded = Math.min(99, Math.floor(fraction * 100))
         const seconds = (Date.now() - started) / 1000

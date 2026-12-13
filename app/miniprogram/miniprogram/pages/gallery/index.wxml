@@ -4,53 +4,23 @@
   <view class="hero-header">
     <view class="grow">
       <view class="hero-title">相框图库</view>
-      <view class="hero-subtitle">浏览与点选 Flash 及 SD 卡中的六色画面</view>
+      <view class="hero-subtitle">浏览与点选 SD 卡中的六色画面</view>
     </view>
   </view>
 
   <view class="panel-card empty-card" wx:if="{{!connected}}">
     <view class="line-icon icon-sparkles"></view>
     <view class="heading">尚未连接相框</view>
-    <view class="muted">先通过 Wi-Fi 或蓝牙连接相框，即可查看 Flash、SD 卡容量与设备画面。</view>
+    <view class="muted">先通过 Wi-Fi 或蓝牙连接相框，即可查看 SD 卡容量与设备画面。</view>
     <button class="primary" bindtap="goConnect">前往连接相框</button>
   </view>
 
   <block wx:if="{{connected}}">
-  <view class="bento-grid">
-    <view
-      class="bento-tile compact tone-mint {{source === 'artifacts' ? 'active-tile' : ''}}"
-      hover-class="tap-pressed"
-      hover-stay-time="110"
-      data-source="artifacts"
-      bindtap="switchSource"
-    >
-      <view class="bento-top">
-        <view class="line-icon icon-flash"></view>
-        <view class="bento-tag">{{source === 'artifacts' ? '当前' : '切换'}}</view>
-      </view>
-      <view class="bento-body">
-        <view class="bento-time">内置存储</view>
-        <view class="bento-name">Flash 空间</view>
-        <view class="bento-sub">{{flash || '读取中…'}}</view>
-      </view>
-    </view>
-
-    <view
-      class="bento-tile compact tone-yellow {{source === 'sd' ? 'active-tile' : ''}}"
-      hover-class="tap-pressed"
-      hover-stay-time="110"
-      data-source="sd"
-      bindtap="switchSource"
-    >
-      <view class="bento-top">
-        <view class="line-icon icon-sd"></view>
-        <view class="bento-tag">{{source === 'sd' ? '当前' : '切换'}}</view>
-      </view>
-      <view class="bento-body">
-        <view class="bento-time">外置存储</view>
-        <view class="bento-name">SD 存储卡</view>
-        <view class="bento-sub">{{sd || '读取中…'}}</view>
-      </view>
+  <view class="task-bar tone-yellow">
+    <view class="check-circle solid"><view class="line-icon sm icon-sd"></view></view>
+    <view class="task-content">
+      <view class="task-meta">SD 存储卡</view>
+      <view class="task-title">{{sd || '读取中…'}}</view>
     </view>
   </view>
 
@@ -88,7 +58,7 @@
   </view>
 
   <view class="section-head">
-    <view class="section-title">{{source === 'sd' ? 'SD 卡画面清单' : 'Flash 槽位画面'}}</view>
+    <view class="section-title">SD 卡画面清单</view>
     <view class="section-meta">共 {{pictures.length}} 项</view>
   </view>
 
@@ -106,7 +76,7 @@
         <view class="line-icon sm {{selected === item.id ? 'icon-check' : 'icon-crop'}}"></view>
       </view>
       <view class="task-content">
-        <view class="task-meta">{{source === 'sd' ? 'SD 根目录帧文件' : (item.id === 'boot' ? '出厂开机画面 · 受保护' : 'Flash 最近上传槽')}}</view>
+        <view class="task-meta">SD 卡照片</view>
         <view class="task-title">{{item.name}}</view>
       </view>
       <view class="task-pill">{{selected === item.id ? '当前选择' : '预览'}}</view>

@@ -14,7 +14,7 @@
  */
 
 /** @brief 屏幕动作。按键与控制台都投到这里，由显示任务串行执行。 */
-enum class display_cmd { refresh, next, prev, factory, inbox, pick_boot, pick_inbox, pick_sd };
+enum class display_cmd { refresh, next, prev, pick_sd };
 
 /**
  * @brief 把一条屏幕动作投给显示任务。
@@ -34,7 +34,7 @@ uint32_t app_post_transfer_display(display_cmd cmd, const char *sd_name);
 bool app_display_transfer_status(uint32_t id, const char *&stage, const char *&message);
 
 /** @brief 该存储来源仍有待送屏的上传帧。HTTP 修改原件前查询以保护关联 ID。 */
-bool app_storage_transfer_pending(bool inbox);
+bool app_storage_transfer_pending();
 
 /**
  * @brief 请求立即进入深度睡眠。

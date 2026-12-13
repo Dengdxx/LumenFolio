@@ -51,7 +51,6 @@ internal enum class EntryMode { GATE, WIFI, BLUETOOTH, OFFLINE }
 
 internal enum class FrameDestination(val source: String, val label: String) {
     SD("sd", "SD 卡"),
-    FLASH("artifacts", "Flash artifacts"),
 }
 
 internal data class FrameUploadProgress(val stage: String, val percent: Int, val message: String)
@@ -342,7 +341,7 @@ internal class FrameUploadViewModel(application: Application) : AndroidViewModel
         currentCoroutineContext().ensureActive()
         if (device === session) identityNotice = null
         if (device === session && !manualDestination) {
-            uploadDestination = if (sdAvailable) FrameDestination.SD else FrameDestination.FLASH
+            uploadDestination = if (sdAvailable) FrameDestination.SD else null
         }
     }
 
@@ -435,7 +434,7 @@ internal class FrameUploadViewModel(application: Application) : AndroidViewModel
                     ?.use { if (it.moveToFirst()) it.getString(0) else null }
                     ?: "已选择的固件"
                 // 按应用槽上限读取一个额外字节，以识别过大的文件，避免把任意文件全部读进内存。
-                val buffer = ByteArray(0x180000 + 1)
+                val buffer = ByteArray(0x400000 + 1)
                 val length = contentResolver.openInputStream(uri)?.use { input ->
                     var offset = 0
                     while (offset < buffer.size) {
@@ -445,7 +444,7 @@ internal class FrameUploadViewModel(application: Application) : AndroidViewModel
                     }
                     offset
                 } ?: throw IOException("无法读取选中的固件")
-                if (length == buffer.size) throw IOException("固件超过 1.5 MiB 应用槽容量")
+                if (length == buffer.size) throw IOException("固件超过 4 MiB 应用槽容量")
                 val bytes = buffer.copyOf(length)
                 SelectedFirmware(name, Mobilepanel.inspectFirmware(bytes), bytes)
             }
