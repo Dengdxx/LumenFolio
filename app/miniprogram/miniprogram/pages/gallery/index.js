@@ -13,7 +13,6 @@ Page({
     preview: "",
     previewLoading: false,
     previewError: "",
-    canPreview: false,
     busy: false,
     orderBusy: false,
     dragPressedIndex: -1,
@@ -33,7 +32,6 @@ Page({
         preview: "",
         previewLoading: false,
         previewError: "",
-        canPreview: false,
         orderBusy: false,
         dragPressedIndex: -1,
         draggingIndex: -1,
@@ -41,13 +39,7 @@ Page({
       })
       return
     }
-    const canPreview = session.link.kind !== "bluetooth"
-    if (!canPreview) {
-      removeFile(this.thumbPath)
-      this.thumbPath = ""
-      this.setData({ preview: "", previewLoading: false, selected: "" })
-    }
-    this.setData({ connected: true, canPreview })
+    this.setData({ connected: true, selected: "", preview: "" })
     this.refresh()
   },
 
@@ -295,10 +287,6 @@ Page({
     this.setData({ rule: picture && picture.rule })
     const request = (this.previewRequest || 0) + 1
     this.previewRequest = request
-    if (!this.data.canPreview) {
-      this.setData({ selected: id, preview: "", previewLoading: false, previewError: "", error: "" })
-      return
-    }
     this.setData({ selected: id, preview: "", previewLoading: true, previewError: "", error: "" })
     try {
       const scale = 2

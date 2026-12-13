@@ -39,6 +39,7 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
+#include "esp_pm.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -108,7 +109,8 @@ void transfer_refresh_started(void *context)
 RTC_DATA_ATTR int s_frame_index;
 
 // 是否接着充电器。power_task 每 30 s 写一次，display_task 读，单字节不加锁。
-bool s_plugged;
+std::atomic<bool> s_plugged;
+std::atomic<bool> s_low_battery;
 
 /** @brief 显示任务发布的状态，供电源守护与命令入口读取。 */
 enum class display_state { starting, idle, busy, dead };
@@ -194,6 +196,7 @@ void power_task(void *)
                 last_percent = sample.percent;
             }
             led_state_set(LED_STATE_CHARGING, plugged);
+            s_low_battery = sample.percent <= 10;
             s_plugged = plugged;
             last_charge = sample.charge;
 
@@ -363,33 +366,50 @@ uint32_t active_idle_timeout_ms()
  */
 void power_guard_task(void *)
 {
+    bool was_powered = true;
+#if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
+    esp_pm_lock_handle_t awake = nullptr;
+    bool sleeping = false;
+    if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "frame", &awake) == ESP_OK) {
+        esp_pm_lock_acquire(awake);
+        esp_pm_config_t config = {};
+        config.max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
+        config.min_freq_mhz = 40;
+        config.light_sleep_enable = true;
+        if (esp_pm_configure(&config) != ESP_OK) awake = nullptr;
+    }
+#endif
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
 
-        if (s_sleep_requested && !weather_busy() && !s_frame_transfer_busy && s_display_state != display_state::busy) {
-            ESP_LOGI(kTag, "收到睡眠请求");
-            enter_deep_sleep();
+        otaStatus_t status = {};
+        otaUpdateGetStatus(&status);
+        const bool busy = weather_busy() || s_frame_transfer_busy || s_display_state != display_state::idle ||
+                          status.phase != otaIdle || app_storage_transfer_pending();
+        const bool powered = s_plugged || usb_serial_jtag_is_connected();
+        if (powered && !was_powered) board_wifi_start_sta();
+        was_powered = powered;
+        if (!powered && !busy) board_wifi_stop(true);
+        if (s_sleep_requested && !busy) enter_deep_sleep();
+#if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
+        // 被动广播不刷新活跃计时，真实交互和接入 USB 后恢复全速。
+        const bool standby = awake && !powered && !busy && !s_sleep_hold && !s_low_battery &&
+                             board_wifi_standby() && board_ble_has_bonds() && !board_ble_active();
+        if (sleeping != standby) {
+            if (standby) esp_pm_lock_release(awake);
+            else esp_pm_lock_acquire(awake);
+            sleeping = standby;
         }
+        if (standby) continue;
+#endif
         if (board_ble_active()) {
             s_interactive_wake.store(true);
         }
-        // 带 VBUS 的线由 s_plugged 拦住。再看枚举，只为不供电的烧录线：它只有
-        // D+/D-，TP4056 一直报未接充电。这是台面特例，一般不会遇到。
-        if (s_sleep_hold || s_plugged || s_frame_transfer_busy || weather_busy() || usb_serial_jtag_is_connected() ||
-            board_ble_active() || gpio_get_level(lumenfolio::board::kKey3) == 0 ||
-            s_display_state == display_state::busy) {
-            continue;
-        }
+        if (s_sleep_hold || powered || busy || board_ble_active() || !gpio_get_level(lumenfolio::board::kKey3)) continue;
         const uint32_t timeout_ms = active_idle_timeout_ms();
         if (esp_timer_get_time() - s_idle_since_us < static_cast<int64_t>(timeout_ms) * 1000) {
             continue;
         }
-        otaStatus_t status = {};
-        otaUpdateGetStatus(&status);
-        if (status.phase != otaIdle) {
-            continue;  // 传固件时睡着会中断，留到下次空闲再睡
-        }
-
         ESP_LOGI(kTag, "空闲 %u ms 且未接充电器，进入深度睡眠", static_cast<unsigned>(timeout_ms));
         enter_deep_sleep();
     }
@@ -586,7 +606,7 @@ void display_task(void *)
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
-        while (xQueueReceive(s_cmds, &request, pdMS_TO_TICKS(20)) == pdTRUE) {
+        while (xQueueReceive(s_cmds, &request, pdMS_TO_TICKS(woke ? 20 : 100)) == pdTRUE) {
             woke = true;
             if (request.cmd != display_cmd::refresh || !s_wake.timer) {
                 s_interactive_wake.store(true);
@@ -778,6 +798,7 @@ void app_frame_transfer_begin()
 void app_frame_transfer_end()
 {
     s_idle_since_us = esp_timer_get_time();
+    board_wifi_touch();
     s_frame_transfer_busy = false;
 }
 

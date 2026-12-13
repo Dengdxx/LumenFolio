@@ -44,6 +44,11 @@
       bindinput="editWifiPassword"
       disabled="{{wifiBusy}}"
     />
+    <view class="row-between" wx:if="{{wifi && wifi.standby != null}}">
+      <view class="row"><view class="line-icon sm icon-bluetooth"></view><view class="heading">电池供电时随时连接</view></view>
+      <switch color="#249970" checked="{{wifi.standby}}" disabled="{{wifiBusy}}" bindchange="changeStandby" />
+    </view>
+    <view class="muted">开启后保持低频蓝牙广播。关闭时空闲两分钟深睡，短按重刷键可唤醒。</view>
     <view class="muted">只支持 2.4GHz。保存后相框会自动重连；手机也要连到同一 Wi-Fi，才能用 Wi-Fi 上传整帧。</view>
     <view class="error-banner" wx:if="{{wifiError}}">{{wifiError}}</view>
     <view class="notice-banner" wx:if="{{wifiMessage}}">{{wifiMessage}}</view>
@@ -57,16 +62,7 @@
       </view>
       <view class="task-pill">保存</view>
     </button>
-    <button class="task-bar tone-blue" wx:if="{{wifi && wifi.connected && wifi.ip}}" bindtap="switchToWifi" disabled="{{wifiBusy || busy}}">
-      <view class="check-circle solid">
-        <view class="line-icon sm icon-wifi"></view>
-      </view>
-      <view class="task-content">
-        <view class="task-meta">无需再输入 IP 或端口</view>
-        <view class="task-title">切换到 Wi-Fi {{wifi.ip}}</view>
-      </view>
-      <view class="task-pill">切换</view>
-    </button>
+
   </view>
 
   <view class="panel-card empty-card stack" wx:elif="{{connectionKind === 'wifi'}}">

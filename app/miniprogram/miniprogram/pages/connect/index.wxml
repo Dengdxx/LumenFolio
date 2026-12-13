@@ -4,7 +4,7 @@
   <view class="hero-header">
     <view class="grow">
       <view class="hero-title">连接你的相框</view>
-      <view class="hero-subtitle">六色电子纸相框 · 选择连接方式或离线取景</view>
+      <view class="hero-subtitle">六色电子纸相框 · 自动选择传输方式</view>
     </view>
   </view>
 
@@ -31,14 +31,14 @@
   </button>
 
   <view class="bento-grid">
-    <view class="bento-tile tone-blue {{step === 'bluetooth' ? 'active-tile' : ''}}" hover-class="tap-pressed" hover-stay-time="110" data-step="bluetooth" bindtap="choose">
+    <view class="bento-tile tone-blue {{step === 'bluetooth' ? 'active-tile' : ''}}" hover-class="tap-pressed" hover-stay-time="110" bindtap="quickConnect">
       <view class="bento-top">
         <view class="line-icon icon-bluetooth"></view>
-        <view class="bento-tag">免配网</view>
+        <view class="bento-tag">自动</view>
       </view>
       <view class="bento-body">
-        <view class="bento-time">无需同一网络</view>
-        <view class="bento-name">蓝牙连接</view>
+        <view class="bento-time">蓝牙 · Wi-Fi</view>
+        <view class="bento-name">{{busy ? '正在连接…' : '一键连接'}}</view>
       </view>
     </view>
 
@@ -127,6 +127,7 @@
           </button>
         </view>
         <view class="muted">{{message}}</view>
+        <button class="pill-action" data-step="wifi" bindtap="choose" disabled="{{busy}}">手动输入局域网地址</button>
 
         <scroll-view class="sheet-list" scroll-y wx:if="{{devices.length > 0}}">
           <view class="task-list">
@@ -195,16 +196,12 @@
           bindkeyboardheightchange="onKeyboardHeight"
           disabled="{{wifiBusy}}"
         />
-        <view class="muted">保存后把手机也连到同一个 Wi-Fi，再到“Wi-Fi 连接”里填相框的新 IP。</view>
+        <view class="muted">手机与相框在同一局域网时，传图自动使用 Wi-Fi。</view>
         <view class="error-banner" wx:if="{{wifiError}}">{{wifiError}}</view>
         <view class="notice-banner" wx:if="{{wifiMessage}}">{{wifiMessage}}</view>
         <button class="sheet-primary tone-blue" bindtap="saveDeviceWifi" disabled="{{wifiBusy || !wifiSsid}}">
           <view class="line-icon sm icon-check"></view>
           <text>{{wifiBusy ? '正在保存…' : '保存并连接'}}</text>
-        </button>
-        <button class="sheet-primary tone-mint" wx:if="{{wifi && wifi.connected && wifi.ip}}" bindtap="switchDeviceWifi" disabled="{{wifiBusy}}">
-          <view class="line-icon sm icon-wifi"></view>
-          <text>切换到 Wi-Fi {{wifi.ip}}</text>
         </button>
       </block>
     </view>

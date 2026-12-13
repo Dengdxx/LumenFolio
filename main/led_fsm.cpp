@@ -244,8 +244,7 @@ void play(const event_item &item)
     case LED_EV_WIFI_CONNECTED:
     case LED_EV_DONE:
     case LED_EV_TIMEOUT: {
-        const color c = item.event == LED_EV_BLE_CONNECTED ? kBlue
-                      : item.event == LED_EV_WIFI_CONNECTED ? kCyan
+        const color c = (item.event == LED_EV_BLE_CONNECTED || item.event == LED_EV_WIFI_CONNECTED) ? kWhite
                       : item.event == LED_EV_DONE ? kGreen
                       : kRed;
         fade_to(c, kEventFadeMs);
@@ -292,7 +291,7 @@ void fsm_task(void *)
             beat(state);
         } else {
             if (fade_to(kOff, kSteadyFadeMs, true, false)) {
-                vTaskDelay(pdMS_TO_TICKS(kTickMs));
+                xQueuePeek(s_queue, &item, pdMS_TO_TICKS(100));
             }
         }
     }

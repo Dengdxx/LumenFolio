@@ -83,21 +83,21 @@ void key_task(void *)
         pressed_at[i] = now0;
     }
 
-    // 从 KEY3 唤醒时，按下沿发生在任务启动之前。若已经松手，补一次短按；
-    // 若还按着，就从现在开始计长按，松手时再补短按。
-    if (s_aux_wake && !stable[kAuxIndex]) {
-        post_event(BOARD_KEY_AUX);
-    }
+    // 深睡时 KEY3 短按只唤醒通信，持续按住仍可配对。
+    bool wake_press = s_aux_wake && stable[kAuxIndex];
 
     constexpr TickType_t stable_ticks = pdMS_TO_TICKS(kStableMs);
     constexpr TickType_t long_ticks = pdMS_TO_TICKS(kAuxLongPressMs);
 
+    bool tracking = true;
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(kScanMs));
+        vTaskDelay(pdMS_TO_TICKS(tracking ? kScanMs : 40));
+        tracking = false;
         const TickType_t now = xTaskGetTickCount();
 
         for (size_t i = 0; i < kKeyCount; ++i) {
             const bool raw = gpio_get_level(kRoutes[i].pin) == 0;
+            tracking |= raw || stable[i];
             if (raw != candidate[i]) {
                 candidate[i] = raw;
                 changed_at[i] = now;
@@ -117,6 +117,8 @@ void key_task(void *)
                                      s_locked ? "刷新锁" : "冷却窗");
                         }
                     }
+                } else if (kRoutes[i].key == BOARD_KEY_AUX && wake_press) {
+                    wake_press = false;
                 } else if (kRoutes[i].key == BOARD_KEY_AUX && !long_fired[i]) {
                     ESP_LOGI(kTag, "%s 短按", kRoutes[i].name);
                     post_event(BOARD_KEY_AUX);

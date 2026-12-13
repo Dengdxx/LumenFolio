@@ -42,7 +42,6 @@ esp_err_t board_led_init(void)
 
     rmt_copy_encoder_config_t copy = {};
     ESP_RETURN_ON_ERROR(rmt_new_copy_encoder(&copy, &s_copy_encoder), kTag, "WS2812 编码器");
-    ESP_RETURN_ON_ERROR(rmt_enable(s_channel), kTag, "RMT 使能");
 
     return board_led_set(0, 0, 0);
 }
@@ -73,7 +72,10 @@ esp_err_t board_led_set(uint8_t red, uint8_t green, uint8_t blue)
     rmt_transmit_config_t transmit = {};
     transmit.loop_count = 0;
     transmit.flags.eot_level = 0;
-    ESP_RETURN_ON_ERROR(rmt_transmit(s_channel, s_copy_encoder, s_symbols, sizeof(s_symbols), &transmit),
-                        kTag, "发送");
-    return rmt_tx_wait_all_done(s_channel, 1000);
+    // RMT 使能期间持有 APB 频率锁，空闲时释放，允许自动浅睡。
+    ESP_RETURN_ON_ERROR(rmt_enable(s_channel), kTag, "RMT 使能");
+    esp_err_t result = rmt_transmit(s_channel, s_copy_encoder, s_symbols, sizeof(s_symbols), &transmit);
+    if (result == ESP_OK) result = rmt_tx_wait_all_done(s_channel, 1000);
+    const esp_err_t disabled = rmt_disable(s_channel);
+    return result == ESP_OK ? disabled : result;
 }

@@ -140,6 +140,7 @@ class FrameLink {
   }
 
   async ensureConnected() {
+    if (this.closed) throw new Error("蓝牙会话已关闭")
     if (this.connected && this.writeId) return
     console.log("[ble] open adapter")
     await withTimeout(
@@ -148,7 +149,9 @@ class FrameLink {
       "打开手机蓝牙超时",
     )
     if (!this.onState) {
-      this.onState = (result) => console.log("[ble] link", result.connected ? "connected" : "disconnected", result.deviceId)
+      this.onState = (result) => {
+        if (result.deviceId === this.deviceId && !result.connected) this.connected = false
+      }
       wx.onBLEConnectionStateChange(this.onState)
     }
     console.log("[ble] connect", this.deviceId)

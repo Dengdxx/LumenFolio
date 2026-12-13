@@ -1,7 +1,7 @@
 const { FrameSession, rememberAddress, rememberedAddress } = require("../../frame/session")
 const { watchFrames } = require("../../frame/link")
 const workspace = require("../../frame/workspace")
-const { wifiSummary, wifiFailure, validationError, pollWifi, activateWifi } = require("../../frame/wifi")
+const { wifiSummary, wifiFailure, validationError, pollWifi } = require("../../frame/wifi")
 
 function targetLabel(value) {
   const trimmed = String(value || "").trim()
@@ -38,6 +38,7 @@ Page({
   },
 
   onShow() {
+    this.hidden = false
     const current = workspace.current()
     const currentKind = current && current.link.kind === "bluetooth" ? "bluetooth" : ""
     this.setData({
@@ -46,6 +47,49 @@ Page({
       currentKind,
     })
     if (currentKind) this.loadDeviceWifi()
+    if (!current && !this.attempted && wx.getStorageSync("lastFrame")) this.quickConnect()
+  },
+
+  /** 同一台相框先尝试已绑定的系统设备，失败后再验证上次的局域网地址。 */
+  async quickConnect() {
+    if (this.data.busy) return
+    this.attempted = true
+    this.stopWatch()
+    this.setData({ busy: true, error: "", message: "正在连接…" })
+    const saved = wx.getStorageSync("lastFrame") || {}
+    const address = rememberedAddress()
+    const targets = []
+    const current = workspace.current()
+    if (current) targets.push(() => current)
+    if (saved.deviceId && (!current || current.link.kind !== "bluetooth")) targets.push(() => FrameSession.bluetooth(saved))
+    if (saved.identity && address && (!current || current.link.kind !== "wifi")) targets.push(() => FrameSession.wifi(address))
+    try {
+      for (const create of targets) {
+        let next
+        try {
+          next = create()
+          const status = await next.status(3500)
+          if (saved.identity && status.identity !== saved.identity) throw new Error("设备不匹配")
+          if (this.hidden) {
+            if (next !== current) await next.close()
+            return
+          }
+          workspace.open(next)
+          this.setData({ connected: true, currentKind: next.link.kind, currentLabel: next.label(), step: "", message: "" })
+          if (next.link.kind === "bluetooth") this.loadDeviceWifi()
+          wx.showToast({ title: "相框已连接" })
+          return
+        } catch (error) {
+          if (next && next !== current) await next.close().catch(() => {})
+        }
+      }
+      if (this.hidden) return
+      workspace.close()
+      this.setData({ connected: false, currentKind: "", step: "bluetooth", message: "" })
+    } finally {
+      this.setData({ busy: false })
+    }
+    this.refresh()
   },
 
   choose(event) {
@@ -97,6 +141,7 @@ Page({
   },
 
   onHide() {
+    this.hidden = true
     this.wifiToken = (this.wifiToken || 0) + 1
     this.stopWatch()
     if (this.data.keyboardBottom) this.setData({ keyboardBottom: 0 })
@@ -169,18 +214,7 @@ Page({
       )
       if (token !== this.wifiToken) return
       if (status && status.connected) {
-        this.setData({
-          wifiError: "",
-          wifiMessage: `相框已连上 ${status.ssid}${status.ip ? " · " + status.ip : ""}，正在切换到 Wi-Fi…`,
-        })
-        try {
-          const next = await activateWifi(status.ip)
-          if (token !== this.wifiToken) return
-          this.setData({ connected: true, currentKind: "wifi", currentLabel: next.label(), step: "", wifiMessage: "" })
-          wx.showToast({ title: "已切换到 Wi-Fi", icon: "success" })
-        } catch (error) {
-          if (token === this.wifiToken) this.setData({ wifiMessage: "", wifiError: error.message })
-        }
+        this.setData({ wifiError: "", wifiMessage: `已连接 ${status.ssid}，传图时自动使用 Wi-Fi`, wifiPassword: "" })
         return
       }
       this.setData({
@@ -194,37 +228,20 @@ Page({
     }
   },
 
-  async switchDeviceWifi() {
-    const session = workspace.current()
-    const wifi = this.data.wifi
-    if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy) return
-    if (!wifi || !wifi.ip) {
-      this.setData({ wifiError: "相框还没有上报 Wi-Fi IP" })
-      return
-    }
-    const token = (this.wifiToken = (this.wifiToken || 0) + 1)
-    this.setData({ wifiBusy: true, wifiError: "", wifiMessage: "正在切换到 Wi-Fi…" })
-    try {
-      const next = await activateWifi(wifi.ip)
-      if (token !== this.wifiToken) return
-      this.setData({ connected: true, currentKind: "wifi", currentLabel: next.label(), step: "", wifiMessage: "" })
-      wx.showToast({ title: "已切换到 Wi-Fi", icon: "success" })
-    } catch (error) {
-      if (token === this.wifiToken) this.setData({ wifiMessage: "", wifiError: error.message })
-    } finally {
-      this.setData({ wifiBusy: false })
-    }
-  },
-
   async refresh() {
     this.stopWatch()
     this.pick = (this.pick || 0) + 1
-    this.setData({ devices: [], message: "正在查找相框。长按重刷键约两秒，只有一台时会直接进入。" })
+    this.setData({ error: "", devices: [], message: "正在查找相框。长按重刷键约两秒，只有一台时会直接进入。" })
     const watch = watchFrames((found) => {
       this.setData({ devices: found })
       if (found.length > 1) {
         this.pick += 1
         this.setData({ message: "找到多台相框，请选择一台。" })
+        return
+      }
+      const saved = wx.getStorageSync("lastFrame")
+      if (saved && saved.deviceId && saved.deviceId !== found[0].deviceId) {
+        this.setData({ message: "发现另一台相框，点击设备名称连接。" })
         return
       }
       this.connectBluetooth(found[0], this.pick)
@@ -233,15 +250,16 @@ Page({
     try {
       await watch.ready
       await new Promise((resolve) => {
+        this.finishWatch = resolve
         this.watchTimer = setTimeout(resolve, 8000)
       })
-      if (!this.data.devices.length) {
-        this.setData({ message: "没有找到相框。长按重刷键约两秒后再试。系统蓝牙还连着它时先断开，否则相框不会再广播。" })
+      if (this.watch === watch && !this.data.devices.length) {
+        this.setData({ message: "唤醒相框后重新查找。首次配对请长按重刷键两秒。" })
       }
     } catch (error) {
       this.setData({ error: bluetoothError(error) })
     } finally {
-      this.stopWatch()
+      if (this.watch === watch) this.stopWatch()
     }
   },
 
@@ -258,7 +276,7 @@ Page({
     try {
       session = FrameSession.bluetooth(device)
       await session.status()
-      if (pick !== this.pick) {
+      if (this.hidden || pick !== this.pick) {
         session.close()
         return
       }
@@ -277,6 +295,8 @@ Page({
   },
 
   stopWatch() {
+    if (this.finishWatch) this.finishWatch()
+    this.finishWatch = null
     clearTimeout(this.watchTimer)
     if (this.watch) this.watch.stop()
     this.watch = null

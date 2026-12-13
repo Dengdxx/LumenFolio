@@ -266,7 +266,6 @@ Page({
       if (token !== this.token) return
       const frame = dither.encode(indices)
       const started = Date.now()
-      const transportHint = session.link.kind === "bluetooth" ? " · 蓝牙较慢，建议改用 Wi-Fi" : ""
       this.setData({ percent: 70, progress: "正在上传 0% · 正在估算剩余时间" })
       await yieldToPage()
       const message = await session.uploadFrame(frame, "sd", fileName(this.data.picture), (sent, total) => {
@@ -280,7 +279,7 @@ Page({
         else remaining = " · 正在估算剩余时间"
         this.setData({
           percent: 70 + Math.floor(fraction * 29),
-          progress: `正在上传 ${uploaded}%${remaining}${transportHint}`,
+          progress: `正在上传 ${uploaded}%${remaining}`,
         })
       })
       this.setData({ percent: 100, progress: message || "已保存，屏幕还需要约 35 秒完成刷新" })

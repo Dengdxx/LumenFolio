@@ -1,7 +1,5 @@
 /** Wi-Fi 配网页共用的展示、校验和状态轮询。 */
 
-const { FrameSession } = require("./session")
-const workspace = require("./workspace")
 
 const WIFI_REASONS = {
   2: "认证超时",
@@ -93,26 +91,10 @@ async function pollWifi(session, onStatus, options = {}) {
   return null
 }
 
-/** 探测到相框的 Wi-Fi 地址后替换当前 BLE 会话；探测失败时保留 BLE。 */
-async function activateWifi(ip) {
-  const target = String(ip || "").trim()
-  if (!target) throw new Error("相框还没有上报 Wi-Fi IP")
-  const session = FrameSession.wifi(target)
-  try {
-    await session.status()
-  } catch (error) {
-    await session.close().catch(() => {})
-    throw new Error(`手机现在访问不到 ${target}，请先接入同一个 Wi-Fi 后重试`)
-  }
-  workspace.open(session)
-  return session
-}
-
 module.exports = {
   wifiSummary,
   wifiReasonLabel,
   wifiFailure,
   validationError,
   pollWifi,
-  activateWifi,
 }

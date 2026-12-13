@@ -49,8 +49,8 @@ class FrameSession {
     return this.link.close()
   }
 
-  async status() {
-    const response = await this.link.request("GET", "/ota/status")
+  async status(timeout) {
+    const response = await this.link.request("GET", "/ota/status", { timeout })
     if (response.status < 200 || response.status >= 300) throw fail(response.status, response.body, "读不到相框状态")
     const status = json(response.body)
     const reported = parseMac(status.id)
@@ -58,6 +58,8 @@ class FrameSession {
       const expected = identityFromBluetooth(this.link.deviceId)
       if (reported && expected && reported !== expected) throw new Error("连上了另一台相框")
     }
+    if (this.identity && this.identity !== reported) throw new Error("相框地址已变化，请重新连接")
+    this.identity = reported
     return { ...status, summary: formatStatus(status), identity: reported }
   }
 
@@ -69,6 +71,52 @@ class FrameSession {
     if (response.status === 403) throw new Error("只能通过蓝牙修改相框 Wi-Fi")
     if (response.status !== 200) throw fail(response.status, response.body, "读不到相框 Wi-Fi")
     return json(response.body)
+  }
+
+  /** BLE 保持控制权，只有数据传输会临时借用同一设备的局域网连接。 */
+  async wireless(form) {
+    const response = await this.link.request("POST", "/wifi", {
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Lumen-BLE": "1" },
+      body: textBytes(form),
+    })
+    if (response.status !== 200) throw fail(response.status, response.body, "请升级相框固件")
+    return json(response.body)
+  }
+
+  async prepareWifi() {
+    let wifi = await this.wifiStatus(3500)
+    if (!wifi.connected) wifi = await this.wireless("action=wake")
+    for (let i = 0; !wifi.connected && i < 12; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 700))
+      wifi = await this.wifiStatus(3000)
+    }
+    if (!wifi.connected || !wifi.ip || this.link.closed) throw new Error("相框 Wi-Fi 未就绪")
+    const next = FrameSession.wifi(wifi.ip)
+    const status = await next.status(3000)
+    if (!this.identity || this.identity !== status.identity) throw new Error("局域网设备与蓝牙相框不一致")
+    if (this.link.closed) throw new Error("连接已关闭")
+    rememberAddress(wifi.ip)
+    return next
+  }
+
+  /** 只在发送前降级，已发送的请求由回执判定结果，禁止跨通道重复提交。 */
+  async transport(preview = false) {
+    if (this.link.kind === "wifi") {
+      await this.status(3500)
+      return this
+    }
+    if (!this.preparing) this.preparing = this.prepareWifi().finally(() => { this.preparing = null })
+    try {
+      return await this.preparing
+    } catch (error) {
+      if (preview || this.link.closed) throw new Error("高清预览需要相框和手机在同一局域网")
+      const proceed = await new Promise((resolve) => wx.showModal({
+        title: "高速连接不可用", content: "是否通过蓝牙继续？大文件传输会更慢。",
+        confirmText: "蓝牙传输", success: (res) => resolve(res.confirm), fail: () => resolve(false),
+      }))
+      if (!proceed || this.link.closed) throw new Error("已取消传输")
+      return this
+    }
   }
 
   /** 通过 BLE 保存新 Wi-Fi；相框异步重连，结果用 wifiStatus() 轮询。 */
@@ -133,7 +181,8 @@ class FrameSession {
     const query = { source, id }
     if (scale !== 10) query.scale = String(scale)
     if (format) query.format = format
-    const response = await this.link.request("GET", "/frame/thumb", { query, timeout: 60000 })
+    const transport = await this.transport(true)
+    const response = await transport.link.request("GET", "/frame/thumb", { query, timeout: 60000 })
     if (response.status !== 200) throw fail(response.status, response.body, "这张图片暂时没有缩略图")
     return {
       data: response.body,
@@ -161,6 +210,11 @@ class FrameSession {
    * @param {(sent: number, total: number) => void} [progress]
    */
   async uploadFrame(frame, source, name, progress) {
+    const channel = await this.transport()
+    return channel.sendFrame(frame, source, name, progress)
+  }
+
+  async sendFrame(frame, source, name, progress) {
     const query = { source }
     if (source === "sd") query.id = frameFileName(name)
     let response
@@ -211,6 +265,12 @@ class FrameSession {
    * @param {(message: string) => void} progress
    */
   async upgrade(image, progress) {
+    progress("正在选择传输通道…")
+    const channel = await this.transport()
+    return channel.sendFirmware(image, progress)
+  }
+
+  async sendFirmware(image, progress) {
     const firmware = inspectFirmware(image)
     progress(`准备升级到 ${firmware.version}`)
     const before = await this.status()

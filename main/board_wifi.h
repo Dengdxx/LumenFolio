@@ -1,6 +1,6 @@
 /**
  * @file board_wifi.h
- * @brief 把设备作为 STA 接入外部热点，只为 OTA 服务。
+ * @brief 把设备作为 STA 接入外部热点，供画面、天气和 OTA 共用。
  *
  * 设备不发射热点：上电后连接固定 SSID 的热点，申请 DHCP 租约时上报主机名 LumenFolio。
  * 地址由对端 DHCP 分配，因此每次开机都可能不同，串口日志会打印拿到的 IP。电脑接在同一个热点上，
@@ -56,4 +56,10 @@ esp_err_t board_wifi_configure(const char *ssid, const char *password);
 void board_wifi_get_status(lumenfolio::board_wifi::status_t *out);
 
 /** @brief 深睡前停用 Wi-Fi 射频与重连逻辑，安全可重入。 */
-void board_wifi_stop();
+void board_wifi_stop(bool idle_only = false);
+/** @brief 刷新高速通道的 30 秒空闲截止时间。 */
+void board_wifi_touch();
+/** @brief 电池待机时是否保持 BLE 可连接。 */
+bool board_wifi_standby();
+/** @brief 持久化电池待机策略。 */
+esp_err_t board_wifi_set_standby(bool enabled);

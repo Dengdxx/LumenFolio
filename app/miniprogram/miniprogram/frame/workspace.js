@@ -5,6 +5,12 @@ let session = null
 function open(next) {
   if (session && session !== next) session.close()
   session = next
+  if (next && next.identity) {
+    const previous = wx.getStorageSync("lastFrame") || {}
+    const deviceId = next.link.kind === "bluetooth" ? next.link.deviceId :
+      (previous.identity === next.identity ? previous.deviceId : "")
+    wx.setStorageSync("lastFrame", { identity: next.identity, deviceId, name: next.link.name })
+  }
 }
 
 function current() {

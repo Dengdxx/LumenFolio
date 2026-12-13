@@ -10,6 +10,7 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "led_fsm.h"
@@ -20,7 +21,7 @@ namespace {
 constexpr const char *kTag = "wifi";
 
 // 上板排查用：连接前先扫一次，日志里就能看出目标热点在不在、信号多强。
-constexpr bool kScanOnBoot = true;
+constexpr bool kScanOnBoot = false;
 constexpr uint16_t kMaxScanRecords = 20;
 constexpr uint32_t kRetryDelayMs = 2000;
 constexpr char kNamespace[] = "wifi";
@@ -28,6 +29,10 @@ constexpr char kSsidKey[] = "ssid";
 constexpr char kPasswordKey[] = "password";
 
 std::atomic<bool> started{false};
+std::atomic<uint32_t> last_use;
+std::atomic<bool> standby;
+bool initialized;
+
 std::atomic<bool> connected{false};
 std::atomic<bool> stopping{false};
 std::atomic<int> disconnect_reason{0};
@@ -48,6 +53,8 @@ void load_config()
     if (nvs_open(kNamespace, NVS_READONLY, &handle) != ESP_OK) {
         return;
     }
+    uint8_t value = 0;
+    standby.store(nvs_get_u8(handle, "standby", &value) == ESP_OK && value == 1);
     size_t length = sizeof(current_ssid);
     if (nvs_get_str(handle, kSsidKey, current_ssid, &length) != ESP_OK || current_ssid[0] == '\0') {
         snprintf(current_ssid, sizeof(current_ssid), "%s", lumenfolio::board_wifi::kDefaultSsid);
@@ -189,7 +196,7 @@ void on_wifi_event(void *, esp_event_base_t base, int32_t id, void *data)
 
 void on_got_ip(void *, esp_event_base_t base, int32_t id, void *data)
 {
-    if (base != IP_EVENT || id != IP_EVENT_STA_GOT_IP) {
+    if (stopping.load() || base != IP_EVENT || id != IP_EVENT_STA_GOT_IP) {
         return;
     }
     const auto *event = static_cast<const ip_event_got_ip_t *>(data);
@@ -212,15 +219,13 @@ void on_got_ip(void *, esp_event_base_t base, int32_t id, void *data)
 
 }  // namespace
 
-esp_err_t board_wifi_start_sta()
+static esp_err_t init_sta()
 {
-    if (started.load()) {
-        return ESP_OK;
-    }
-
+    if (initialized) return ESP_OK;
     load_config();
-
     auto *sta_netif = esp_netif_create_default_wifi_sta();
+    if (!sta_netif) return ESP_ERR_NO_MEM;
+
     // 首次申请 DHCP 租约时就携带产品主机名。
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_netif_set_hostname(sta_netif, "LumenFolio"));
 
@@ -232,6 +237,26 @@ esp_err_t board_wifi_start_sta()
                         kTag, "注册 DHCP 事件");
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), kTag, "设置 STA 模式");
 
+    if (xTaskCreate(retry_task, "wifi_retry", 3072, nullptr, 3, &retry_task_handle) != pdPASS) {
+        return ESP_ERR_NO_MEM;
+    }
+    initialized = true;
+    return ESP_OK;
+}
+
+void board_wifi_touch()
+{
+    last_use.store(static_cast<uint32_t>(esp_timer_get_time() / 1000000));
+}
+
+esp_err_t board_wifi_start_sta()
+{
+    std::lock_guard lock(operation_mutex);
+    board_wifi_touch();
+    if (started.load()) return ESP_OK;
+    ESP_RETURN_ON_ERROR(init_sta(), kTag, "初始化 STA");
+    stopping.store(false);
+    disconnect_reason.store(0);
     char ssid[33];
     char password[64];
     {
@@ -246,12 +271,8 @@ esp_err_t board_wifi_start_sta()
     // OTA 传输不需要省电，关掉 modem sleep，射频保持唤醒。
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_set_ps(WIFI_PS_NONE));
 
-    if (xTaskCreate(retry_task, "wifi_retry", 3072, nullptr, 3, &retry_task_handle) != pdPASS) {
-        return ESP_ERR_NO_MEM;
-    }
     started.store(true);
 
-    std::lock_guard lock(operation_mutex);
     if (kScanOnBoot) {
         scan_once();
     }
@@ -274,6 +295,8 @@ esp_err_t board_wifi_configure(const char *ssid, const char *password)
         return ESP_ERR_INVALID_ARG;
     }
 
+    std::lock_guard lock(operation_mutex);
+    board_wifi_touch();
     esp_err_t err = save_config(ssid, password);
     if (err != ESP_OK) {
         return err;
@@ -292,7 +315,6 @@ esp_err_t board_wifi_configure(const char *ssid, const char *password)
         return ESP_OK;
     }
 
-    std::lock_guard lock(operation_mutex);
     wifi_config_t sta = {};
     make_sta_config(&sta, ssid, password);
     esp_wifi_disconnect();
@@ -323,10 +345,11 @@ void board_wifi_get_status(lumenfolio::board_wifi::status_t *out)
     snprintf(out->ip, sizeof(out->ip), "%s", current_ip);
 }
 
-void board_wifi_stop()
+void board_wifi_stop(bool idle_only)
 {
-    stopping.store(true);
     std::lock_guard lock(operation_mutex);
+    if (idle_only && static_cast<uint32_t>(esp_timer_get_time() / 1000000) - last_use.load() < 30) return;
+    stopping.store(true);
     if (!started.load()) {
         return;
     }
@@ -334,4 +357,23 @@ void board_wifi_stop()
     (void)esp_wifi_disconnect();
     (void)esp_wifi_stop();
     started.store(false);
+    std::lock_guard state_lock(state_mutex);
+    current_ip[0] = 0;
+}
+
+bool board_wifi_standby()
+{
+    return standby.load();
+}
+
+esp_err_t board_wifi_set_standby(bool enabled)
+{
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
+    if (err != ESP_OK) return err;
+    err = nvs_set_u8(handle, "standby", enabled);
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
+    if (err == ESP_OK) standby.store(enabled);
+    return err;
 }

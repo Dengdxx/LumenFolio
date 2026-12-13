@@ -72,11 +72,6 @@
       <view class="panel-card stack inline-preview" wx:if="{{selected === item.id}}">
         <view class="preview-frame">
           <image wx:if="{{preview}}" class="preview" src="{{preview}}" mode="aspectFit"></image>
-          <view wx:elif="{{!canPreview}}" class="preview-placeholder">
-            <view class="line-icon icon-bluetooth"></view>
-            <view class="preview-placeholder-text">蓝牙模式不加载预览</view>
-            <view class="preview-placeholder-sub">切换到 Wi-Fi 后可查看高清画面</view>
-          </view>
           <view wx:elif="{{previewLoading}}" class="preview-placeholder">
             <view class="preview-progress-shell">
               <view class="preview-progress-track">

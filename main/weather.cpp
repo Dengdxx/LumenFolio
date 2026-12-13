@@ -150,6 +150,7 @@ bool authorization(const Credentials &c, char *out, size_t size)
 
 bool connect_and_sync()
 {
+    if (board_wifi_start_sta() != ESP_OK) return false;
     lumenfolio::board_wifi::status_t wifi = {};
     for (int attempt = 0; attempt < 40; ++attempt) {
         board_wifi_get_status(&wifi);

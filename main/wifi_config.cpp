@@ -10,6 +10,7 @@
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
 #include "ota_service.h"
+#include "transfer_light.h"
 
 namespace {
 
@@ -18,11 +19,7 @@ constexpr size_t kMaxBody = 512;
 
 bool from_loopback(httpd_req_t *request)
 {
-    char marker[8] = {};
-    if (httpd_req_get_hdr_value_str(request, "X-Lumen-BLE", marker, sizeof(marker)) == ESP_OK &&
-        strcmp(marker, "1") == 0) {
-        return true;
-    }
+    if (transfer_light_channel(request) == TRANSFER_LIGHT_BLE) return true;
     const int fd = httpd_req_to_sockfd(request);
     if (fd < 0) {
         ESP_LOGW(kTag, "Wi-Fi 配置拒绝：无法取得套接字");
@@ -157,9 +154,9 @@ esp_err_t handle_status(httpd_req_t *request)
     char json[512];
     escape_json(escaped, sizeof(escaped), status.ssid);
     snprintf(json, sizeof(json),
-             "{\"configured\":%s,\"connected\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"reason\":%d}",
+             "{\"configured\":%s,\"connected\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"reason\":%d,\"standby\":%s}",
              status.configured ? "true" : "false", status.connected ? "true" : "false", escaped,
-             status.ip, status.reason);
+             status.ip, status.reason, board_wifi_standby() ? "true" : "false");
     httpd_resp_set_type(request, "application/json");
     return httpd_resp_sendstr(request, json);
 }
@@ -190,6 +187,15 @@ esp_err_t handle_update(httpd_req_t *request)
     }
     body[received] = '\0';
 
+    // 复用加密 BLE 配网入口，唤醒高速通道与修改热点互不覆盖。
+    if (strcmp(body, "action=wake") == 0) {
+        if (board_wifi_start_sta() != ESP_OK) return send_text(request, "503 Service Unavailable", "Wi-Fi 启动失败");
+        return handle_status(request);
+    }
+    if (!strcmp(body, "standby=1") || !strcmp(body, "standby=0")) {
+        if (board_wifi_set_standby(body[8] == '1') != ESP_OK) return send_text(request, "500 Internal Server Error", "保存失败");
+        return handle_status(request);
+    }
     char ssid[33] = {};
     char password[64] = {};
     if (!form_value(body, "ssid", ssid, sizeof(ssid)) ||
@@ -205,7 +211,8 @@ esp_err_t handle_update(httpd_req_t *request)
         return send_text(request, "400 Bad Request", "Wi-Fi 密码必须为空或 8–63 字节\n");
     }
 
-    const esp_err_t err = board_wifi_configure(ssid, password);
+    esp_err_t err = board_wifi_configure(ssid, password);
+    if (err == ESP_OK) err = board_wifi_start_sta();
     if (err == ESP_ERR_INVALID_ARG) {
         return send_text(request, "400 Bad Request", "Wi-Fi 配置无效\n");
     }

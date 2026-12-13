@@ -2,7 +2,7 @@ const { durationLabel, chooseDuration } = require("../../frame/duration")
 const workspace = require("../../frame/workspace")
 const { formatBytes, inspectFirmware } = require("../../frame/protocol")
 const firmwareCloud = require("../../frame/firmware")
-const { wifiSummary, wifiFailure, validationError, pollWifi, activateWifi } = require("../../frame/wifi")
+const { wifiSummary, wifiFailure, validationError, pollWifi } = require("../../frame/wifi")
 
 Page({
   data: {
@@ -164,6 +164,20 @@ Page({
     }, 2500)
   },
 
+  async changeStandby(event) {
+    const session = workspace.current()
+    if (!session || this.data.wifiBusy) return
+    this.setData({ wifiBusy: true, wifiError: "" })
+    try {
+      const wifi = await session.wireless(`standby=${event.detail.value ? 1 : 0}`)
+      if (session === workspace.current()) this.setData({ wifi })
+    } catch (error) {
+      this.setData({ wifiError: error.message, wifi: this.data.wifi })
+    } finally {
+      this.setData({ wifiBusy: false })
+    }
+  },
+
   async loadWifi() {
     const session = workspace.current()
     if (!session || session.link.kind !== "bluetooth") return
@@ -215,20 +229,7 @@ Page({
       )
       if (token !== this.wifiToken) return
       if (status && status.connected) {
-        this.setData({
-          wifiError: "",
-          wifiMessage: `相框已连上 ${status.ssid}${status.ip ? " · " + status.ip : ""}，正在切换到 Wi-Fi…`,
-        })
-        try {
-          const next = await activateWifi(status.ip)
-          if (token !== this.wifiToken) return
-          this.pageSession = next
-          this.syncPlaylist()
-          this.setData({ connectionKind: "wifi", connectionLabel: next.label(), wifiMessage: "" })
-          wx.showToast({ title: "已切换到 Wi-Fi", icon: "success" })
-        } catch (error) {
-          if (token === this.wifiToken) this.setData({ wifiMessage: "", wifiError: error.message })
-        }
+        this.setData({ wifiError: "", wifiMessage: `已连接 ${status.ssid}，传图时自动使用 Wi-Fi`, wifiPassword: "" })
         return
       }
       this.setData({
@@ -237,30 +238,6 @@ Page({
       })
     } catch (error) {
       if (token === this.wifiToken) this.setData({ wifiError: error.message || "保存 Wi-Fi 失败" })
-    } finally {
-      this.setData({ wifiBusy: false })
-    }
-  },
-
-  async switchToWifi() {
-    const session = workspace.current()
-    const wifi = this.data.wifi
-    if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy) return
-    if (!wifi || !wifi.ip) {
-      this.setData({ wifiError: "相框还没有上报 Wi-Fi IP" })
-      return
-    }
-    const token = (this.wifiToken = (this.wifiToken || 0) + 1)
-    this.setData({ wifiBusy: true, wifiError: "", wifiMessage: "正在切换到 Wi-Fi…" })
-    try {
-      const next = await activateWifi(wifi.ip)
-      if (token !== this.wifiToken) return
-      this.pageSession = next
-      this.syncPlaylist()
-      this.setData({ connectionKind: "wifi", connectionLabel: next.label(), wifiMessage: "" })
-      wx.showToast({ title: "已切换到 Wi-Fi", icon: "success" })
-    } catch (error) {
-      if (token === this.wifiToken) this.setData({ wifiMessage: "", wifiError: error.message })
     } finally {
       this.setData({ wifiBusy: false })
     }

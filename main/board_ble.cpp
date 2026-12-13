@@ -12,7 +12,8 @@
 #include "esp_timer.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
-#include "board_wifi.h"
+#include "host/ble_store.h"
+#include "nimble/hci_common.h"
 #include "led_fsm.h"
 #include "lwip/sockets.h"
 #include "nimble/nimble_port.h"
@@ -49,7 +50,8 @@ enum : uint8_t { kWait = 0, kBytes = 1, kEnd = 2, kSocketError = 3 };
 std::mutex s_init_mutex;
 bool s_started;
 std::atomic<bool> s_stopping;
-std::atomic<bool> s_suppress_advertising;
+std::atomic<bool> s_bonded;
+bool s_public;
 std::atomic<uint32_t> s_awake_until_s;
 RTC_NOINIT_ATTR uint32_t s_resume_marker;
 
@@ -229,15 +231,23 @@ int on_gap_event(ble_gap_event *event, void *);
 
 void update_advertising()
 {
-    const bool waiting = !s_stopping && !s_suppress_advertising.load() && s_synced &&
-                         s_conn == BLE_HS_CONN_HANDLE_NONE &&
-                         esp_timer_get_time() < s_window_until_us;
-    if (!waiting) {
-        if (s_synced && ble_gap_adv_active()) ble_gap_adv_stop();
+    if (!s_synced || s_stopping || s_conn != BLE_HS_CONN_HANDLE_NONE) {
         led_state_set(LED_STATE_PAIR_WAIT, false);
         return;
     }
-    if (ble_gap_adv_active()) return;
+    const bool pairing = esp_timer_get_time() < s_window_until_us;
+    if (ble_gap_adv_active()) {
+        if (s_public == pairing) return;
+        if (ble_gap_adv_stop() != 0) return;
+    }
+    led_state_set(LED_STATE_PAIR_WAIT, false);
+    // 控制器按已绑定身份过滤连接；没有绑定或白名单装载失败时仅允许物理开窗。
+    ble_addr_t peers[CONFIG_BT_NIMBLE_MAX_BONDS] = {};
+    int count = 0;
+    const bool bonded = ble_store_util_bonded_peers(peers, &count, CONFIG_BT_NIMBLE_MAX_BONDS) == 0 && count > 0;
+    s_bonded.store(bonded);
+    if (!pairing && (!bonded || ble_gap_wl_set(peers, count) != 0)) return;
+    s_public = pairing;
 
     ble_hs_adv_fields adv = {};
     adv.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
@@ -252,18 +262,20 @@ void update_advertising()
     ble_gap_adv_params params = {};
     params.conn_mode = BLE_GAP_CONN_MODE_UND;
     params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    params.itvl_min = params.itvl_max = pairing ? 160 : 1600; // 单位 0.625 ms
+    if (!pairing) params.filter_policy = BLE_HCI_ADV_FILT_CONN;
     int result = ble_gap_adv_set_fields(&adv);
     if (result == 0) result = ble_gap_adv_rsp_set_fields(&response);
     if (result == 0) result = ble_gap_adv_start(s_addr_type, nullptr, BLE_HS_FOREVER, &params, on_gap_event, nullptr);
     if (result == 0) {
-        led_state_set(LED_STATE_PAIR_WAIT, true);
-        ESP_LOGI(kTag, "BLE 可连接");
+        led_state_set(LED_STATE_PAIR_WAIT, pairing);
+        ESP_LOGI(kTag, "BLE %s (%d)", pairing ? "pair" : "bonded", count);
     } else {
         ESP_LOGW(kTag, "启动 BLE 广播失败：%d", result);
     }
 }
 
-/** @brief 连接成功后可继续使用，即使窗口关闭；只有断开后才需要重新按键或仍处于窗口。 */
+/** @brief 连接成功后可继续使用，即使窗口关闭；断开后按窗口与绑定记录恢复广播。 */
 int on_gap_event(ble_gap_event *event, void *)
 {
     switch (event->type) {
@@ -286,12 +298,6 @@ int on_gap_event(ble_gap_event *event, void *)
     case BLE_GAP_EVENT_DISCONNECT: {
         close_socket();
         s_conn = BLE_HS_CONN_HANDLE_NONE;
-        lumenfolio::board_wifi::status_t status = {};
-        board_wifi_get_status(&status);
-        if (status.connected) {
-            s_suppress_advertising.store(true);
-            led_event_post(LED_EV_WIFI_CONNECTED, 0);
-        }
         update_advertising();
         break;
     }
@@ -331,7 +337,6 @@ void expire_window(ble_npl_event *)
 void open_window(ble_npl_event *)
 {
     if (s_stopping) return;
-    s_suppress_advertising.store(false);
     s_window_until_us = esp_timer_get_time() + kWindowMs * 1000LL;
     keep_awake();
     ble_npl_callout_reset(&s_window_timer, ble_npl_time_ms_to_ticks32(kWindowMs));
@@ -344,7 +349,7 @@ void run_host(void *)
     nimble_port_freertos_deinit();
 }
 
-/** @brief 按需初始化宿主与控制器，普通 Wi-Fi 和定时唤醒路径不分配 BLE 堆内存。 */
+/** @brief 初始化宿主后由同步回调恢复已绑定设备的连接入口。 */
 bool start_host()
 {
     const esp_err_t error = nimble_port_init();
@@ -395,7 +400,9 @@ void board_ble_resume_update(bool pending)
 {
     const bool resume = pending && esp_reset_reason() == ESP_RST_SW && s_resume_marker == kResumeMarker;
     s_resume_marker = 0;
-    if (resume) board_ble_open_window();
+    std::lock_guard lock(s_init_mutex);
+    if (!s_started) s_started = start_host();
+    if (resume) keep_awake();
 }
 
 bool board_ble_active()
@@ -416,4 +423,9 @@ void board_ble_suspend()
         close_socket();
         nimble_port_deinit();
     }
+}
+
+bool board_ble_has_bonds()
+{
+    return s_bonded.load();
 }
