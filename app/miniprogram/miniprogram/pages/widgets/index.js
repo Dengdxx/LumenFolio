@@ -53,6 +53,8 @@ Page({
 
   goConnect() { wx.switchTab({ url: "/pages/connect/index" }) },
 
+  goGallery() { wx.switchTab({ url: "/pages/gallery/index" }) },
+
   /** 以卡上内容为准，换手机后也能恢复编辑。 */
   async loadItems() {
     const session = this.pageSession
