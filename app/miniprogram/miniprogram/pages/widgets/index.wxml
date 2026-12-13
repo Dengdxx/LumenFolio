@@ -2,7 +2,7 @@
   <status-info />
   <view class="hero-header">
     <view class="grow"><view class="hero-title">{{heading}}</view></view>
-    <button class="pill-action" wx:if="{{kind}}" bindtap="back" disabled="{{busy}}">全部组件</button>
+    <button class="pill-action yellow" wx:if="{{kind}}" bindtap="back" disabled="{{busy}}">全部组件</button>
   </view>
   <view class="error-banner" wx:if="{{error}}">{{error}}</view>
   <view class="notice-banner" wx:if="{{progress}}">{{progress}}</view>
