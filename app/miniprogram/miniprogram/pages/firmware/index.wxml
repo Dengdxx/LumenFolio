@@ -4,7 +4,7 @@
   <view class="hero-header">
     <view class="grow">
       <view class="hero-title">设置</view>
-      <view class="hero-subtitle">相框 Wi-Fi 配网 · 云端或本地固件升级</view>
+      <view class="hero-subtitle">相框联网 · 自动轮播 · 固件升级</view>
     </view>
   </view>
 
@@ -15,7 +15,7 @@
 
   <view class="panel-card stack" wx:if="{{connectionKind === 'bluetooth'}}">
     <view class="row-between">
-      <view class="heading">设备 Wi-Fi</view>
+      <view class="heading"><view class="line-icon sm icon-wifi"></view> 设备 Wi-Fi</view>
       <view class="badge {{wifi && wifi.connected ? 'online' : ''}}">{{wifi ? (wifi.connected ? '已连接' : '未连接') : '读取中'}}</view>
     </view>
     <view class="wifi-status" wx:if="{{wifi}}">
@@ -69,18 +69,43 @@
     </button>
   </view>
 
-  <view class="panel-card stack" wx:elif="{{connectionKind === 'wifi'}}">
+  <view class="panel-card empty-card stack" wx:elif="{{connectionKind === 'wifi'}}">
+    <view class="line-icon icon-wifi"></view>
     <view class="heading">当前通过 Wi-Fi 连接</view>
     <view class="muted">当前地址：{{connectionLabel}}</view>
     <view class="muted">修改相框 Wi-Fi 需要先切到蓝牙，避免改网后当前 Wi-Fi 会话立即中断。</view>
     <button class="primary" bindtap="goConnect">去连接页用蓝牙连接</button>
   </view>
 
-  <view class="panel-card stack" wx:else>
+  <view class="panel-card empty-card stack" wx:else>
+    <view class="line-icon icon-wifi"></view>
     <view class="heading">尚未连接相框</view>
     <view class="muted">先用蓝牙连接相框，才能修改它连接的 Wi-Fi。</view>
     <button class="primary" bindtap="goConnect">前往连接相框</button>
   </view>
+
+  <block wx:if="{{connected}}">
+    <view class="section-head">
+      <view class="section-title">自动轮播</view>
+      <view class="section-meta">SD 存储卡</view>
+    </view>
+    <view class="panel-card stack">
+      <block wx:if="{{playlist}}">
+        <view class="row-between">
+          <view class="heading">照片轮播</view>
+          <switch color="#249970" checked="{{playlist.enabled}}" disabled="{{playlistBusy || busy}}" bindchange="togglePlaylist" />
+        </view>
+        <view class="task-bar tone-mint" bindtap="chooseDefault">
+          <view class="check-circle solid"><view class="line-icon sm icon-refresh"></view></view>
+          <view class="task-content"><view class="task-meta">默认展示时长</view><view class="task-title">{{duration}}</view></view>
+          <view class="task-pill">修改</view>
+        </view>
+        <view class="muted">在图库点选照片可单独设置。每张照片刷完后开始计时。</view>
+      </block>
+      <view wx:elif="{{playlistBusy}}" class="muted">读取轮播设置…</view>
+      <view wx:if="{{playlistError}}" class="error-banner">{{playlistError}}</view>
+    </view>
+  </block>
 
   <view class="section-head">
     <view class="section-title">固件升级</view>

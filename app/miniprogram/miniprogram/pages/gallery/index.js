@@ -1,3 +1,4 @@
+const { durationLabel, chooseDuration } = require("../../frame/duration")
 const workspace = require("../../frame/workspace")
 
 Page({
@@ -7,6 +8,7 @@ Page({
     pictures: [],
     next: "",
     sd: "",
+    rule: null,
     selected: "",
     preview: "",
     previewLoading: false,
@@ -109,7 +111,10 @@ Page({
 
   async openPicture(event) {
     const session = workspace.current()
+    if (this.savingRule) return
     const id = event.currentTarget.dataset.id
+    const picture = this.data.pictures.find((item) => item.id === id)
+    this.setData({ rule: picture && picture.rule })
     const request = (this.previewRequest || 0) + 1
     this.previewRequest = request
     if (!this.data.canPreview) {
@@ -135,6 +140,35 @@ Page({
       }
     } finally {
       if (this.previewRequest === request) this.setData({ busy: false })
+    }
+  },
+
+  togglePhoto(event) {
+    this.savePhotoRule({ ...this.data.rule, enabled: event.detail.value })
+  },
+
+  choosePhotoDuration() {
+    const rule = this.data.rule
+    if (!this.data.busy) chooseDuration(true, (minutes) => this.savePhotoRule({ ...rule, minutes }))
+  },
+
+  async savePhotoRule(rule) {
+    const session = workspace.current()
+    if (!session || this.data.busy || this.data.selected !== rule.id) return
+    this.setData({ busy: true, error: "" })
+    try {
+      this.savingRule = true
+      const { id, enabled, minutes } = rule
+      await session.playlist({ id, enabled, minutes })
+      if (session !== workspace.current()) return
+      const pictures = this.data.pictures.map((item) => item.id === id ? present({ ...item, enabled, minutes }, "sd") : item)
+      const selected = pictures.find((item) => item.id === this.data.selected)
+      this.setData({ pictures, rule: selected ? selected.rule : null })
+    } catch (error) {
+      this.setData({ error: error.message, rule: this.data.rule })
+    } finally {
+      this.savingRule = false
+      this.setData({ busy: false })
     }
   },
 
@@ -232,6 +266,9 @@ function removeFile(path) {
 function present(picture, source) {
   return {
     ...picture,
+    rule: typeof picture.enabled === "boolean" ? {
+      id: picture.id, enabled: picture.enabled, minutes: picture.minutes, label: durationLabel(picture.minutes),
+    } : null,
     removable: source === "sd" && Boolean(picture.id),
   }
 }

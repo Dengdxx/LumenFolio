@@ -170,3 +170,8 @@ esp_err_t board_sd_decode_frame(const char *name, uint8_t *pixels, uint8_t *comp
  * @note 借用另一块帧缓冲暂存行优先数据，画完它的内容就不再是上一次上屏的画面。
  */
 esp_err_t board_sd_load_frame(const char *path);
+
+/** @brief 在系统子目录暂写并替换，旧副本用于恢复中途掉电的更新。文件名仅由固件指定。 */
+esp_err_t board_sd_save_system(const char *name, const void *bytes, size_t size);
+/** @brief 读取不超过 limit 的完整系统文件，成功时返回实际长度。 */
+size_t board_sd_read_system(const char *name, void *bytes, size_t limit);

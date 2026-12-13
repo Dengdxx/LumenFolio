@@ -381,10 +381,19 @@ function sameId(left, right) {
   return String(left || "").toUpperCase() === String(right || "").toUpperCase()
 }
 
+/** 微信基础库不一定提供 TextEncoder，按 UTF-8 编码中文文件名与设置。 */
 function textBytes(value) {
-  const bytes = new Uint8Array(value.length)
-  for (let index = 0; index < value.length; index += 1) bytes[index] = value.charCodeAt(index) & 0xff
-  return bytes.buffer
+  const encoded = encodeURIComponent(value)
+  const bytes = []
+  for (let i = 0; i < encoded.length; i++) {
+    if (encoded[i] === "%") {
+      bytes.push(parseInt(encoded.slice(i + 1, i + 3), 16))
+      i += 2
+    } else {
+      bytes.push(encoded.charCodeAt(i))
+    }
+  }
+  return Uint8Array.from(bytes).buffer
 }
 
 function join(...parts) {

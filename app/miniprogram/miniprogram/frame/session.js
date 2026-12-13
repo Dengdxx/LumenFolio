@@ -86,6 +86,18 @@ class FrameSession {
     return json(response.body)
   }
 
+  /** GET 读取全局设置，POST 只提交一个完整的全局或照片规则。 */
+  async playlist(rule) {
+    const options = rule ? {
+      headers: { "Content-Type": "application/json" },
+      body: textBytes(JSON.stringify(rule)),
+    } : {}
+    const response = await this.link.request(rule ? "POST" : "GET", "/playlist", options)
+    if (response.status === 404) throw new Error("请升级相框固件以使用轮播")
+    if (response.status !== 200) throw fail(response.status, response.body, "轮播设置不可用")
+    return json(response.body)
+  }
+
   async storage() {
     const response = await this.link.request("GET", "/frames/storage")
     if (response.status === 404) throw new Error("相框固件暂不支持读取容量")

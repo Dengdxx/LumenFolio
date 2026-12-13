@@ -1,3 +1,4 @@
+const { durationLabel, chooseDuration } = require("../../frame/duration")
 const workspace = require("../../frame/workspace")
 const { formatBytes, inspectFirmware } = require("../../frame/protocol")
 const firmwareCloud = require("../../frame/firmware")
@@ -6,6 +7,9 @@ const { wifiSummary, wifiFailure, validationError, pollWifi, activateWifi } = re
 Page({
   data: {
     connected: false,
+    playlist: null,
+    playlistError: "",
+    playlistBusy: false,
     connectionKind: "",
     connectionLabel: "",
     wifi: null,
@@ -32,6 +36,8 @@ Page({
       this.setData({ error: "", wifi: null, wifiSummary: "", wifiError: "", wifiMessage: "" })
       return
     }
+    this.setData({ playlist: null, playlistError: "" })
+    this.syncPlaylist()
     this.loadCloud()
     if (connectionKind === "bluetooth") this.loadWifi()
     else this.setData({ wifi: null, wifiSummary: "", wifiError: "", wifiMessage: "" })
@@ -43,6 +49,32 @@ Page({
 
   goConnect() {
     wx.switchTab({ url: "/pages/connect/index" })
+  },
+
+  async syncPlaylist(rule) {
+    const session = workspace.current()
+    if (!session) return
+    const ticket = this.playlistTicket = (this.playlistTicket || 0) + 1
+    this.setData({ playlistBusy: true, playlistError: "" })
+    try {
+      const playlist = await session.playlist(rule)
+      if (session !== workspace.current() || ticket !== this.playlistTicket) return
+      this.setData({ playlist, duration: durationLabel(playlist.minutes) })
+    } catch (error) {
+      if (ticket === this.playlistTicket) this.setData({ playlistError: error.message, playlist: this.data.playlist })
+    } finally {
+      if (ticket === this.playlistTicket) this.setData({ playlistBusy: false })
+    }
+  },
+
+  togglePlaylist(event) {
+    this.syncPlaylist({ enabled: event.detail.value, minutes: this.data.playlist.minutes })
+  },
+
+  chooseDefault() {
+    if (!this.data.playlistBusy) chooseDuration(false, (minutes) => {
+      this.syncPlaylist({ enabled: this.data.playlist.enabled, minutes })
+    })
   },
 
   async loadWifi() {

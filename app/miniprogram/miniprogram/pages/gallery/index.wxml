@@ -51,6 +51,16 @@
         <view class="preview-placeholder-text">选择一张画面查看预览</view>
       </view>
     </view>
+    <block wx:if="{{rule}}">
+      <view class="row-between">
+        <view class="heading">参与轮播</view>
+        <switch color="#249970" checked="{{rule.enabled}}" disabled="{{busy}}" bindchange="togglePhoto" />
+      </view>
+      <view wx:if="{{rule.enabled}}" class="row-between" bindtap="choosePhotoDuration">
+        <view class="muted">展示时长</view>
+        <view class="badge">{{rule.label}} ›</view>
+      </view>
+    </block>
     <view class="action-grid">
       <button class="primary" bindtap="display" disabled="{{busy}}">在相框上显示</button>
       <button class="danger-btn" bindtap="remove" disabled="{{busy || selected === 'boot'}}">{{selected === 'boot' ? '受保护' : '删除'}}</button>
@@ -76,7 +86,7 @@
         <view class="line-icon sm {{selected === item.id ? 'icon-check' : 'icon-crop'}}"></view>
       </view>
       <view class="task-content">
-        <view class="task-meta">SD 卡照片</view>
+        <view class="task-meta">{{item.rule ? (item.rule.enabled ? item.rule.label : '跳过轮播') : 'SD 卡照片'}}</view>
         <view class="task-title">{{item.name}}</view>
       </view>
       <view class="task-pill">{{selected === item.id ? '当前选择' : '预览'}}</view>

@@ -575,3 +575,52 @@ esp_err_t board_sd_load_frame(const char *path)
     }
     return result;
 }
+
+esp_err_t board_sd_save_system(const char *name, const void *bytes, size_t size)
+{
+    std::lock_guard lock(s_sd_mutex);
+    if (!s_card || !size) return ESP_ERR_INVALID_STATE;
+    constexpr char folder[] = BOARD_SD_MOUNT_POINT "/LumenFolio";
+    if (mkdir(folder, 0755) && errno != EEXIST) return ESP_FAIL;
+    char path[96], temp[104], backup[104];
+    snprintf(path, sizeof(path), "%s/%s", folder, name);
+    snprintf(temp, sizeof(temp), "%s.tmp", path);
+    snprintf(backup, sizeof(backup), "%s.bak", path);
+    FILE *out = fopen(temp, "wb");
+    if (!out) return ESP_FAIL;
+    const bool written = fwrite(bytes, 1, size, out) == size;
+    if (fclose(out) || !written) {
+        unlink(temp);
+        return ESP_FAIL;
+    }
+    struct stat info;
+    if (stat(path, &info) == 0) {
+        unlink(backup);
+        if (rename(path, backup)) return ESP_FAIL;
+    }
+    if (rename(temp, path)) {
+        rename(backup, path);
+        return ESP_FAIL;
+    }
+    unlink(backup);
+    return ESP_OK;
+}
+
+size_t board_sd_read_system(const char *name, void *bytes, size_t limit)
+{
+    std::lock_guard lock(s_sd_mutex);
+    if (!s_card) return 0;
+    char path[96];
+    snprintf(path, sizeof(path), BOARD_SD_MOUNT_POINT "/LumenFolio/%s", name);
+    FILE *file = fopen(path, "rb");
+    if (!file && errno == ENOENT) {
+        char backup[104];
+        snprintf(backup, sizeof(backup), "%s.bak", path);
+        file = fopen(backup, "rb");
+    }
+    if (!file) return 0;
+    const size_t size = fread(bytes, 1, limit, file);
+    const bool complete = fgetc(file) == EOF && !ferror(file);
+    fclose(file);
+    return complete ? size : 0;
+}

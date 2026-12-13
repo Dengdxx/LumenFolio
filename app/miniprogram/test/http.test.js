@@ -27,3 +27,8 @@ assert.ok(Buffer.byteLength(file) < 96, file)
 assert.ok(file.endsWith("-1700000000000.bin"))
 
 console.log("http ok")
+
+// 配置请求中的中文名直接放在 JSON 体中，须与 SD 文件名逐字节一致。
+const { textBytes } = require("../miniprogram/frame/link")
+const rule = JSON.stringify({ id: "天津 + 夏天🌦.bin", enabled: true, minutes: 0 })
+assert.equal(decodeText(textBytes(rule)), rule)

@@ -14,6 +14,7 @@
 #include "board_pins.h"
 #include "board_power.h"
 #include "board_sd.h"
+#include "playlist.h"
 #include "board_sleep.h"
 #include "board_wifi.h"
 #include "device_status.h"
@@ -236,7 +237,9 @@ bool show_card_frame(int index, int count)
         return false;
     }
     ESP_LOGI(kTag, "第 %d/%d 张：%s", index + 1, count, path);
-    return present_back("画面");
+    const bool shown = present_back("画面");
+    playlist_shown(strrchr(path, '/') + 1, shown);
+    return shown;
 }
 
 /** @brief 队列按值保存目标，显示任务不借用 HTTP 请求缓冲。 */
@@ -273,7 +276,7 @@ esp_err_t show_picked_frame(const display_request &request)
     led_fsm_suspend();   // 未初始化时返回错误，灯本来就没亮过，忽略
     board_sd_unmount();  // 让 FAT 落盘、卡退出传输态
     epdParkBus();
-    lumenfolio::board_sleep::enter(lumenfolio::board_sleep::kTimerWakeSeconds);
+    lumenfolio::board_sleep::enter(playlist_sleep_seconds());
 }
 
 /**
@@ -497,8 +500,20 @@ void display_task(void *)
             step = -1;
         }
 
+        // 手动指令和上传优先，只有空闲的显示任务可以启动自动刷新。
+        bool automatic = false;
         if (!woke) {
-            continue;
+            if (!playlist_due() || s_frame_transfer_busy) continue;
+            otaStatus_t ota = {};
+            otaUpdateGetStatus(&ota);
+            if (ota.phase != otaIdle) continue;
+            s_display_state = display_state::busy;
+            if (!playlist_next(picked.sd_name, sizeof(picked.sd_name))) {
+                s_display_state = display_state::idle;
+                continue;
+            }
+            picked.cmd = display_cmd::pick_sd;
+            automatic = true;
         }
         s_idle_since_us = esp_timer_get_time();
 
@@ -518,6 +533,8 @@ void display_task(void *)
             (step == 0 && current_pick.cmd != display_cmd::refresh)) {
             const auto &target = picked.cmd != display_cmd::refresh ? picked : current_pick;
             const esp_err_t err = show_picked_frame(target);
+            playlist_shown(target.sd_name, err == ESP_OK);
+            if (automatic && s_wake.timer) s_idle_since_us = esp_timer_get_time() - int64_t(kIdleSleepMs) * 1000;
             if (picked.cmd == display_cmd::refresh && err == ESP_ERR_NOT_FOUND) {
                 // 原件已被删除，由本次主动刷新重新走默认来源。
                 current_pick = {};
@@ -712,16 +729,18 @@ extern "C" void app_main(void)
     s_wake = lumenfolio::board_sleep::wakeup();
     bool refresh_on_start = false;
     if (s_wake.timer) {
-        // 定时唤醒只做两件事：看是不是插上了充电器；到点就补刷一张防残影。
+        // 到期轮播优先于维护补刷，其余唤醒只检查供电。
         board_power_sample_t sample = {};
         const bool sampled = board_power_init() == ESP_OK && board_power_read(&sample) == ESP_OK;
         const bool plugged = sampled && (sample.charge == BOARD_CHARGE_CHARGING ||
                                          sample.charge == BOARD_CHARGE_FULL);
         if (plugged) {
             ESP_LOGI(kTag, "定时唤醒：检测到充电器，按正常开机处理");
+        } else if (playlist_due()) {
+            ESP_LOGI(kTag, "定时唤醒：准备轮播");
         } else if (!lumenfolio::board_sleep::take_refresh_slot()) {
             ESP_LOGI(kTag, "定时唤醒：没有接充电器，继续睡");
-            lumenfolio::board_sleep::enter(lumenfolio::board_sleep::kTimerWakeSeconds);
+            lumenfolio::board_sleep::enter(playlist_sleep_seconds());
         } else {
             ESP_LOGI(kTag, "定时唤醒：到了补刷时间，本次开机刷一张防残影");
             refresh_on_start = true;
@@ -776,6 +795,7 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     ESP_ERROR_CHECK(otaServiceStart());
+    ESP_ERROR_CHECK(playlist_init());
     register_console_route();
     const esp_err_t browse = app_register_frame_browse();
     if (browse != ESP_OK) {

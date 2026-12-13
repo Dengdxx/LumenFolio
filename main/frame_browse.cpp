@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "board_sd.h"
+#include "playlist.h"
 #include "epd_frame.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
@@ -388,14 +389,11 @@ esp_err_t send_list_item(httpd_req_t *request, const char *id, const char *name,
     char escaped_id[kEscapedBytes], escaped_name[kEscapedBytes];
     escape_json(escaped_id, id);
     escape_json(escaped_name, name);
-    char json[kEscapedBytes * 2 + 96];
-    if (revision == nullptr) {
-        snprintf(json, sizeof(json), "%s{\"id\":\"%s\",\"name\":\"%s\"}",
-                 first ? "" : ",", escaped_id, escaped_name);
-    } else {
-        snprintf(json, sizeof(json), "%s{\"id\":\"%s\",\"name\":\"%s\",\"revision\":\"%s\"}",
-                 first ? "" : ",", escaped_id, escaped_name, revision);
-    }
+    char json[kEscapedBytes * 2 + 192];
+    const auto rule = playlist_rule(id);
+    snprintf(json, sizeof(json), "%s{\"id\":\"%s\",\"name\":\"%s\",\"revision\":\"%s\",\"enabled\":%s,\"minutes\":%d}",
+             first ? "" : ",", escaped_id, escaped_name, revision ? revision : "",
+             rule.enabled ? "true" : "false", rule.minutes);
     return httpd_resp_sendstr_chunk(request, json);
 }
 

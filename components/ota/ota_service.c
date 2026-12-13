@@ -252,7 +252,7 @@ esp_err_t otaServiceStart(void)
     config.server_port = OTA_HTTP_PORT;
     config.core_id = OTA_TASK_CORE;
     config.task_priority = 5;
-    config.stack_size = 6144;
+    config.stack_size = 9216;
     config.max_open_sockets = 3;
     // OTA 3 条、画面浏览 9 条、控制台 1 条、Wi-Fi 配置 2 条，再留余量。
     config.max_uri_handlers = 18;
