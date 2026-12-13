@@ -92,6 +92,11 @@ Page({
     this.refresh()
   },
 
+  openConnect() {
+    this.stopWatch()
+    this.setData({ step: "connect", error: "", message: "", keyboardBottom: 0 })
+  },
+
   choose(event) {
     const step = event.currentTarget.dataset.step
     this.setData({ step, error: "", message: "", keyboardBottom: 0 })

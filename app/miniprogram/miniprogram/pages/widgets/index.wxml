@@ -71,5 +71,9 @@
       <button class="primary" wx:if="{{connected}}" bindtap="save" disabled="{{busy || (kind !== 'calendar' && !title)}}">{{busy ? '正在同步…' : (editing ? '更新并显示' : '保存到相框并显示')}}</button>
     </view>
   </block>
-  <button class="primary" wx:if="{{!connected}}" bindtap="goConnect">连接相框</button>
+  <view class="panel-card empty-card stack" wx:if="{{!connected}}">
+    <view class="line-icon icon-widgets"></view>
+    <view class="heading">尚未连接相框</view>
+    <view class="muted">先到连接页连接相框，即可读取、保存并同步组件到设备。</view>
+  </view>
 </view>

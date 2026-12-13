@@ -4,196 +4,234 @@
   <view class="hero-header">
     <view class="grow">
       <view class="hero-title">设置</view>
-      <view class="hero-subtitle">联网 · 轮播 · 固件升级</view>
+      <view class="hero-subtitle">联网 · 待机 · 轮播 · 固件升级</view>
     </view>
   </view>
 
-  <view class="section-head">
-    <view class="section-title">相框联网</view>
-    <view class="section-meta">{{connectionKind === 'bluetooth' ? '蓝牙配网' : (connectionKind === 'wifi' ? '当前 Wi-Fi' : '未连接')}}</view>
-  </view>
-
-  <view class="panel-card stack" wx:if="{{connectionKind === 'bluetooth'}}">
-    <view class="row-between">
-      <view class="row"><view class="line-icon sm icon-wifi"></view><view class="heading">设备 Wi-Fi</view></view>
-      <view class="badge {{wifi && wifi.connected ? 'online' : ''}}">{{wifi ? (wifi.connected ? '已连接' : '未连接') : '读取中'}}</view>
-    </view>
-    <view class="wifi-status" wx:if="{{wifi}}">
-      <view class="wifi-status-title">{{wifi.ssid || '—'}}</view>
-      <view class="muted" wx:if="{{wifi.ip}}">IP {{wifi.ip}}</view>
-      <view class="muted" wx:if="{{wifi.reason}}">状态：{{wifiSummary}}</view>
-    </view>
-    <input
-      class="field"
-      placeholder-class="field-placeholder"
-      value="{{wifiSsid}}"
-      placeholder="Wi-Fi 名称（SSID）"
-      adjust-position="{{false}}"
-      cursor-spacing="0"
-      bindinput="editWifiSsid"
-      disabled="{{wifiBusy}}"
-    />
-    <input
-      class="field"
-      password="{{true}}"
-      placeholder-class="field-placeholder"
-      value="{{wifiPassword}}"
-      placeholder="密码（开放网络留空）"
-      adjust-position="{{false}}"
-      cursor-spacing="0"
-      bindinput="editWifiPassword"
-      disabled="{{wifiBusy}}"
-    />
-    <view class="row-between" wx:if="{{wifi && wifi.standby != null}}">
-      <view class="row"><view class="line-icon sm icon-bluetooth"></view><view class="heading">电池供电时随时连接</view></view>
-      <switch color="#249970" checked="{{wifi.standby}}" disabled="{{wifiBusy}}" bindchange="changeStandby" />
-    </view>
-    <view class="muted">开启后保持低频蓝牙广播。关闭时空闲两分钟深睡，短按重刷键可唤醒。</view>
-    <view class="muted">只支持 2.4GHz。保存后相框会自动重连；手机也要连到同一 Wi-Fi，才能用 Wi-Fi 上传整帧。</view>
-    <view class="error-banner" wx:if="{{wifiError}}">{{wifiError}}</view>
-    <view class="notice-banner" wx:if="{{wifiMessage}}">{{wifiMessage}}</view>
-    <button class="task-bar tone-mint" bindtap="saveWifi" disabled="{{wifiBusy || busy || !wifiSsid}}">
-      <view class="check-circle solid">
-        <view class="line-icon sm icon-wifi"></view>
+  <view class="panel-card stack setting-item">
+    <view class="row-between setting-trigger" data-section="wifi" bindtap="toggleSection">
+      <view class="row grow">
+        <view class="check-circle solid"><view class="line-icon sm icon-wifi"></view></view>
+        <view class="task-content">
+          <view class="task-title">相框联网（Wi-Fi）</view>
+          <view class="task-meta">{{connectionKind === 'bluetooth' ? (wifi ? (wifi.connected ? (wifi.ssid + (wifi.ip ? ' · ' + wifi.ip : '')) : '蓝牙配网') : '读取中…') : (connectionKind === 'wifi' ? '当前 Wi-Fi · ' + connectionLabel : '尚未连接相框')}}</view>
+        </view>
       </view>
-      <view class="task-content">
-        <view class="task-meta">{{wifiBusy ? '正在保存…' : '保存后相框自动重连'}}</view>
-        <view class="task-title">保存并连接</view>
-      </view>
-      <view class="task-pill">保存</view>
-    </button>
+      <view class="task-pill">{{openSection === 'wifi' ? '收起 ▴' : '展开 ▾'}}</view>
+    </view>
 
-  </view>
-
-  <view class="panel-card empty-card stack" wx:elif="{{connectionKind === 'wifi'}}">
-    <view class="line-icon icon-wifi"></view>
-    <view class="heading">当前通过 Wi-Fi 连接</view>
-    <view class="muted">当前地址：{{connectionLabel}}</view>
-    <view class="muted">修改相框 Wi-Fi 需要先切到蓝牙，避免改网后当前 Wi-Fi 会话立即中断。</view>
-    <button class="primary" bindtap="goConnect">去连接页用蓝牙连接</button>
-  </view>
-
-  <view class="panel-card empty-card stack" wx:else>
-    <view class="line-icon icon-wifi"></view>
-    <view class="heading">尚未连接相框</view>
-    <view class="muted">先用蓝牙连接相框，才能修改它连接的 Wi-Fi。</view>
-    <button class="primary" bindtap="goConnect">前往连接相框</button>
-  </view>
-
-  <view class="section-head">
-    <view class="section-title">自动轮播</view>
-    <view class="section-meta">照片与组件</view>
-  </view>
-  <view class="panel-card empty-card stack" wx:if="{{!connected}}">
-    <view class="line-icon icon-refresh"></view>
-    <view class="heading">连接后设置轮播</view>
-    <view class="muted">选择默认展示时长，在图库调整每张画面的播放规则。</view>
-  </view>
-  <block wx:else>
-    <view class="panel-card stack">
-      <block wx:if="{{playlist}}">
+    <view class="setting-body stack" wx:if="{{openSection === 'wifi'}}">
+      <block wx:if="{{connectionKind === 'bluetooth'}}">
         <view class="row-between">
-          <view class="row"><view class="line-icon sm icon-refresh"></view><view class="heading">画面轮播</view></view>
-          <switch color="#249970" checked="{{playlist.enabled}}" disabled="{{playlistBusy || busy}}" bindchange="togglePlaylist" />
+          <view class="heading">设备 Wi-Fi</view>
+          <view class="badge {{wifi && wifi.connected ? 'online' : ''}}">{{wifi ? (wifi.connected ? '已连接' : '未连接') : '读取中'}}</view>
         </view>
-        <view class="task-bar tone-mint" bindtap="chooseDefault">
-          <view class="check-circle solid"><view class="line-icon sm icon-refresh"></view></view>
-          <view class="task-content"><view class="task-meta">默认展示时长</view><view class="task-title">{{duration}}</view></view>
-          <view class="task-pill">修改</view>
+        <view class="wifi-status" wx:if="{{wifi}}">
+          <view class="wifi-status-title">{{wifi.ssid || '—'}}</view>
+          <view class="muted" wx:if="{{wifi.ip}}">IP {{wifi.ip}}</view>
+          <view class="muted" wx:if="{{wifi.reason}}">状态：{{wifiSummary}}</view>
         </view>
-        <view class="muted">在图库点选照片可单独设置。每张照片刷完后开始计时。</view>
+        <input
+          class="field"
+          placeholder-class="field-placeholder"
+          value="{{wifiSsid}}"
+          placeholder="Wi-Fi 名称（SSID）"
+          adjust-position="{{false}}"
+          cursor-spacing="0"
+          bindinput="editWifiSsid"
+          disabled="{{wifiBusy}}"
+        />
+        <input
+          class="field"
+          password="{{true}}"
+          placeholder-class="field-placeholder"
+          value="{{wifiPassword}}"
+          placeholder="密码（开放网络留空）"
+          adjust-position="{{false}}"
+          cursor-spacing="0"
+          bindinput="editWifiPassword"
+          disabled="{{wifiBusy}}"
+        />
+        <view class="muted">只支持 2.4GHz。保存后相框会自动重连；手机连到同一 Wi-Fi 后传图更快。</view>
+        <view class="error-banner" wx:if="{{wifiError}}">{{wifiError}}</view>
+        <view class="notice-banner" wx:if="{{wifiMessage}}">{{wifiMessage}}</view>
+        <button class="task-bar tone-mint" bindtap="saveWifi" disabled="{{wifiBusy || busy || !wifiSsid}}">
+          <view class="check-circle solid">
+            <view class="line-icon sm icon-wifi"></view>
+          </view>
+          <view class="task-content">
+            <view class="task-meta">{{wifiBusy ? '正在保存…' : '保存后相框自动重连'}}</view>
+            <view class="task-title">保存并连接</view>
+          </view>
+          <view class="task-pill">保存</view>
+        </button>
       </block>
-      <view wx:elif="{{playlistBusy}}" class="muted">读取轮播设置…</view>
-      <view wx:if="{{playlistError}}" class="error-banner">{{playlistError}}</view>
-    </view>
-
-  </block>
-
-  <view class="section-head">
-    <view class="section-title">固件升级</view>
-    <view class="section-meta">无线 OTA</view>
-  </view>
-
-  <view class="panel-card empty-card stack" wx:if="{{!connected}}">
-    <view class="line-icon icon-flash"></view>
-    <view class="heading">尚未连接，暂时不能升级</view>
-    <view class="muted">连接相框后，可下载云端或本地固件进行无线 OTA 升级。</view>
-  </view>
-
-  <block wx:if="{{connected}}">
-  <view class="bento-grid">
-    <view class="bento-tile compact tone-blue" hover-class="tap-pressed" hover-stay-time="110" bindtap="chooseLocal">
-      <view class="bento-top">
-        <view class="line-icon icon-folder"></view>
-        <view class="bento-tag">本地</view>
+      <view class="empty-card stack" wx:elif="{{connectionKind === 'wifi'}}">
+        <view class="line-icon icon-wifi"></view>
+        <view class="heading">当前通过 Wi-Fi 连接</view>
+        <view class="muted">当前地址：{{connectionLabel}}</view>
+        <view class="muted">修改相框 Wi-Fi 需要先切到蓝牙，避免改网后当前 Wi-Fi 会话立即中断。</view>
       </view>
-      <view class="bento-body">
-        <view class="bento-time">微信聊天文件</view>
-        <view class="bento-name">从手机文件选择</view>
-      </view>
-    </view>
-
-    <view class="bento-tile compact tone-mint" hover-class="tap-pressed" hover-stay-time="110" bindtap="loadCloud">
-      <view class="bento-top">
-        <view class="line-icon icon-cloud"></view>
-        <view class="bento-tag">云端</view>
-      </view>
-      <view class="bento-body">
-        <view class="bento-time">{{files.length ? '已发现 ' + files.length + ' 个镜像' : '云端发布清单'}}</view>
-        <view class="bento-name">云存储固件</view>
+      <view class="empty-card stack" wx:else>
+        <view class="line-icon icon-wifi"></view>
+        <view class="heading">尚未连接相框</view>
+        <view class="muted">先用蓝牙连接相框，才能修改它连接的 Wi-Fi。</view>
       </view>
     </view>
   </view>
 
-  <view class="panel-card tone-yellow stack" wx:if="{{selected}}">
-    <view class="row-between">
-      <view class="heading">已就绪镜像</view>
-      <view class="badge online">版本 {{version}}</view>
+  <view class="panel-card stack setting-item">
+    <view class="row-between setting-trigger" data-section="standby" bindtap="toggleSection">
+      <view class="row grow">
+        <view class="check-circle solid"><view class="line-icon sm icon-bluetooth"></view></view>
+        <view class="task-content">
+          <view class="task-title">电池供电时随时连接</view>
+          <view class="task-meta">{{connectionKind === 'bluetooth' && wifi && wifi.standby != null ? (wifi.standby ? '已开启 · 低频广播自动浅睡' : '已关闭 · 空闲 2 分钟深睡') : (connected ? '需通过蓝牙会话调整' : '尚未连接相框')}}</view>
+        </view>
+      </view>
+      <switch wx:if="{{connectionKind === 'bluetooth' && wifi && wifi.standby != null}}" color="#249970" checked="{{wifi.standby}}" disabled="{{wifiBusy}}" catchtap="noop" bindchange="changeStandby" />
+      <view wx:else class="task-pill">{{openSection === 'standby' ? '收起 ▴' : '展开 ▾'}}</view>
     </view>
-    <view class="selected-name">{{selected}}</view>
-    <view class="muted">镜像已通过 ESP-IDF 魔数与 LumenFolio 工程名校验。升级期间请保持相框供电并停留在当前页面。</view>
-    <button class="task-bar tone-mint" bindtap="confirmUpgrade" disabled="{{busy}}">
-      <view class="check-circle solid">
-        <view class="line-icon sm icon-check"></view>
-      </view>
-      <view class="task-content">
-        <view class="task-meta">目标版本 {{version}} · 自动回滚保护</view>
-        <view class="task-title">{{busy ? '正在升级…' : '开始升级'}}</view>
-      </view>
-      <view class="task-pill">刷写</view>
-    </button>
+
+    <view class="setting-body stack" wx:if="{{openSection === 'standby'}}">
+      <view class="muted">开启后保持低频蓝牙广播并进入自动浅睡，手机可随时连接；关闭则空闲两分钟后进入深度睡眠，短按重刷键唤醒。</view>
+      <view class="muted" wx:if="{{connectionKind === 'wifi'}}">当前处于 Wi-Fi 会话，请先到连接页改用蓝牙连接相框后切换。</view>
+      <view class="muted" wx:elif="{{!connected}}">尚未连接相框，蓝牙连接后可直接切换此开关。</view>
+      <view class="error-banner" wx:if="{{wifiError}}">{{wifiError}}</view>
+    </view>
   </view>
 
-  <view class="section-head" wx:if="{{files.length || cloud}}">
-    <view class="section-title">云端固件列表</view>
-    <view class="section-meta">{{files.length}} 项</view>
-  </view>
-
-  <view class="panel-card" wx:if="{{cloud && !files.length}}">
-    <view class="muted">{{cloud}}</view>
-  </view>
-
-  <view class="task-list" wx:if="{{files.length}}">
-    <button
-      class="task-bar {{index % 3 === 0 ? 'tone-mint' : (index % 3 === 1 ? 'tone-yellow' : 'tone-coral')}}"
-      wx:for="{{files}}"
-      wx:key="fileID"
-      data-id="{{item.fileID}}"
-      bindtap="chooseCloud"
-      disabled="{{busy}}"
-    >
-      <view class="check-circle solid">
-        <view class="line-icon sm icon-cloud"></view>
+  <view class="panel-card stack setting-item">
+    <view class="row-between setting-trigger" data-section="playlist" bindtap="toggleSection">
+      <view class="row grow">
+        <view class="check-circle solid"><view class="line-icon sm icon-refresh"></view></view>
+        <view class="task-content">
+          <view class="task-title">自动轮播</view>
+          <view class="task-meta">{{!connected ? '尚未连接相框' : (playlist ? (playlist.enabled ? '已开启 · 默认 ' + duration : '已关闭 · ' + duration) : '读取中…')}}</view>
+        </view>
       </view>
-      <view class="task-content">
-        <view class="task-meta">{{item.sizeText}}{{item.updated ? ' · ' + item.updated : ''}}</view>
-        <view class="task-title">{{item.name}}</view>
+      <view class="task-pill">{{openSection === 'playlist' ? '收起 ▴' : '展开 ▾'}}</view>
+    </view>
+
+    <view class="setting-body stack" wx:if="{{openSection === 'playlist'}}">
+      <view class="empty-card stack" wx:if="{{!connected}}">
+        <view class="line-icon icon-refresh"></view>
+        <view class="heading">尚未连接相框</view>
+        <view class="muted">连接相框后选择默认展示时长，并在图库调整每张画面的播放顺序。</view>
       </view>
-      <view class="task-pill">下载</view>
-    </button>
+      <block wx:else>
+        <block wx:if="{{playlist}}">
+          <view class="row-between">
+            <view class="heading">画面轮播</view>
+            <switch color="#249970" checked="{{playlist.enabled}}" disabled="{{playlistBusy || busy}}" bindchange="togglePlaylist" />
+          </view>
+          <view class="task-bar tone-mint" bindtap="chooseDefault">
+            <view class="check-circle solid"><view class="line-icon sm icon-refresh"></view></view>
+            <view class="task-content"><view class="task-meta">默认展示时长</view><view class="task-title">{{duration}}</view></view>
+            <view class="task-pill">修改</view>
+          </view>
+          <view class="muted">在图库点选照片可单独设置。每张照片刷完后开始计时。</view>
+        </block>
+        <view wx:elif="{{playlistBusy}}" class="muted">读取轮播设置…</view>
+        <view wx:if="{{playlistError}}" class="error-banner">{{playlistError}}</view>
+      </block>
+    </view>
   </view>
 
-  <view class="notice-banner" wx:if="{{progress}}">{{progress}}</view>
-  <view class="error-banner" wx:if="{{error}}">{{error}}</view>
-  </block>
+  <view class="panel-card stack setting-item">
+    <view class="row-between setting-trigger" data-section="ota" bindtap="toggleSection">
+      <view class="row grow">
+        <view class="check-circle solid"><view class="line-icon sm icon-flash"></view></view>
+        <view class="task-content">
+          <view class="task-title">固件升级（OTA）</view>
+          <view class="task-meta">{{!connected ? '尚未连接相框' : (selected ? '已就绪 · ' + version : (files.length ? '云端可用 ' + files.length + ' 项' : '本地文件或云端升级'))}}</view>
+        </view>
+      </view>
+      <view class="task-pill">{{openSection === 'ota' ? '收起 ▴' : '展开 ▾'}}</view>
+    </view>
+
+    <view class="setting-body stack" wx:if="{{openSection === 'ota'}}">
+      <view class="empty-card stack" wx:if="{{!connected}}">
+        <view class="line-icon icon-flash"></view>
+        <view class="heading">尚未连接相框</view>
+        <view class="muted">连接相框后，可选择微信聊天文件或云端固件进行无线 OTA 升级。</view>
+      </view>
+      <block wx:else>
+        <view class="bento-grid">
+          <view class="bento-tile compact tone-blue" hover-class="tap-pressed" hover-stay-time="110" bindtap="chooseLocal">
+            <view class="bento-top">
+              <view class="line-icon icon-folder"></view>
+              <view class="bento-tag">本地</view>
+            </view>
+            <view class="bento-body">
+              <view class="bento-time">微信聊天文件</view>
+              <view class="bento-name">从手机文件选择</view>
+            </view>
+          </view>
+
+          <view class="bento-tile compact tone-mint" hover-class="tap-pressed" hover-stay-time="110" bindtap="loadCloud">
+            <view class="bento-top">
+              <view class="line-icon icon-cloud"></view>
+              <view class="bento-tag">云端</view>
+            </view>
+            <view class="bento-body">
+              <view class="bento-time">{{files.length ? '已发现 ' + files.length + ' 个镜像' : '云端发布清单'}}</view>
+              <view class="bento-name">云存储固件</view>
+            </view>
+          </view>
+        </view>
+
+        <view class="panel-card tone-yellow stack" wx:if="{{selected}}">
+          <view class="row-between">
+            <view class="heading">已就绪镜像</view>
+            <view class="badge online">版本 {{version}}</view>
+          </view>
+          <view class="selected-name">{{selected}}</view>
+          <view class="muted">镜像已通过 ESP-IDF 魔数与 LumenFolio 工程名校验。升级期间请保持相框供电并停留在当前页面。</view>
+          <button class="task-bar tone-mint" bindtap="confirmUpgrade" disabled="{{busy}}">
+            <view class="check-circle solid">
+              <view class="line-icon sm icon-check"></view>
+            </view>
+            <view class="task-content">
+              <view class="task-meta">目标版本 {{version}} · 自动回滚保护</view>
+              <view class="task-title">{{busy ? '正在升级…' : '开始升级'}}</view>
+            </view>
+            <view class="task-pill">刷写</view>
+          </button>
+        </view>
+
+        <view class="section-head" wx:if="{{files.length || cloud}}">
+          <view class="section-title">云端固件列表</view>
+          <view class="section-meta">{{files.length}} 项</view>
+        </view>
+
+        <view class="panel-card" wx:if="{{cloud && !files.length}}">
+          <view class="muted">{{cloud}}</view>
+        </view>
+
+        <view class="task-list" wx:if="{{files.length}}">
+          <button
+            class="task-bar {{index % 3 === 0 ? 'tone-mint' : (index % 3 === 1 ? 'tone-yellow' : 'tone-coral')}}"
+            wx:for="{{files}}"
+            wx:key="fileID"
+            data-id="{{item.fileID}}"
+            bindtap="chooseCloud"
+            disabled="{{busy}}"
+          >
+            <view class="check-circle solid">
+              <view class="line-icon sm icon-cloud"></view>
+            </view>
+            <view class="task-content">
+              <view class="task-meta">{{item.sizeText}}{{item.updated ? ' · ' + item.updated : ''}}</view>
+              <view class="task-title">{{item.name}}</view>
+            </view>
+            <view class="task-pill">下载</view>
+          </button>
+        </view>
+
+        <view class="notice-banner" wx:if="{{progress}}">{{progress}}</view>
+        <view class="error-banner" wx:if="{{error}}">{{error}}</view>
+      </block>
+    </view>
+  </view>
 </view>

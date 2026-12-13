@@ -30,7 +30,24 @@
   text-align: center;
 }
 
+.setting-item {
+  padding: 24rpx 28rpx;
+}
+
+.setting-trigger {
+  gap: 16rpx;
+}
+
+.setting-body {
+  padding-top: 18rpx;
+  border-top: 2rpx solid rgba(22, 22, 22, .12);
+}
+
 @media (prefers-color-scheme: dark) {
+  .setting-body {
+    border-color: rgba(244, 238, 226, .16);
+  }
+
   .selected-name {
     color: #F4EEE2;
   }

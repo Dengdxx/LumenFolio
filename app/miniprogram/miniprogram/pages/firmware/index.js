@@ -26,6 +26,7 @@ Page({
     error: "",
     cloud: "",
     busy: false,
+    openSection: "",
   },
 
   onShow() {
@@ -53,6 +54,13 @@ Page({
   goConnect() {
     wx.switchTab({ url: "/pages/connect/index" })
   },
+
+  toggleSection(event) {
+    const section = event.currentTarget.dataset.section
+    this.setData({ openSection: this.data.openSection === section ? "" : section })
+  },
+
+  noop() {},
 
   async syncPlaylist(rule) {
     const session = workspace.current()
