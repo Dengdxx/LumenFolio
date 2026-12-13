@@ -11,6 +11,7 @@
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "esp_timer.h"
+#include "esp_netif_sntp.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "led_fsm.h"
@@ -214,6 +215,12 @@ void on_got_ip(void *, esp_event_base_t base, int32_t id, void *data)
              ssid, IP2STR(&event->ip_info.ip), IP2STR(&event->ip_info.gw));
     // 关联完成后再次关闭 modem sleep，防止省电模式拖慢局域网传图与预览。
     esp_wifi_set_ps(WIFI_PS_NONE);
+    // 日期组件独立于天气，DHCP 成功即启动一次网络校时。
+    static bool syncing;
+    if (!syncing) {
+        esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("ntp.aliyun.com");
+        syncing = esp_netif_sntp_init(&cfg) == ESP_OK;
+    }
     led_event_post(LED_EV_WIFI_CONNECTED, 0);
 }
 

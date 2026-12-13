@@ -269,7 +269,7 @@ esp_err_t otaServiceStart(void)
     config.recv_wait_timeout = 10;
     config.open_fn = configureSocket;
     // OTA 3 条、画面浏览 9 条、控制台 1 条、Wi-Fi 配置 2 条，再留余量。
-    config.max_uri_handlers = 18;
+    config.max_uri_handlers = 24;
     /* 空闲连接可由新连接回收，避免 OTA 客户端断线后端口被长期占用。 */
     config.lru_purge_enable = true;
     esp_err_t error = httpd_start(&server, &config);

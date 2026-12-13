@@ -1,0 +1,73 @@
+<view class="page stack">
+  <status-info />
+  <view class="hero-header">
+    <view class="grow"><view class="hero-title">{{heading}}</view></view>
+    <button class="pill-action" wx:if="{{kind}}" bindtap="back" disabled="{{busy}}">全部组件</button>
+  </view>
+  <view class="error-banner" wx:if="{{error}}">{{error}}</view>
+  <view class="notice-banner" wx:if="{{progress}}">{{progress}}</view>
+  <block wx:if="{{!kind}}">
+    <view class="bento-grid">
+      <view wx:for="{{types}}" wx:key="kind" class="bento-tile {{item.tone}}" data-kind="{{item.kind}}" bindtap="choose" hover-class="tap-pressed">
+        <view class="bento-top"><view class="line-icon {{item.icon}}"></view></view>
+        <view class="bento-body"><view class="bento-time">{{item.hint}}</view><view class="bento-name">{{item.name}}</view></view>
+      </view>
+    </view>
+    <view class="section-head" wx:if="{{items.length}}"><view class="section-title">相框上的组件</view></view>
+    <button class="task-bar tone-mint widget-item" wx:for="{{items}}" wx:key="id" data-id="{{item.id}}" bindtap="edit" disabled="{{busy}}">
+      <view class="check-circle solid"><view class="line-icon sm {{item.icon}}"></view></view>
+      <view class="task-content"><view class="task-meta">{{item.label}}</view><view class="task-title">{{item.title}}</view></view>
+      <view class="task-pill">编辑</view>
+    </button>
+    <navigator class="primary" wx:if="{{connected}}" url="/pages/gallery/index" open-type="switchTab">到图库调整轮播</navigator>
+  </block>
+  <block wx:elif="{{kind === 'weather'}}">
+    <view wx:if="{{playlistError}}" class="error-banner">{{playlistError}}</view>
+    <view wx:if="{{playlistBusy}}" class="muted">正在同步天气设置…</view>
+    <view class="panel-card stack" wx:if="{{playlist.weather}}">
+      <view class="row-between">
+        <view class="row"><view class="line-icon sm icon-weather"></view><view class="heading">天气播报</view></view>
+        <switch color="#249970" checked="{{playlist.weather.enabled}}" disabled="{{playlistBusy || busy || !playlist.weather.configured}}" bindchange="toggleWeather" />
+      </view>
+      <view class="muted">{{playlist.enabled ? '天气画报（weather.bin）可在图库调整顺序，展示时自动联网更新。' : '单独开启时，相框按展示时长更新天气。'}}</view>
+      <block wx:if="{{playlist.weather.configured}}">
+        <view class="setting-line row-between" bindtap="chooseWeatherDuration">
+          <view>展示时长</view><view class="setting-value">{{weatherLabel}} ›</view>
+        </view>
+        <view class="setting-line row-between" bindtap="chooseHours">
+          <view>逐小时预报</view><view class="setting-value">未来 {{playlist.weather.hours}} 小时 ›</view>
+        </view>
+        <view class="setting-line row-between" bindtap="editPlace">
+          <view>天气位置</view><view class="setting-value">{{editingPlace ? '取消' : (playlist.weather.latitude + ', ' + playlist.weather.longitude + ' ›')}}</view>
+        </view>
+        <block wx:if="{{editingPlace}}">
+          <view class="row">
+            <view class="grow"><view class="muted">纬度 · 北为正</view><input class="field" value="{{latitude}}" data-field="latitude" bindinput="changeCoordinate" /></view>
+            <view class="grow"><view class="muted">经度 · 东为正</view><input class="field" value="{{longitude}}" data-field="longitude" bindinput="changeCoordinate" /></view>
+          </view>
+          <button class="primary" bindtap="savePlace" disabled="{{playlistBusy}}">保存位置</button>
+        </block>
+        <button class="task-bar tone-yellow" bindtap="refreshWeather" disabled="{{weatherBusy || busy || playlistBusy || editingPlace}}">
+          <view class="check-circle solid"><view class="line-icon sm icon-weather"></view></view>
+          <view class="task-content"><view class="task-meta">{{playlist.weather.status}}</view><view class="task-title">{{weatherBusy ? '相框正在处理' : '立即更新并显示'}}</view></view>
+          <view class="task-pill">天气</view>
+        </button>
+      </block>
+      <view class="muted" wx:else>请通过 USB 为相框配置和风天气凭据。</view>
+      <view wx:if="{{weatherError}}" class="error-banner">{{weatherError}}</view>
+    </view>
+  </block>
+  <block wx:else>
+    <view class="panel-card stack">
+      <input class="field" maxlength="18" placeholder="标题" value="{{title}}" data-key="title" bindinput="change" disabled="{{busy}}" />
+      <picker wx:if="{{kind === 'countdown'}}" mode="date" value="{{date}}" start="1970-01-01" end="2099-12-31" bindchange="change" data-key="date" disabled="{{busy}}">
+        <view class="row-between setting-line"><view>目标日期</view><view class="setting-value">{{date}} ›</view></view>
+      </picker>
+      <textarea wx:elif="{{kind === 'memo'}}" class="field widget-notes" placeholder="输入备忘内容，最多 12 行" value="{{body}}" maxlength="240" bindinput="change" data-key="body" disabled="{{busy}}" />
+      <input wx:else class="field" placeholder="月历下方的寄语（选填）" maxlength="22" value="{{body}}" bindinput="change" data-key="body" disabled="{{busy}}" />
+      <canvas type="2d" id="sheet" class="widget-preview"></canvas>
+      <button class="primary" wx:if="{{connected}}" bindtap="save" disabled="{{busy || !title}}">{{busy ? '正在同步…' : (editing ? '更新并显示' : '保存到相框并显示')}}</button>
+    </view>
+  </block>
+  <button class="primary" wx:if="{{!connected}}" bindtap="goConnect">连接相框</button>
+</view>

@@ -33,7 +33,7 @@
   <view class="bento-grid">
     <view class="bento-tile tone-blue {{step === 'bluetooth' ? 'active-tile' : ''}}" hover-class="tap-pressed" hover-stay-time="110" bindtap="quickConnect">
       <view class="bento-top">
-        <view class="line-icon icon-bluetooth"></view>
+        <view class="line-icon icon-link"></view>
         <view class="bento-tag">自动</view>
       </view>
       <view class="bento-body">
@@ -42,16 +42,16 @@
       </view>
     </view>
 
-    <view class="bento-tile tone-mint {{step === 'wifi' ? 'active-tile' : ''}}" hover-class="tap-pressed" hover-stay-time="110" data-step="wifi" bindtap="choose">
+    <navigator class="bento-tile tone-mint" hover-class="tap-pressed" hover-stay-time="110" url="/pages/widgets/index">
       <view class="bento-top">
-        <view class="line-icon icon-wifi"></view>
-        <view class="bento-tag">局域网</view>
+        <view class="line-icon icon-palette"></view>
+        <view class="bento-tag">画报</view>
       </view>
       <view class="bento-body">
-        <view class="bento-time">输入相框地址</view>
-        <view class="bento-name">Wi-Fi 连接</view>
+        <view class="bento-time">天气、日历与更多</view>
+        <view class="bento-name">组件</view>
       </view>
-    </view>
+    </navigator>
 
     <view class="bento-tile tone-yellow" hover-class="tap-pressed" hover-stay-time="110" bindtap="enterOffline">
       <view class="bento-top">
@@ -76,6 +76,10 @@
     </view>
   </view>
 
+  <view class="row-between">
+    <button class="pill-action" data-step="bluetooth" bindtap="choose" disabled="{{busy}}">配对其他相框</button>
+    <button class="pill-action" data-step="wifi" bindtap="choose" disabled="{{busy}}">手动输入地址</button>
+  </view>
   <view class="sheet-mask" wx:if="{{step}}" catchtap="closeSheet" catchtouchmove="noop">
     <view class="sheet-panel stack" style="{{keyboardBottom ? 'padding-bottom:' + keyboardBottom + 'px' : ''}}" catchtap="noop">
       <view class="sheet-handle"></view>

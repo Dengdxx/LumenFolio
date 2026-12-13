@@ -6,6 +6,7 @@ function open(next) {
   if (session && session !== next) session.close()
   session = next
   if (next && next.identity) {
+    next.syncClock().catch(() => {})
     const previous = wx.getStorageSync("lastFrame") || {}
     const deviceId = next.link.kind === "bluetooth" ? next.link.deviceId :
       (previous.identity === next.identity ? previous.deviceId : "")

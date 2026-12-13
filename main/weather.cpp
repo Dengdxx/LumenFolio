@@ -19,7 +19,6 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
-#include "esp_netif_sntp.h"
 #include "esp_rom_crc.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -161,12 +160,10 @@ bool connect_and_sync()
         status = "相框 Wi-Fi 未连接";
         return false;
     }
-    static bool started;
-    if (!started) {
-        esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("ntp.aliyun.com");
-        started = esp_netif_sntp_init(&cfg) == ESP_OK;
+    for (int attempt = 0; attempt < 40 && time(nullptr) < kValidClock; ++attempt) {
+        vTaskDelay(pdMS_TO_TICKS(250));
     }
-    if (time(nullptr) < kValidClock && (!started || esp_netif_sntp_sync_wait(pdMS_TO_TICKS(10000)) != ESP_OK)) {
+    if (time(nullptr) < kValidClock) {
         status = "网络校时失败";
         return false;
     }

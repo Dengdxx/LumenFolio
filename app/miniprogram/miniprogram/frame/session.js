@@ -214,15 +214,35 @@ class FrameSession {
     return channel.sendFrame(frame, source, name, progress)
   }
 
-  async sendFrame(frame, source, name, progress) {
+  /** 组件源数据和字形与 EPD1 一起提交，服务端按稳定 id 原位更新。 */
+  async saveWidget(frame, id, progress) {
+    const channel = await this.transport()
+    await channel.syncClock()
+    return channel.sendFrame(frame, "sd", id, progress, true)
+  }
+
+  async widget(id) {
+    const response = await this.link.request("GET", "/widget", { query: { source: "sd", id } })
+    if (response.status !== 200) throw fail(response.status, response.body, "组件读取失败")
+    return json(response.body)
+  }
+
+  async syncClock() {
+    const body = textBytes(String(Math.floor(Date.now() / 1000)))
+    const response = await this.link.request("POST", "/clock", { body })
+    if (response.status !== 200) throw new Error("请升级相框固件以使用组件")
+  }
+
+  async sendFrame(frame, source, name, progress, widget = false) {
+    const endpoint = widget ? "/widget" : "/frame/transfer"
     const query = { source }
-    if (source === "sd") query.id = frameFileName(name)
+    if (source === "sd") query.id = widget ? name : frameFileName(name)
     let response
     if (this.link.kind === "wifi") {
       const path = `${wx.env.USER_DATA_PATH}/lumen-upload-${Date.now()}-${Math.floor(Math.random() * 100000)}.bin`
       try {
         await writeUploadFile(path, frame)
-        response = await this.link.upload("/frame/transfer", path, {
+        response = await this.link.upload(endpoint, path, {
           query,
           headers: { "X-Lumen-Frame-Bytes": String(frame.byteLength) },
           expectedBytes: frame.byteLength,
@@ -233,7 +253,7 @@ class FrameSession {
         removeUploadFile(path)
       }
     } else {
-      response = await this.link.request("POST", "/frame/transfer", {
+      response = await this.link.request("POST", endpoint, {
         query,
         body: frame,
         timeout: 180000,

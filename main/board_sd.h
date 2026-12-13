@@ -144,7 +144,7 @@ esp_err_t board_sd_delete_frame(const char *name);
  * @return ESP_ERR_INVALID_ARG 文件名非法，ESP_ERR_INVALID_STATE 卡未挂载，
  *         ESP_ERR_NOT_ALLOWED 已有同名条目，ESP_ERR_NO_MEM 卡空间不足，ESP_FAIL 其他 I/O 错误。
  */
-esp_err_t board_sd_save_frame(const char *name, const uint8_t *data, size_t size);
+esp_err_t board_sd_save_frame(const char *name, const uint8_t *data, size_t size, bool widget = false);
 
 /** @brief 从当前浏览文件顺序读取一块。调用方按 open 返回的总长分块读取。 */
 esp_err_t board_sd_browse_read(uint8_t *data, size_t size);
@@ -193,3 +193,6 @@ size_t board_sd_read_root(const char *name, void *bytes, size_t limit);
  */
 int board_sd_scan_frames(char (*names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_frame_revision *revisions,
                          int max_count, uint32_t *mfg, uint32_t *serial, bool validate_header);
+
+/** @brief 读出组件单文件尾部，调用者提供 kWidgetLimit + 1 字节，失败返回零。 */
+size_t board_sd_widget(const char *name, uint8_t *data);

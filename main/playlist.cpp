@@ -1,4 +1,6 @@
 #include "playlist.h"
+#include "widget.h"
+#include <ctime>
 
 #include <algorithm>
 #include <cstdio>
@@ -30,8 +32,19 @@ std::mutex config_lock;
 Json config(nullptr, cJSON_Delete);
 // 仅由显示任务和配置接口在锁内更新。RTC 计数不随 SNTP 校时跳变。
 RTC_DATA_ATTR uint64_t deadline;
+RTC_DATA_ATTR int displayed_day;
+bool midnight_refresh;
+
 RTC_DATA_ATTR char current[BOARD_SD_FRAME_NAME_BYTES];
 RTC_DATA_ATTR char cursor[BOARD_SD_FRAME_NAME_BYTES];
+
+/** @brief 当前组件跨日才触发补刷，轮播到期时优先下一张。 */
+bool date_changed()
+{
+    if (!widget_dynamic(current)) return false;
+    const int today = widget_day();
+    return today && today != displayed_day;
+}
 
 cJSON *field(const cJSON *object, const char *name)
 {
@@ -509,14 +522,19 @@ PhotoRule playlist_rule(const char *name)
 bool playlist_due()
 {
     std::lock_guard lock(config_lock);
-    return deadline != 0 && esp_rtc_get_time_us() >= deadline;
+    return (deadline != 0 && esp_rtc_get_time_us() >= deadline) || date_changed();
 }
 
 uint32_t playlist_sleep_seconds()
 {
     std::lock_guard lock(config_lock);
     const auto now = esp_rtc_get_time_us();
-    const uint32_t check = lumenfolio::board_sleep::kTimerWakeSeconds;
+    uint32_t check = lumenfolio::board_sleep::kTimerWakeSeconds;
+    if (date_changed()) return 1;
+    if (widget_dynamic(current) && widget_day()) {
+        const uint32_t midnight = 86400 - (time(nullptr) + 28800) % 86400;
+        check = std::min(check, midnight);
+    }
     if (!deadline) return check;
     if (now >= deadline) return 1;
     return std::min<uint32_t>(check, (deadline - now + kSecond - 1) / kSecond);
@@ -525,7 +543,12 @@ uint32_t playlist_sleep_seconds()
 bool playlist_next(char *name, size_t size)
 {
     std::lock_guard lock(config_lock);
-    if (!deadline || esp_rtc_get_time_us() < deadline) return false;
+    if (!deadline || esp_rtc_get_time_us() < deadline) {
+        if (!date_changed()) return false;
+        midnight_refresh = true;
+        strlcpy(name, current, size);
+        return true;
+    }
     const bool photos_on = cJSON_IsTrue(field(config.get(), "enabled"));
     const bool weather_on = weather_options().enabled;
     if (!photos_on) {
@@ -565,7 +588,7 @@ bool playlist_next(char *name, size_t size)
         if (!rule_for(id).enabled) continue;
         strlcpy(cursor, id, sizeof(cursor));
         const bool is_weather = strcasecmp(id, kWeatherFile) == 0;
-        if (!is_weather && !strcasecmp(current, id)) break;
+        if (!is_weather && !strcasecmp(current, id) && !date_changed()) break;
         strlcpy(name, id, size);
         free(names);
         return true;
@@ -578,7 +601,14 @@ bool playlist_next(char *name, size_t size)
 void playlist_shown(const char *name, bool success)
 {
     std::lock_guard lock(config_lock);
+    if (midnight_refresh) {
+        midnight_refresh = false;
+        displayed_day = widget_day();
+        if (!success) current[0] = 0;
+        return;
+    }
     if (success) {
+        displayed_day = widget_day();
         strlcpy(current, name, sizeof(current));
         strlcpy(cursor, name, sizeof(cursor));
     }

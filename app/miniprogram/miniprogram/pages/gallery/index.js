@@ -495,8 +495,11 @@ function removeFile(path) {
 
 function present(picture, source) {
   const isWeather = Boolean(picture.id) && picture.id.toLowerCase() === "weather.bin"
+  const component = /^LF-(calendar|memo|countdown)(?:-\d{13})?\.bin$/.exec(picture.id)
+  const label = component && { calendar: "日历", memo: "备忘录", countdown: "倒数日" }[component[1]]
   return {
     ...picture,
+    label,
     isWeather,
     dragStyle: "",
     rule: typeof picture.enabled === "boolean" ? {

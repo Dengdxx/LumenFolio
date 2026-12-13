@@ -17,6 +17,8 @@
 #include "ota_service.h"
 #include "transfer_light.h"
 #include "weather.h"
+#include "widget.h"
+#include <sys/time.h>
 
 namespace {
 
@@ -386,15 +388,15 @@ esp_err_t read_uploaded_frame(void *context, size_t offset, uint8_t *data, size_
 
 /** @brief 校验整帧、压缩校验和及六色色码后才提交到 SD，验证缓冲与显示任务隔离。 */
 esp_err_t save_sd_upload(httpd_req_t *request, const char *name, const uint8_t *prefetched, size_t prefetched_bytes,
-                         const epd_frame_info_t &info)
+                         const epd_frame_info_t &info, size_t bytes)
 {
     const size_t scratch = info.compressed ? 2 * EPD_FRAME_PIXEL_BYTES : 0;
-    auto *frame = static_cast<uint8_t *>(heap_caps_malloc(info.frame_bytes + scratch,
+    auto *frame = static_cast<uint8_t *>(heap_caps_malloc(bytes + scratch,
                                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (frame == nullptr) return ESP_ERR_NO_MEM;
     memcpy(frame, prefetched, prefetched_bytes);
     esp_err_t err = ESP_ERR_INVALID_RESPONSE;
-    if (receive_exact(request, frame + prefetched_bytes, info.frame_bytes - prefetched_bytes)) {
+    if (receive_exact(request, frame + prefetched_bytes, bytes - prefetched_bytes)) {
         uint8_t *pixels = frame + info.header_bytes;
         err = ESP_OK;
         if (info.compressed) {
@@ -412,7 +414,12 @@ esp_err_t save_sd_upload(httpd_req_t *request, const char *name, const uint8_t *
             }
         }
         if (err == ESP_OK) {
-            err = board_sd_save_frame(name, frame, info.frame_bytes);
+            const bool widget = bytes > info.frame_bytes;
+            if (widget && !widget_valid(name, frame + info.frame_bytes, bytes - info.frame_bytes)) {
+                err = ESP_ERR_INVALID_RESPONSE;
+            } else {
+                err = board_sd_save_frame(name, frame, bytes, widget);
+            }
             if (err == ESP_ERR_NO_MEM) err = ESP_ERR_INVALID_SIZE;  // 卡容量，不是 PSRAM。
         }
     }
@@ -421,7 +428,7 @@ esp_err_t save_sd_upload(httpd_req_t *request, const char *name, const uint8_t *
 }
 
 /** @brief 接收并校验完整帧，保存至 SD 后返回送屏回执。 */
-esp_err_t upload_frame(httpd_req_t *request, const char *sd_name)
+esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = false)
 {
     if (httpd_req_get_hdr_value_len(request, "Transfer-Encoding") || !request->content_len) {
         return send_text(request, "411 Length Required", "需要固定的 Content-Length，不接受分块传输\n");
@@ -440,7 +447,7 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name)
             return send_text(request, "400 Bad Request", "multipart 上传缺少有效帧长度\n");
         }
     }
-    if (frame_bytes < EPD_FRAME_ZLIB_HEADER_BYTES || frame_bytes > EPD_FRAME_MAX_BYTES) {
+    if (frame_bytes < EPD_FRAME_ZLIB_HEADER_BYTES || frame_bytes > EPD_FRAME_MAX_BYTES + (widget ? kWidgetLimit : 0)) {
         return send_text(request, "413 Content Too Large", "帧长度必须在 16 到 960012 字节之间\n");
     }
     if (!board_sd_mounted()) {
@@ -472,10 +479,10 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name)
         prefetched_bytes = EPD_FRAME_ZLIB_HEADER_BYTES;
     }
     if (epd_frame_parse_header(prefetched, EPD_FRAME_ZLIB_HEADER_BYTES, &info) != ESP_OK ||
-        info.frame_bytes != frame_bytes) {
+        (widget ? (info.compressed || frame_bytes <= info.frame_bytes) : info.frame_bytes != frame_bytes)) {
         return send_text(request, "422 Unprocessable Content", "帧头或帧长度无效\n");
     }
-    const esp_err_t err = save_sd_upload(request, sd_name, prefetched, prefetched_bytes, info);
+    const esp_err_t err = save_sd_upload(request, sd_name, prefetched, prefetched_bytes, info, frame_bytes);
     switch (err) {
     case ESP_OK: break;
     case ESP_ERR_INVALID_ARG:
@@ -503,6 +510,42 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name)
     httpd_resp_set_status(request, "202 Accepted");
     httpd_resp_set_type(request, "application/json");
     return httpd_resp_sendstr(request, body);
+}
+
+/** @brief 组件复用帧上传、校验、灯语和显示回执，GET 只回传编辑数据。 */
+esp_err_t handle_widget(httpd_req_t *request)
+{
+    encoded_id id;
+    if (parse_query(request, &id) != frame_source::sd) return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "组件名称无效");
+    if (request->method == HTTP_POST) {
+        if (app_storage_transfer_pending()) return send_text(request, "409 Conflict", "上一张画面仍在上屏");
+        return upload_frame(request, id, true);
+    }
+    const FrameTransfer transfer;
+    auto *data = static_cast<uint8_t *>(heap_caps_malloc(kWidgetLimit + 1, MALLOC_CAP_SPIRAM));
+    if (!data) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
+    const size_t size = board_sd_widget(id, data);
+    httpd_resp_set_type(request, "application/json");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    const esp_err_t err = size ? httpd_resp_send(request, reinterpret_cast<char *>(data + kWidgetPrefix), size - kWidgetPrefix)
+                               : httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "组件不存在");
+    free(data);
+    return err;
+}
+
+/** @brief 仅在系统时间失效时采用手机时间，避免覆盖已同步的网络时钟。 */
+esp_err_t handle_clock(httpd_req_t *request)
+{
+    char body[11] = {};
+    if (request->content_len != 10 || !receive_exact(request, reinterpret_cast<uint8_t *>(body), 10) ||
+        strspn(body, "0123456789") != 10) return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "时间无效");
+    const time_t now = strtoll(body, nullptr, 10);
+    if (now < 1735689600 || now >= 4102444800LL) return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "日期超界");
+    if (!widget_day()) {
+        const timeval tv = {now, 0};
+        if (settimeofday(&tv, nullptr)) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "校时失败");
+    }
+    return httpd_resp_sendstr(request, "{}");
 }
 
 esp_err_t handle_transfer_upload(httpd_req_t *request)
@@ -887,6 +930,9 @@ esp_err_t handle_frame_delete(httpd_req_t *request)
 esp_err_t app_register_frame_browse()
 {
     static const httpd_uri_t routes[] = {
+        {.uri = "/widget", .method = HTTP_GET, .handler = handle_widget, .user_ctx = nullptr},
+        {.uri = "/widget", .method = HTTP_POST, .handler = handle_widget, .user_ctx = nullptr},
+        {.uri = "/clock", .method = HTTP_POST, .handler = handle_clock, .user_ctx = nullptr},
         {.uri = "/frames", .method = HTTP_GET, .handler = handle_frame_list, .user_ctx = nullptr},
         {.uri = "/frames/storage", .method = HTTP_GET, .handler = handle_frame_storage, .user_ctx = nullptr},
         {.uri = "/frame", .method = HTTP_GET, .handler = handle_frame_download, .user_ctx = nullptr},

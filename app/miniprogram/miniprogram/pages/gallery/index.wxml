@@ -44,10 +44,10 @@
         bindtap="openPicture"
       >
         <view class="check-circle {{selected === item.id ? 'solid' : ''}}">
-          <view class="line-icon sm {{selected === item.id ? 'icon-check' : (item.isWeather ? 'icon-sparkles' : 'icon-crop')}}"></view>
+          <view class="line-icon sm {{selected === item.id ? 'icon-check' : (item.isWeather || item.label ? 'icon-sparkles' : 'icon-crop')}}"></view>
         </view>
         <view class="task-content">
-          <view class="task-meta">#{{index + 1}} · {{item.isWeather ? '天气画报 · ' : ''}}{{item.rule ? (item.rule.enabled ? item.rule.label : '跳过轮播') : 'SD 卡照片'}}</view>
+          <view class="task-meta">#{{index + 1}} · {{item.isWeather ? '天气画报 · ' : (item.label ? item.label + ' · ' : '')}}{{item.rule ? (item.rule.enabled ? item.rule.label : '跳过轮播') : 'SD 卡照片'}}</view>
           <view class="task-title">{{item.name}}</view>
         </view>
         <view

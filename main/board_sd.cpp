@@ -1,4 +1,7 @@
 #include "board_sd.h"
+#include "widget.h"
+#include "esp_heap_caps.h"
+#include <memory>
 
 #include <atomic>
 #include <dirent.h>
@@ -123,6 +126,30 @@ esp_err_t board_sd_mount()
         return err;
     }
 
+    // FAT 覆盖需两次改名。掉电时优先保留已提交的文件，否则恢复最近一份有效组件。
+    DIR *root = opendir(BOARD_SD_MOUNT_POINT);
+    if (root) {
+        while (auto *entry = readdir(root)) {
+            const char *name = entry->d_name;
+            const size_t length = strlen(name);
+            if (length < 12 || length >= BOARD_SD_FRAME_NAME_BYTES || strncmp(name, "LF-", 3) ||
+                strcmp(name + length - 8, ".bin.bak")) continue;
+            char backup[128], path[128];
+            snprintf(backup, sizeof(backup), BOARD_SD_MOUNT_POINT "/%.*s", int(length), name);
+            snprintf(path, sizeof(path), BOARD_SD_MOUNT_POINT "/%.*s", int(length - 4), name);
+            FILE *old = fopen(backup, "rb");
+            if (!old) continue;
+            auto *data = static_cast<uint8_t *>(heap_caps_malloc(kWidgetLimit + 1, MALLOC_CAP_SPIRAM));
+            const bool valid = data && widget_read(old, strrchr(path, '/') + 1, data);
+            fclose(old);
+            free(data);
+            if (!valid) continue;
+            struct stat st = {};
+            if (stat(path, &st) != 0 && errno == ENOENT) rename(backup, path);
+            else if (S_ISREG(st.st_mode)) unlink(backup);
+        }
+        closedir(root);
+    }
     s_card = card;
     sdmmc_card_print_info(stdout, card);
     ESP_LOGI(kTag, "已挂载到 %s", BOARD_SD_MOUNT_POINT);
@@ -463,7 +490,7 @@ esp_err_t board_sd_delete_frame(const char *name)
     return ESP_OK;
 }
 
-esp_err_t board_sd_save_frame(const char *name, const uint8_t *data, size_t size)
+esp_err_t board_sd_save_frame(const char *name, const uint8_t *data, size_t size, bool widget)
 {
     if (!is_frame_name(name) || name[0] == ' ' || strpbrk(name, "*?\"<>|") != nullptr) {
         return ESP_ERR_INVALID_ARG;
@@ -478,8 +505,21 @@ esp_err_t board_sd_save_frame(const char *name, const uint8_t *data, size_t size
     char path[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
     snprintf(path, sizeof(path), "%s/%s", BOARD_SD_MOUNT_POINT, name);
     struct stat info = {};
-    if (stat(path, &info) == 0) return ESP_ERR_NOT_ALLOWED;
-    if (errno != ENOENT) return errno == EINVAL ? ESP_ERR_INVALID_ARG : ESP_FAIL;
+    const bool exists = stat(path, &info) == 0;
+    if (!exists && errno != ENOENT) return errno == EINVAL ? ESP_ERR_INVALID_ARG : ESP_FAIL;
+    char backup[sizeof(path) + 4];
+    snprintf(backup, sizeof(backup), "%s.bak", path);
+    if (exists) {
+        if (!widget || !S_ISREG(info.st_mode)) return ESP_ERR_NOT_ALLOWED;
+        std::unique_ptr<uint8_t, decltype(&free)> previous(
+            static_cast<uint8_t *>(heap_caps_malloc(kWidgetLimit + 1, MALLOC_CAP_SPIRAM)), free);
+        if (!previous) return ESP_ERR_NO_MEM;
+        FILE *old = fopen(path, "rb");
+        if (!old) return ESP_FAIL;
+        const bool owned = widget_read(old, name, previous.get()) != 0;
+        fclose(old);
+        if (!owned || stat(backup, &info) == 0) return ESP_ERR_NOT_ALLOWED;
+    }
 
     // 保留给上传；重启遗留的临时文件可重用，图库和翻页只识别 .bin。
     constexpr char temp[] = BOARD_SD_MOUNT_POINT "/LumenFolio-upload.tmp";
@@ -489,6 +529,7 @@ esp_err_t board_sd_save_frame(const char *name, const uint8_t *data, size_t size
     esp_err_t err = ESP_OK;
     if (fwrite(data, 1, size, file) != size) err = errno == ENOSPC ? ESP_ERR_NO_MEM : ESP_FAIL;
     if (fclose(file) != 0 && err == ESP_OK) err = errno == ENOSPC ? ESP_ERR_NO_MEM : ESP_FAIL;
+    if (err == ESP_OK && exists && rename(path, backup)) err = ESP_FAIL;
     if (err == ESP_OK && rename(temp, path) != 0) {
         switch (errno) {
         case EINVAL: err = ESP_ERR_INVALID_ARG; break;
@@ -496,6 +537,9 @@ esp_err_t board_sd_save_frame(const char *name, const uint8_t *data, size_t size
         case ENOSPC: err = ESP_ERR_NO_MEM; break;
         default: err = ESP_FAIL; break;
         }
+        if (exists) rename(backup, path);
+    } else if (exists && err == ESP_OK) {
+        unlink(backup);
     }
     if (err != ESP_OK) unlink(temp);
     return err;
@@ -525,8 +569,21 @@ esp_err_t board_sd_decode_frame(const char *name, uint8_t *pixels, uint8_t *comp
         return ESP_ERR_NOT_FOUND;
     }
     const esp_err_t err = epd_frame_decode(read_frame_file, file, size, pixels, compressed);
+    if (err == ESP_OK) widget_overlay(file, name, pixels);
     fclose(file);
     return err;
+}
+
+size_t board_sd_widget(const char *name, uint8_t *data)
+{
+    if (!is_frame_name(name)) return 0;
+    std::lock_guard lock(s_sd_mutex);
+    size_t bytes = 0;
+    FILE *file = s_card ? open_browse_frame(name, bytes) : nullptr;
+    if (!file) return 0;
+    const size_t size = widget_read(file, name, data);
+    fclose(file);
+    return size;
 }
 
 void board_sd_browse_close()
@@ -567,6 +624,7 @@ esp_err_t board_sd_load_frame(const char *path)
     uint8_t *scratch = const_cast<uint8_t *>(epd_fb_front());
     const esp_err_t result = epd_frame_decode(read_frame_file, file,
                                              static_cast<size_t>(info.st_size), scratch, back);
+    if (result == ESP_OK) widget_overlay(file, strrchr(path, '/') ? strrchr(path, '/') + 1 : path, scratch);
     fclose(file);
     lock.unlock();
     if (result == ESP_OK) {

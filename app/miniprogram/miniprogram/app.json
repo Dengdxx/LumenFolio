@@ -3,7 +3,8 @@
     "pages/connect/index",
     "pages/compose/index",
     "pages/gallery/index",
-    "pages/firmware/index"
+    "pages/firmware/index",
+    "pages/widgets/index"
   ],
   "window": {
     "navigationBarBackgroundColor": "@navBgColor",
