@@ -1,7 +1,7 @@
 idf_component_register(SRCS "board_ble.cpp" "main.cpp" "playlist.cpp" "weather.cpp" "bulletin.cpp" "board_init.cpp" "board_led.cpp" "led_fsm.cpp" "board_wifi.cpp" "board_i2c.cpp" "board_power.cpp" "board_sd.cpp" "board_keys.cpp" "board_sleep.cpp" "console.cpp" "device_status.cpp" "frame_browse.cpp" "transfer_light.cpp" "wifi_config.cpp" "epd_self_test.cpp" "key_self_test.cpp"
                     INCLUDE_DIRS "."
                     REQUIRES epd709 epd_fb esp_driver_rmt esp_driver_i2c esp_driver_usb_serial_jtag esp_adc fatfs esp_driver_sdmmc sdmmc ota esp_http_server esp_wifi esp_netif esp_event nvs_flash esp_timer epd_frame shtc3
-                    PRIV_REQUIRES bt lwip esp_hw_support esp_http_client mbedtls esp_rom
+                    PRIV_REQUIRES esp_pm bt lwip esp_hw_support esp_http_client mbedtls esp_rom
                     EMBED_FILES "bulletin_font.bin")
 
 option(LUMEN_EPD_SELF_TEST "上电只运行 EPD 硬件自检" OFF)
@@ -12,4 +12,10 @@ endif()
 option(LUMEN_KEY_SELF_TEST "上电只运行按键 GPIO 自检" OFF)
 if(LUMEN_KEY_SELF_TEST)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE LUMEN_KEY_SELF_TEST=1)
+endif()
+
+option(LUMEN_BLE_POWER_TEST "启用 BLE 浅睡功耗对照测试" OFF)
+if(LUMEN_BLE_POWER_TEST)
+    target_sources(${COMPONENT_LIB} PRIVATE ble_power_test.cpp)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE LUMEN_BLE_POWER_TEST=1)
 endif()

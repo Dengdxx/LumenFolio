@@ -8,6 +8,9 @@
 #include "app.h"
 #include "console.h"
 #include "board_ble.h"
+#ifdef LUMEN_BLE_POWER_TEST
+#include "ble_power_test.h"
+#endif
 #include "board_i2c.h"
 #include "board_init.h"
 #include "board_keys.h"
@@ -429,6 +432,20 @@ void serial_cmd_task(void *)
             }
             line[length] = '\0';
             char out[512] = {};
+#ifdef LUMEN_BLE_POWER_TEST
+            if (strcmp(line, "!blepower") == 0) {
+                otaStatus_t ota = {};
+                otaUpdateGetStatus(&ota);
+                if (s_display_state != display_state::idle || weather_busy() || s_frame_transfer_busy ||
+                    ota.phase != otaIdle || otaServicePendingVerification()) {
+                    ESP_LOGW(kTag, "blepower busy");
+                    length = 0;
+                    continue;
+                }
+                led_fsm_suspend();
+                ble_power_test_request();
+            }
+#endif
             // 私钥仅走 USB，凭据行从首字节开始禁止回显，HTTP 控制台无法调用此入口。
             if (strncmp(line, "!weather ", 9) == 0) {
                 const bool saved = weather_provision(line + 9);
@@ -822,6 +839,9 @@ extern "C" void app_main(void)
     board_gpio_init();
     s_idle_since_us = esp_timer_get_time();
 
+#ifdef LUMEN_BLE_POWER_TEST
+    ble_power_test_boot();
+#endif
 #ifdef LUMEN_EPD_SELF_TEST
     epd_self_test_run();
 #endif

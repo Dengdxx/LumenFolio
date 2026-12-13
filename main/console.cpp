@@ -1,4 +1,7 @@
 #include "console.h"
+#ifdef LUMEN_BLE_POWER_TEST
+#include "ble_power_test.h"
+#endif
 
 #include <cctype>
 #include <cstdio>
@@ -94,6 +97,10 @@ void console_execute(const char *line, char *buf, size_t size)
         reply(buf, size, kHelp);
     } else if (same(cmd, "status")) {
         app_describe(buf, size);
+#ifdef LUMEN_BLE_POWER_TEST
+    } else if (same(cmd, "bleresult")) {
+        ble_power_test_report(buf, size);
+#endif
     } else if (same(cmd, "next") || same(cmd, "n")) {
         post(display_cmd::next, "next", buf, size);
     } else if (same(cmd, "prev") || same(cmd, "p")) {
