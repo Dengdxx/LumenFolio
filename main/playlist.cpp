@@ -13,6 +13,8 @@
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
+#include "epd_frame.h"
+#include "transfer_light.h"
 #include "esp_log.h"
 #include "esp_rtc_time.h"
 #include "ota_service.h"
@@ -48,12 +50,34 @@ PhotoRule rule_for(const char *name)
     return {bool(cJSON_IsTrue(field(rule, "enabled"))), field(rule, "minutes")->valueint};
 }
 
+bool valid_weather(const cJSON *value)
+{
+    auto *h = field(value, "hours");
+    auto *lat = field(value, "latitude");
+    auto *lon = field(value, "longitude");
+    return valid_rule(value, false) && cJSON_IsNumber(h) &&
+           (h->valuedouble == 6 || h->valuedouble == 12 || h->valuedouble == 24) &&
+           cJSON_IsNumber(lat) && lat->valuedouble >= -90 && lat->valuedouble <= 90 &&
+           cJSON_IsNumber(lon) && lon->valuedouble >= -180 && lon->valuedouble <= 180;
+}
+
+WeatherOptions weather_options()
+{
+    auto *w = field(config.get(), "weather");
+    if (!valid_weather(w)) return {};
+    return {bool(cJSON_IsTrue(field(w, "enabled"))), field(w, "minutes")->valueint,
+            field(w, "hours")->valueint, field(w, "latitude")->valuedouble, field(w, "longitude")->valuedouble};
+}
+
 void schedule(bool success)
 {
     deadline = 0;
-    if (!cJSON_IsTrue(field(config.get(), "enabled"))) return;
+    const bool photos = cJSON_IsTrue(field(config.get(), "enabled"));
+    const auto weather = weather_options();
+    if (!photos && !weather.enabled) return;
     const int minutes = rule_for(current).minutes;
-    const int duration = minutes ? minutes : field(config.get(), "minutes")->valueint;
+    int duration = minutes ? minutes : field(config.get(), "minutes")->valueint;
+    if (weather.enabled && (!photos || !strcmp(current, kWeatherId))) duration = weather.minutes;
     deadline = esp_rtc_get_time_us() + kSecond * (success ? duration * 60 : 60);
 }
 
@@ -62,12 +86,21 @@ esp_err_t save_rule(cJSON *body)
 {
     auto *id = field(body, "id");
     if (!valid_rule(body, id != nullptr)) return ESP_ERR_INVALID_ARG;
-    if (id && (!cJSON_IsString(id) || strlen(id->valuestring) >= sizeof(current) ||
+    const bool weather = cJSON_IsString(id) && !strcmp(id->valuestring, kWeatherId);
+    if (weather && !valid_weather(body)) return ESP_ERR_INVALID_ARG;
+    if (id && !weather && (!cJSON_IsString(id) || strlen(id->valuestring) >= sizeof(current) ||
                board_sd_frame_index(id->valuestring) < 0)) return ESP_ERR_INVALID_ARG;
     Json next(cJSON_Duplicate(config.get(), true), cJSON_Delete);
     if (!next) return ESP_ERR_NO_MEM;
     cJSON *target = next.get();
-    if (id) {
+    if (weather) {
+        cJSON_DeleteItemFromObject(target, "weather");
+        target = cJSON_AddObjectToObject(target, "weather");
+        if (!target) return ESP_ERR_NO_MEM;
+        for (const auto *key : {"latitude", "longitude", "hours"}) {
+            if (!cJSON_AddNumberToObject(target, key, field(body, key)->valuedouble)) return ESP_ERR_NO_MEM;
+        }
+    } else if (id) {
         auto *photos = field(target, "photos");
         cJSON_DeleteItemFromObject(photos, id->valuestring);
         target = cJSON_AddObjectToObject(photos, id->valuestring);
@@ -81,16 +114,18 @@ esp_err_t save_rule(cJSON *body)
     if (!data || strlen(data.get()) > kLimit) return ESP_ERR_NO_MEM;
     if (board_sd_save_system("playlist.json", data.get(), strlen(data.get())) != ESP_OK) return ESP_FAIL;
     config.swap(next);
-    if (!id || !strcasecmp(id->valuestring, current)) schedule(true);
+    if (!id || weather || !strcasecmp(id->valuestring, current)) schedule(true);
     return ESP_OK;
 }
 
+struct Activity {
+    Activity() { app_frame_transfer_begin(); }
+    ~Activity() { app_frame_transfer_end(); }
+};
+
 esp_err_t handle_playlist(httpd_req_t *request)
 {
-    struct Activity {
-        Activity() { app_frame_transfer_begin(); }
-        ~Activity() { app_frame_transfer_end(); }
-    } activity;
+    const Activity activity;
     if (!board_sd_mounted()) {
         httpd_resp_set_status(request, "503 Service Unavailable");
         return httpd_resp_sendstr(request, "请先装入 SD 卡");
@@ -109,13 +144,18 @@ esp_err_t handle_playlist(httpd_req_t *request)
         input.reset(cJSON_ParseWithOpts(data, nullptr, true));
         if (!input) return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "无效 JSON");
     }
-    char reply[160];
+    char reply[512];
     esp_err_t result = ESP_OK;
     {
         std::lock_guard lock(config_lock);
         if (input) result = save_rule(input.get());
-        snprintf(reply, sizeof(reply), "{\"enabled\":%s,\"minutes\":%d}",
-                 cJSON_IsTrue(field(config.get(), "enabled")) ? "true" : "false", field(config.get(), "minutes")->valueint);
+        const auto w = weather_options();
+        snprintf(reply, sizeof(reply),
+                 "{\"enabled\":%s,\"minutes\":%d,\"weather\":{\"enabled\":%s,\"minutes\":%d,\"hours\":%d,"
+                 "\"latitude\":%.2f,\"longitude\":%.2f,\"configured\":%s,\"busy\":%s,\"status\":\"%s\"}}",
+                 cJSON_IsTrue(field(config.get(), "enabled")) ? "true" : "false", field(config.get(), "minutes")->valueint,
+                 w.enabled ? "true" : "false", w.minutes, w.hours, w.latitude, w.longitude,
+                 weather_configured() ? "true" : "false", weather_busy() ? "true" : "false", weather_status());
     }
     if (result == ESP_ERR_INVALID_ARG) return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "照片或轮播时长无效");
     if (result != ESP_OK) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "无法保存轮播，请检查 SD 卡空间");
@@ -123,7 +163,43 @@ esp_err_t handle_playlist(httpd_req_t *request)
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
     return httpd_resp_sendstr(request, reply);
 }
+/** @brief POST 只投递任务，GET 返回上次成功保存的 EPD1 快照。 */
+esp_err_t handle_weather(httpd_req_t *request)
+{
+    const Activity activity;
+    if (request->method == HTTP_POST) {
+        if (request->content_len || !weather_configured() || !board_sd_mounted()) {
+            return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "请检查天气凭据及 SD 卡");
+        }
+        if (!weather_begin()) {
+            httpd_resp_set_status(request, "409 Conflict");
+            return httpd_resp_sendstr(request, "天气正在更新");
+        }
+        if (app_post_display(display_cmd::weather) != ESP_OK) {
+            weather_finish("显示队列忙");
+            httpd_resp_set_status(request, "503 Service Unavailable");
+            return httpd_resp_sendstr(request, "显示队列忙");
+        }
+        httpd_resp_set_status(request, "202 Accepted");
+        return httpd_resp_sendstr(request, "queued");
+    }
+    constexpr size_t size = EPD_FRAME_RAW_HEADER_BYTES + EPD_FRAME_PIXEL_BYTES;
+    std::unique_ptr<uint8_t, decltype(&free)> data(
+        static_cast<uint8_t *>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM)), free);
+    if (!data) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
+    if (board_sd_read_system("weather.bin", data.get(), size) != size || memcmp(data.get(), "EPD1", 4))
+        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "尚无天气画面");
+    const TransferLight light(request);
+    httpd_resp_set_type(request, "application/octet-stream");
+    return httpd_resp_send(request, reinterpret_cast<const char *>(data.get()), size);
+}
 }  // namespace
+
+WeatherOptions playlist_weather()
+{
+    std::lock_guard lock(config_lock);
+    return weather_options();
+}
 
 esp_err_t playlist_init()
 {
@@ -134,10 +210,14 @@ esp_err_t playlist_init()
         deadline = 0;
     }
     if (!config) return ESP_ERR_NO_MEM;
-    if (!deadline || !cJSON_IsTrue(field(config.get(), "enabled"))) schedule(true);
+    if (!deadline || (!weather_options().enabled && !cJSON_IsTrue(field(config.get(), "enabled")))) schedule(true);
     for (auto method : {HTTP_GET, HTTP_POST}) {
         httpd_uri_t route = {.uri = "/playlist", .method = method, .handler = handle_playlist, .user_ctx = nullptr};
         esp_err_t err = otaServiceRegisterHandler(&route);
+        if (err != ESP_OK) return err;
+        route.uri = "/weather";
+        route.handler = handle_weather;
+        err = otaServiceRegisterHandler(&route);
         if (err != ESP_OK) return err;
     }
     return ESP_OK;
@@ -169,11 +249,19 @@ bool playlist_next(char *name, size_t size)
 {
     std::lock_guard lock(config_lock);
     if (!deadline || esp_rtc_get_time_us() < deadline) return false;
-    const int count = board_sd_frame_count();
-    const int previous = board_sd_frame_index(cursor);
-    for (int i = 1; i <= count; ++i) {
+    const int count = cJSON_IsTrue(field(config.get(), "enabled")) ? board_sd_frame_count() : 0;
+    const bool weather = weather_options().enabled;
+    const int total = count + int(weather);
+    const int previous = !strcmp(cursor, kWeatherId) ? total - 1 : board_sd_frame_index(cursor);
+    for (int i = 1; i <= total; ++i) {
+        int index = (previous + i) % total;
+        if (index == count) {
+            strlcpy(cursor, kWeatherId, sizeof(cursor));
+            strlcpy(name, kWeatherId, size);
+            return true;
+        }
         char path[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
-        if (board_sd_frame_at((previous + i) % count, path, sizeof(path)) != ESP_OK) break;
+        if (board_sd_frame_at(index, path, sizeof(path)) != ESP_OK) break;
         const char *id = strrchr(path, '/') + 1;
         if (!rule_for(id).enabled) continue;
         strlcpy(cursor, id, sizeof(cursor));

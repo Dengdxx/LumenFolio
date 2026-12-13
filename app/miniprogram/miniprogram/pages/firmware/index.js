@@ -10,6 +10,12 @@ Page({
     playlist: null,
     playlistError: "",
     playlistBusy: false,
+    weatherBusy: false,
+    weatherError: "",
+    weatherLabel: "",
+    editingPlace: false,
+    latitude: "",
+    longitude: "",
     connectionKind: "",
     connectionLabel: "",
     wifi: null,
@@ -30,6 +36,8 @@ Page({
 
   onShow() {
     const session = workspace.current()
+    this.pageSession = session
+    this.setData({ weatherBusy: false, weatherError: "", editingPlace: false })
     const connectionKind = session ? session.link.kind : ""
     this.setData({ connected: Boolean(session), connectionKind, connectionLabel: session ? session.label() : "" })
     if (!session) {
@@ -44,6 +52,9 @@ Page({
   },
 
   onHide() {
+    this.pageSession = null
+    this.playlistTicket = (this.playlistTicket || 0) + 1
+    clearTimeout(this.weatherTimer)
     this.wifiToken = (this.wifiToken || 0) + 1
   },
 
@@ -59,7 +70,13 @@ Page({
     try {
       const playlist = await session.playlist(rule)
       if (session !== workspace.current() || ticket !== this.playlistTicket) return
-      this.setData({ playlist, duration: durationLabel(playlist.minutes) })
+      this.setData({
+        playlist, duration: durationLabel(playlist.minutes),
+        weatherLabel: playlist.weather ? durationLabel(playlist.weather.minutes) : "",
+        editingPlace: false,
+      })
+      if (playlist.weather && playlist.weather.busy) this.watchWeather(session)
+      else this.setData({ weatherBusy: false })
     } catch (error) {
       if (ticket === this.playlistTicket) this.setData({ playlistError: error.message, playlist: this.data.playlist })
     } finally {
@@ -75,6 +92,76 @@ Page({
     if (!this.data.playlistBusy) chooseDuration(false, (minutes) => {
       this.syncPlaylist({ enabled: this.data.playlist.enabled, minutes })
     })
+  },
+
+  updateWeather(change) {
+    if (this.data.playlistBusy || !this.data.playlist || this.pageSession !== workspace.current()) return
+    const { enabled, hours, minutes, latitude, longitude } = this.data.playlist.weather
+    this.setData({ weatherError: "" })
+    return this.syncPlaylist({ id: "@weather", enabled, hours, minutes, latitude, longitude, ...change })
+  },
+
+  toggleWeather(event) {
+    this.updateWeather({ enabled: event.detail.value })
+  },
+
+  chooseWeatherDuration() {
+    chooseDuration(false, (minutes) => this.updateWeather({ minutes }))
+  },
+
+  chooseHours() {
+    const choices = [6, 12, 24]
+    wx.showActionSheet({
+      itemList: choices.map((hours) => `${hours} 小时`),
+      success: ({ tapIndex }) => this.updateWeather({ hours: choices[tapIndex] }),
+    })
+  },
+
+  editPlace() {
+    const { latitude, longitude } = this.data.playlist.weather
+    this.setData({ editingPlace: !this.data.editingPlace, latitude: String(latitude), longitude: String(longitude), weatherError: "" })
+  },
+
+  changeCoordinate(event) {
+    this.setData({ [event.currentTarget.dataset.field]: event.detail.value.trim() })
+  },
+
+  savePlace() {
+    const { latitude, longitude } = this.data
+    const decimal = /^-?\d{1,3}(\.\d+)?$/
+    if (!decimal.test(latitude) || !decimal.test(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
+      this.setData({ weatherError: "纬度范围为 −90 至 90，经度范围为 −180 至 180。" })
+      return
+    }
+    this.updateWeather({ latitude: Number(Number(latitude).toFixed(2)), longitude: Number(Number(longitude).toFixed(2)) })
+  },
+
+  async refreshWeather() {
+    const session = workspace.current()
+    if (!session || this.data.weatherBusy || this.data.playlistBusy) return
+    this.setData({ weatherBusy: true, weatherError: "", "playlist.weather.status": "正在安排更新…" })
+    try {
+      await session.refreshWeather()
+      if (this.pageSession === session) this.watchWeather(session)
+    } catch (error) {
+      if (this.pageSession === session) this.setData({ weatherBusy: false, weatherError: error.message, "playlist.weather.status": "更新请求失败" })
+    }
+  },
+
+  watchWeather(session) {
+    clearTimeout(this.weatherTimer)
+    this.setData({ weatherBusy: true })
+    this.weatherTimer = setTimeout(async () => {
+      if (this.pageSession !== session || workspace.current() !== session) return
+      try {
+        const { weather } = await session.playlist()
+        if (this.pageSession !== session || workspace.current() !== session) return
+        this.setData({ "playlist.weather.status": weather.status, weatherBusy: Boolean(weather.busy) })
+        if (weather.busy) this.watchWeather(session)
+      } catch (error) {
+        if (this.pageSession === session) this.setData({ weatherBusy: false, weatherError: error.message })
+      }
+    }, 2500)
   },
 
   async loadWifi() {
@@ -135,6 +222,8 @@ Page({
         try {
           const next = await activateWifi(status.ip)
           if (token !== this.wifiToken) return
+          this.pageSession = next
+          this.syncPlaylist()
           this.setData({ connectionKind: "wifi", connectionLabel: next.label(), wifiMessage: "" })
           wx.showToast({ title: "已切换到 Wi-Fi", icon: "success" })
         } catch (error) {
@@ -166,6 +255,8 @@ Page({
     try {
       const next = await activateWifi(wifi.ip)
       if (token !== this.wifiToken) return
+      this.pageSession = next
+      this.syncPlaylist()
       this.setData({ connectionKind: "wifi", connectionLabel: next.label(), wifiMessage: "" })
       wx.showToast({ title: "已切换到 Wi-Fi", icon: "success" })
     } catch (error) {

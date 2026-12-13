@@ -3,6 +3,12 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "esp_err.h"
+#include "weather.h"
+
+/** @brief 合成画面标识，不与 SD 根目录 .bin 文件重名。 */
+inline constexpr char kWeatherId[] = "@weather";
+/** @brief 复制配置后释放锁，HTTPS 请求不占用轮播锁。 */
+WeatherOptions playlist_weather();
 
 /** @brief SD 卡上的轮播设置。minutes 为 0 的照片继承全局时长。 */
 struct PhotoRule {

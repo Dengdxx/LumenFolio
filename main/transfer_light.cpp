@@ -1,6 +1,7 @@
 #include "transfer_light.h"
 
 #include <cstring>
+#include <mutex>
 
 #include "led_fsm.h"
 #include "lwip/sockets.h"
@@ -42,20 +43,28 @@ extern "C" transfer_light_t transfer_light_channel(httpd_req_t *request)
     return is_loopback(request) ? TRANSFER_LIGHT_BLE : TRANSFER_LIGHT_WIFI;
 }
 
+namespace {
+// HTTP 请求和主动天气 GET 可以重叠，最后一个任务退出时才撤销本通道灯语。
+std::mutex light_lock;
+unsigned transfers[TRANSFER_LIGHT_BLE + 1];
+
+void set_transfer(transfer_light_t channel, bool begin)
+{
+    if (channel != TRANSFER_LIGHT_WIFI && channel != TRANSFER_LIGHT_BLE) return;
+    std::lock_guard lock(light_lock);
+    auto &active = transfers[channel];
+    if (begin) ++active;
+    else if (active) --active;
+    led_state_set(channel == TRANSFER_LIGHT_WIFI ? LED_STATE_WIFI_XFER : LED_STATE_BLE_XFER, active != 0);
+}
+}  // namespace
+
 extern "C" void transfer_light_begin(transfer_light_t channel)
 {
-    if (channel == TRANSFER_LIGHT_BLE) {
-        led_state_set(LED_STATE_BLE_XFER, true);
-    } else if (channel == TRANSFER_LIGHT_WIFI) {
-        led_state_set(LED_STATE_WIFI_XFER, true);
-    }
+    set_transfer(channel, true);
 }
 
 extern "C" void transfer_light_end(transfer_light_t channel)
 {
-    if (channel == TRANSFER_LIGHT_BLE) {
-        led_state_set(LED_STATE_BLE_XFER, false);
-    } else if (channel == TRANSFER_LIGHT_WIFI) {
-        led_state_set(LED_STATE_WIFI_XFER, false);
-    }
+    set_transfer(channel, false);
 }

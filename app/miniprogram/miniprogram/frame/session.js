@@ -98,6 +98,12 @@ class FrameSession {
     return json(response.body)
   }
 
+  /** 主动刷新由相框联网完成。202 仅确认排队，稍后通过 playlist 获取状态。 */
+  async refreshWeather() {
+    const response = await this.link.request("POST", "/weather")
+    if (response.status !== 202) throw fail(response.status, response.body, "天气更新请求失败")
+  }
+
   async storage() {
     const response = await this.link.request("GET", "/frames/storage")
     if (response.status === 404) throw new Error("相框固件暂不支持读取容量")

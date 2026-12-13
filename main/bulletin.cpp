@@ -1,0 +1,197 @@
+#include "bulletin.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace {
+enum Ink : uint8_t { Black = 0, White = 1, Yellow = 2, Red = 3, Blue = 5, Green = 6 };
+
+const char *condition(int code)
+{
+    if (code == 100 || code == 150) return "晴";
+    if (code == 102 || code == 152) return "少云";
+    if (code == 104) return "阴";
+    if (code < 200) return "多云";
+    if (code == 302 || code == 303 || code == 304) return "雷阵雨";
+    if (code == 300 || code == 301 || code == 350 || code == 351) return "阵雨";
+    if (code == 305 || code == 309) return "小雨";
+    if (code == 306) return "中雨";
+    if (code == 307 || code == 308) return "大雨";
+    if (code >= 310 && code <= 312) return "暴雨";
+    if (code >= 300 && code < 400) return "雨";
+    if (code >= 404 && code <= 406) return "雨夹雪";
+    if (code >= 400 && code < 500) return "雪";
+    if (code == 502 || (code >= 511 && code <= 513)) return "霾";
+    if (code >= 503 && code <= 508) return "沙尘";
+    if (code >= 500 && code < 600) return "雾";
+    return "其他";
+}
+
+/** @brief 只保留半字节帧和小型点阵字库，避免分配 RGB 中间画布。 */
+struct Canvas {
+    uint8_t *pixels;
+    const uint8_t *font;
+
+    void dot(int x, int y, Ink ink)
+    {
+        if (unsigned(x) >= 1200 || unsigned(y) >= 1600) return;
+        auto &v = pixels[y * 600 + x / 2];
+        v = x % 2 ? (v & 0xf0) | ink : (v & 15) | (ink << 4);
+    }
+    void rect(int x, int y, int w, int h, Ink ink)
+    {
+        for (int row = y; row < y + h; ++row)
+            for (int col = x; col < x + w; ++col) dot(col, row, ink);
+    }
+    void disk(int x, int y, int r, Ink ink)
+    {
+        for (int j = -r; j <= r; ++j) {
+            int half = int(sqrtf(float(r * r - j * j)));
+            rect(x - half, y + j, 2 * half + 1, 1, ink);
+        }
+    }
+    void line(int x, int y, int a, int b, int r, Ink ink)
+    {
+        int n = std::max({abs(a - x), abs(b - y), 1});
+        for (int i = 0; i <= n; ++i) disk(x + (a - x) * i / n, y + (b - y) * i / n, r, ink);
+    }
+    // 字库为计数加定长记录，每条为四字节 UTF-8 键、字宽、64×64 单色位图。
+    int text(int x, int y, const char *str, int size, Ink ink, bool paint = true)
+    {
+        const int start = x;
+        while (*str) {
+            const auto lead = static_cast<uint8_t>(*str);
+            int n = lead < 128 ? 1 : lead < 224 ? 2 : 3;
+            const uint8_t *g = font + 1;
+            for (int i = 0; i < font[0]; ++i, g += 517) {
+                if (memcmp(g, str, n)) continue;
+                const int width = g[4] * size / 64;
+                if (paint) for (int j = 0; j < size; ++j) {
+                    const auto *row = g + 5 + j * 64 / size * 8;
+                    for (int k = 0; k < width; ++k) {
+                        int col = k * 64 / size;
+                        if (row[col / 8] & (128 >> (col % 8))) dot(x + k, y + j, ink);
+                    }
+                }
+                x += width;
+                break;
+            }
+            str += n;
+        }
+        return x - start;
+    }
+    void center(int x, int y, const char *str, int size, Ink ink = Black)
+    {
+        text(x - text(0, 0, str, size, ink, false) / 2, y, str, size, ink);
+    }
+    void icon(int cx, int cy, int code, int r)
+    {
+        const bool clear = code == 100 || code == 150;
+        const bool night = code >= 150 && code <= 153;
+        if (code < 200 && code != 104) {
+            const int x = clear ? cx : cx + r / 3;
+            const int y = clear ? cy : cy - r / 3;
+            const int a = clear ? r * 3 / 5 : r * 2 / 5;
+            if (!night) for (int i = 0; i < 12; ++i) {
+                float t = 0.5235988f * i;
+                line(x + int(cosf(t) * a * 1.25f), y + int(sinf(t) * a * 1.25f),
+                     x + int(cosf(t) * a * 1.56f), y + int(sinf(t) * a * 1.56f), std::max(2, r / 24), Black);
+            }
+            disk(x, y, a, Black);
+            disk(x, y, a - std::max(3, r / 18), Yellow);
+            if (night) disk(x + a / 2, y - a / 2, a * 4 / 5, White);
+            if (clear) return;
+        }
+        const int y = cy + (code >= 300 ? -r / 8 : r / 4);
+        for (int i : {0, std::max(3, r / 16)}) {
+            Ink ink = i ? White : Black;
+            disk(cx - r / 2, y, r * 2 / 5 - i, ink);
+            disk(cx + r / 2, y, r * 2 / 5 - i, ink);
+            disk(cx, y - r / 4, r * 3 / 5 - i, ink);
+            rect(cx - r / 2, y, r, r * 2 / 5 - i, ink);
+        }
+        if (code >= 300 && code < 600) for (int j = -1; j <= 1; ++j) {
+            const int x = cx + j * r / 2;
+            if (code < 400) line(x, cy + r / 2, x - r / 8, cy + 4 * r / 5, std::max(2, r / 20), Blue);
+            else if (code < 500) disk(x, cy + 2 * r / 3, r / 11, Blue);
+            else {
+                const int half = j == 0 ? r * 4 / 5 : r * 3 / 5;
+                const int row = cy + r * (9 + j * 3) / 14;
+                line(cx - half, row, cx + half, row, std::max(2, r / 28), Black);
+            }
+        }
+    }
+};
+}  // namespace
+
+void draw_bulletin(uint8_t *pixels, const Bulletin &b, const uint8_t *font)
+{
+    memset(pixels, 0x11, 960000);
+    Canvas c{pixels, font};
+    char s[100];
+    c.rect(56, 46, 18, 64, Red);
+    c.text(96, 44, "天气播报", 68, Black);
+    c.text(399, 68, "LUMENFOLIO", 34, Blue);
+    c.center(941, 58, b.stamp, 46);
+    // 标题、室内、趋势和明日共用同一组版心与细分隔线。
+    for (int y : {136, 657, 807, 1320, 1504}) c.rect(56, y, 1088, 4, Black);
+    c.icon(317, 361, b.code, 188);
+    snprintf(s, sizeof(s), "%d°", b.temperature);
+    c.center(844, 150, s, b.temperature <= -10 ? 218 : 258);
+    c.center(837, 424, condition(b.code), 82, Blue);
+    snprintf(s, sizeof(s), "今日  %d° / %d°     体感  %d°     湿度  %d%%     风力  %d 级", b.todayLow, b.todayHigh, b.feels, b.humidity, b.wind);
+    c.center(600, 576, s, c.text(0, 0, s, 43, Black, false) > 1088 ? 38 : 43);
+    c.text(56, 704, "室内", 58, Black);
+    if (b.indoor) snprintf(s, sizeof(s), "%.1f°C   /   %.0f%%", b.roomTemperature, b.roomHumidity);
+    else strcpy(s, "--°C   /   --%");
+    c.center(496, 692, s, 76);
+    c.text(825, 708, "电量", 48, Black);
+    if (b.battery >= 0) snprintf(s, sizeof(s), "%d%%", b.battery); else strcpy(s, "--");
+    c.center(1044, 700, s, 64, Green);
+    snprintf(s, sizeof(s), "未来 %d 小时", b.hours);
+    c.text(56, 847, s, 58, Black);
+    c.text(924, 860, "降水概率", 40, Blue);
+    int low = 100, high = -100;
+    for (int i = 0; i < b.hours; ++i) {
+        low = std::min(low, b.forecast[i].temperature);
+        high = std::max(high, b.forecast[i].temperature);
+    }
+    int lastX = 0, lastY = 0;
+    // 六个等宽时间列显示实际小时，其余小时参与绘制区间内折线。
+    auto sample = [&](int index) { return (index * (b.hours - 1) + 2) / 5; };
+    int mark = 0;
+    for (int i = 0; i < b.hours; ++i) {
+        const auto &h = b.forecast[i];
+        const int left = std::max(mark - 1, 0);
+        int x = 136 + left * 928 / 5;
+        if (mark) x += (i - sample(left)) * 928 / (5 * (sample(mark) - sample(left)));
+        int y = 1018 - (2 * h.temperature - high - low) * 58 / std::max(4, high - low);
+        if (i) c.line(lastX, lastY, x, y, 4, Green);
+        c.disk(x, y, 9, Black);
+        lastX = x;
+        lastY = y;
+        if (i != sample(mark)) continue;
+        ++mark;
+        snprintf(s, sizeof(s), "%d°", h.temperature);
+        c.center(x, y - 54, s, 42);
+    }
+    for (int i = 0; i < 6; ++i) {
+        const auto &h = b.forecast[sample(i)];
+        int x = 136 + i * 928 / 5;
+        snprintf(s, sizeof(s), "%02d:00", h.hour);
+        c.center(x, 1101, s, 38);
+        c.icon(x, 1194, h.code, 44);
+        if (h.rain < 0) strcpy(s, "--"); else snprintf(s, sizeof(s), "%d%%", h.rain);
+        c.center(x, 1250, s, 38, Blue);
+    }
+    c.text(56, 1383, "明日", 58, Black);
+    c.icon(309, 1412, b.tomorrowCode, 64);
+    c.text(418, 1383, condition(b.tomorrowCode), 60, Black);
+    snprintf(s, sizeof(s), "%d° / %d°", b.tomorrowLow, b.tomorrowHigh);
+    c.center(919, 1371, s, c.text(0, 0, s, 80, Blue, false) > 456 ? 66 : 80, Blue);
+    c.text(56, 1534, "和风天气   developer.qweather.com/attribution.html", 28, Black);
+    snprintf(s, sizeof(s), "%.2f, %.2f", b.latitude, b.longitude);
+    c.center(989, 1534, s, 32);
+}

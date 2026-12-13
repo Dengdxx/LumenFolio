@@ -290,13 +290,13 @@ void power_guard_task(void *)
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
 
-        if (s_sleep_requested) {
+        if (s_sleep_requested && !weather_busy() && !s_frame_transfer_busy && s_display_state != display_state::busy) {
             ESP_LOGI(kTag, "收到睡眠请求");
             enter_deep_sleep();
         }
         // 带 VBUS 的线由 s_plugged 拦住。再看枚举，只为不供电的烧录线：它只有
         // D+/D-，TP4056 一直报未接充电。这是台面特例，一般不会遇到。
-        if (s_sleep_hold || s_plugged || s_frame_transfer_busy || usb_serial_jtag_is_connected() ||
+        if (s_sleep_hold || s_plugged || s_frame_transfer_busy || weather_busy() || usb_serial_jtag_is_connected() ||
             board_ble_active() || gpio_get_level(lumenfolio::board::kKey3) == 0 ||
             s_display_state == display_state::busy) {
             continue;
@@ -337,7 +337,7 @@ QueueHandle_t s_cmds;
  */
 void serial_cmd_task(void *)
 {
-    char line[64] = {};
+    char line[192] = {};
     size_t length = 0;
 
     for (;;) {
@@ -352,7 +352,14 @@ void serial_cmd_task(void *)
             }
             line[length] = '\0';
             char out[512] = {};
-            console_execute(line, out, sizeof(out));
+            // 私钥仅走 USB，凭据行从首字节开始禁止回显，HTTP 控制台无法调用此入口。
+            if (strncmp(line, "!weather ", 9) == 0) {
+                const bool saved = weather_provision(line + 9);
+                explicit_bzero(line, sizeof(line));
+                snprintf(out, sizeof(out), "weather provision %s", saved ? "ok" : "failed");
+            } else {
+                console_execute(line, out, sizeof(out));
+            }
             // 回执自带换行，去掉行尾再交给日志，免得每次多一个空行。
             for (size_t i = strlen(out); i > 0 && out[i - 1] == '\n'; --i) {
                 out[i - 1] = '\0';
@@ -371,7 +378,7 @@ void serial_cmd_task(void *)
 
         if (ch >= 0x20 && ch < 0x7f && length + 1 < sizeof(line)) {
             line[length++] = static_cast<char>(ch);
-            usb_serial_jtag_write_bytes(&ch, 1, 0);  // 回显，不然串口上看不到自己敲的字
+            if (line[0] != '!') usb_serial_jtag_write_bytes(&ch, 1, 0);
         }
     }
 }
@@ -488,6 +495,7 @@ void display_task(void *)
             } else if (request.cmd == display_cmd::prev) {
                 --step;
             } else if (request.cmd != display_cmd::refresh) {
+                if (picked.cmd == display_cmd::weather) weather_finish("已切换到其他画面");
                 update_transfer(picked.transfer_id, transfer_stage::failed, "显示请求被后续命令替代");
                 picked = request;
             }
@@ -503,7 +511,7 @@ void display_task(void *)
         // 手动指令和上传优先，只有空闲的显示任务可以启动自动刷新。
         bool automatic = false;
         if (!woke) {
-            if (!playlist_due() || s_frame_transfer_busy) continue;
+            if (!playlist_due() || s_frame_transfer_busy || weather_busy()) continue;
             otaStatus_t ota = {};
             otaUpdateGetStatus(&ota);
             if (ota.phase != otaIdle) continue;
@@ -512,7 +520,7 @@ void display_task(void *)
                 s_display_state = display_state::idle;
                 continue;
             }
-            picked.cmd = display_cmd::pick_sd;
+            picked.cmd = strcmp(picked.sd_name, kWeatherId) == 0 ? display_cmd::weather : display_cmd::pick_sd;
             automatic = true;
         }
         s_idle_since_us = esp_timer_get_time();
@@ -520,8 +528,31 @@ void display_task(void *)
         const int count = board_sd_frame_count();
         s_frame_count = count;
         s_display_state = display_state::busy;
-        const DisplayBusyLight busy_light;
         const DisplayKeyLock key_lock;
+        const bool weather = picked.cmd == display_cmd::weather ||
+            (picked.cmd == display_cmd::refresh && step == 0 && current_pick.cmd == display_cmd::weather);
+        if (weather) {
+            // GET 沿用青色传输灯。只有开始读天气帧才允许黄色刷屏灯接管。
+            if ((automatic || picked.cmd != display_cmd::weather) && !weather_begin()) {
+                s_display_state = display_state::idle;
+                continue;
+            }
+            bool shown = false;
+            if (weather_prepare(playlist_weather(), !automatic)) {
+                const DisplayBusyLight busy_light;
+                shown = board_sd_load_frame(BOARD_SD_MOUNT_POINT "/LumenFolio/weather.bin") == ESP_OK && present_back("天气");
+                weather_finish(shown ? "天气已上屏" : "天气送屏失败");
+            } else {
+                weather_finish(nullptr);
+            }
+            playlist_shown(kWeatherId, shown);
+            if (shown) current_pick = {display_cmd::weather, {}, 0};
+            s_last_result = shown ? "weather-ok" : "weather-failed";
+            if (automatic && s_wake.timer && !s_frame_transfer_busy) s_idle_since_us = esp_timer_get_time() - int64_t(kIdleSleepMs) * 1000;
+            s_display_state = display_state::idle;
+            continue;
+        }
+        const DisplayBusyLight busy_light;
         // 丢弃从本轮取键到锁定之间到达的边沿，防止刷新结束后再补翻一张。
         while (keys != nullptr && xQueueReceive(keys, &key, 0) == pdTRUE) {}
         if (picked.transfer_id != 0) {
@@ -534,7 +565,7 @@ void display_task(void *)
             const auto &target = picked.cmd != display_cmd::refresh ? picked : current_pick;
             const esp_err_t err = show_picked_frame(target);
             playlist_shown(target.sd_name, err == ESP_OK);
-            if (automatic && s_wake.timer) s_idle_since_us = esp_timer_get_time() - int64_t(kIdleSleepMs) * 1000;
+            if (automatic && s_wake.timer && !s_frame_transfer_busy) s_idle_since_us = esp_timer_get_time() - int64_t(kIdleSleepMs) * 1000;
             if (picked.cmd == display_cmd::refresh && err == ESP_ERR_NOT_FOUND) {
                 // 原件已被删除，由本次主动刷新重新走默认来源。
                 current_pick = {};
@@ -847,14 +878,14 @@ extern "C" void app_main(void)
     serial_cfg.tx_buffer_size = 256;
     serial_cfg.rx_buffer_size = 256;
     if (usb_serial_jtag_driver_install(&serial_cfg) == ESP_OK) {
-        if (xTaskCreate(serial_cmd_task, "serial_cmd", 3072, nullptr, 3, nullptr) != pdPASS) {
+        if (xTaskCreate(serial_cmd_task, "serial_cmd", 5120, nullptr, 3, nullptr) != pdPASS) {
             ESP_LOGE(kTag, "串口命令任务创建失败");
         }
     } else {
         ESP_LOGW(kTag, "USB 串口驱动安装失败，串口命令不可用");
     }
 
-    if (xTaskCreate(display_task, "display", 8192, nullptr, 5, nullptr) != pdPASS) {
+    if (xTaskCreate(display_task, "display", 20480, nullptr, 5, nullptr) != pdPASS) {
         s_display_state = display_state::dead;
         ESP_LOGE(kTag, "显示任务创建失败");
     }

@@ -1,5 +1,7 @@
 #include "led_fsm.h"
 
+#include <atomic>
+
 #include "board_led.h"
 #include "esp_check.h"
 #include "esp_log.h"
@@ -78,7 +80,7 @@ QueueHandle_t s_queue;
 TaskHandle_t s_task;
 event_item s_pending[kQueueDepth];
 uint8_t s_pending_count;
-bool s_state_on[LED_STATE_COUNT];
+std::atomic<bool> s_state_on[LED_STATE_COUNT];
 uint8_t s_battery_percent;
 
 void enqueue(const event_item &item)

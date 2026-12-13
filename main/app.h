@@ -14,7 +14,7 @@
  */
 
 /** @brief 屏幕动作。按键与控制台都投到这里，由显示任务串行执行。 */
-enum class display_cmd { refresh, next, prev, pick_sd };
+enum class display_cmd { refresh, next, prev, pick_sd, weather };
 
 /**
  * @brief 把一条屏幕动作投给显示任务。
