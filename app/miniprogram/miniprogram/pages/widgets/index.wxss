@@ -9,6 +9,38 @@
   font-weight: 800;
 }
 
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10rpx;
+}
+
+.field-label {
+  padding-left: 12rpx;
+  font-size: 26rpx;
+  font-weight: 800;
+  color: #161616;
+}
+
+.capsule-field {
+  height: 96rpx;
+  padding: 0 32rpx;
+  border-radius: 999rpx;
+}
+
+.capsule-area {
+  border-radius: 28rpx;
+  padding: 22rpx 30rpx;
+}
+
+.capsule-value {
+  font-size: 30rpx;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .empty-card {
   display: flex;
   flex-direction: column;
@@ -61,6 +93,7 @@
 
 @media (prefers-color-scheme: dark) {
   .setting-line { border-color: rgba(244, 238, 226, .2); }
+  .field-label { color: #F4EEE2; }
   .weather-preview-box { background: #131921; border-color: #F4EEE2; }
   .icon-weather {
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23F4EEE2' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='5'/%3E%3Cpath d='M12 1v3M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2'/%3E%3C/svg%3E");

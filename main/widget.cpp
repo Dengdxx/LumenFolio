@@ -115,20 +115,25 @@ struct Sheet {
         sprite_at(atlas, idx, cx - int(kCalSpriteW) / 2, cy, 0, color);
     }
 
-    void quote_blit(const uint8_t *quotes, int month, int cx, int cy, int color) const
+    void blit_1bpp(const uint8_t *bmp, int w, int h, int cx, int cy, int color) const
     {
-        if (month < 0 || month >= int(kCalQuoteCount)) return;
-        const uint8_t *bmp = quotes + size_t(month) * kCalQuoteBytes;
-        const int left = cx - int(kCalQuoteW) / 2;
-        const int top = cy - int(kCalQuoteH) / 2;
-        for (int y = 0; y < int(kCalQuoteH); ++y) {
-            const uint8_t *row = bmp + size_t(y) * (kCalQuoteW / 8);
-            for (int x = 0; x < int(kCalQuoteW); ++x) {
+        const int stride = w / 8;
+        const int left = cx - w / 2;
+        const int top = cy - h / 2;
+        for (int y = 0; y < h; ++y) {
+            const uint8_t *row = bmp + size_t(y) * stride;
+            for (int x = 0; x < w; ++x) {
                 if (row[x / 8] & (128 >> (x % 8))) {
                     put_px(left + x, top + y, color);
                 }
             }
         }
+    }
+
+    void quote_blit(const uint8_t *quotes, int month, int cx, int cy, int color) const
+    {
+        if (month < 0 || month >= int(kCalQuoteCount)) return;
+        blit_1bpp(quotes + size_t(month) * kCalQuoteBytes, int(kCalQuoteW), int(kCalQuoteH), cx, cy, color);
     }
 
     void calendar(int today) const
@@ -262,13 +267,19 @@ struct Sheet {
         }
     }
 
-    void countdown(int delta) const
+    void countdown(int delta, const uint8_t *headers = nullptr) const
     {
+        if (headers) {
+            box(600, 210, int(kAnnivHeaderW), int(kAnnivHeaderH), 1);
+            blit_1bpp(headers + size_t(delta < 0 ? 1 : 0) * kAnnivHeaderBytes,
+                      int(kAnnivHeaderW), int(kAnnivHeaderH), 600, 210, 0);
+        }
         box(600, 798, 1120, 480, 1);
         const int days = abs(delta);
         const int width = days > 9999 ? 164 : days > 999 ? 208 : 264;
-        const int center = delta < 0 ? 670 : 600;
-        if (delta < 0) {
+        const bool draw_plus = !headers && delta < 0;
+        const int center = draw_plus ? 670 : 600;
+        if (draw_plus) {
             box(152, 798, 120, 24, 5);
             box(152, 798, 24, 120, 5);
         }
@@ -281,6 +292,9 @@ size_t widget_json_offset(const uint8_t *data, size_t size)
 {
     if (!data || size <= kWidgetPrefix || size > kWidgetLimit) return 0;
     if (!memcmp(data, "LFW1", 4)) return kWidgetPrefix;
+    if (!memcmp(data, "LFW3", 4)) {
+        return (size > kAnnivPrefixBytes && size - kAnnivPrefixBytes <= 4096) ? kAnnivPrefixBytes : 0;
+    }
     if (!memcmp(data, "LFW2", 4)) {
         if (size <= kCalHeaderBytes) return 0;
         const uint8_t *hdr = data + kWidgetPrefix + kCalAtlasBytes + kCalQuotesBytes;
@@ -314,6 +328,8 @@ bool widget_valid(const char *name, const uint8_t *data, size_t size)
         const uint8_t *hdr = data + kWidgetPrefix + kCalAtlasBytes + kCalQuotesBytes;
         const int start_day = int(hdr[0]) | (int(hdr[1]) << 8);
         if (start_day < 20089 || start_day >= 47482) return false;
+    } else if (!memcmp(data, "LFW3", 4) && strcmp(type, "countdown")) {
+        return false;
     }
     const char *json = reinterpret_cast<const char *>(data + offset);
     const char *end = nullptr;
@@ -372,6 +388,7 @@ void widget_overlay(FILE *file, const char *name, uint8_t *pixels)
         std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(
             cJSON_ParseWithLength(json, size - offset), cJSON_Delete);
         auto *target = cJSON_GetObjectItemCaseSensitive(root.get(), "target");
-        if (cJSON_IsNumber(target)) sheet.countdown(target->valueint - today);
+        const uint8_t *headers = !memcmp(data.get(), "LFW3", 4) ? (data.get() + kWidgetPrefix) : nullptr;
+        if (cJSON_IsNumber(target)) sheet.countdown(target->valueint - today, headers);
     }
 }

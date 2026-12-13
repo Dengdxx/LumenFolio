@@ -57,13 +57,20 @@ const widget = require("../miniprogram/frame/widget")
   assert.equal(ctx.texts.some((t) => t.text === almanac.MONTHLY_QUOTES[11]), true)
 }
 
-// 2. 倒数日：去除固定说明，支持自定义祝福语。
+// 2. 纪念日：双向计时，第一行显示“距xxx已经/还有”，支持自定义祝福语。
 {
-  const ctx = mockCtx()
   const day = Date.parse("2026-12-13T00:00:00Z") / 86400000
-  widget.paint(ctx, { kind: "countdown", title: "新年", body: "岁岁常欢愉", target: day + 19 }, day)
-  assert.equal(ctx.texts.some((t) => t.text.includes("当天为 0")), false)
-  assert.equal(ctx.texts.some((t) => t.text === "岁岁常欢愉"), true)
+  const futureCtx = mockCtx()
+  widget.paint(futureCtx, { kind: "countdown", title: "新年", body: "岁岁常欢愉", target: day + 19 }, day)
+  assert.equal(futureCtx.texts.some((t) => t.text === "距新年还有"), true)
+  assert.equal(futureCtx.texts.some((t) => t.text === "19"), true)
+  assert.equal(futureCtx.texts.some((t) => t.text === "岁岁常欢愉"), true)
+
+  const pastCtx = mockCtx()
+  widget.paint(pastCtx, { kind: "countdown", title: "相恋", body: "", target: day - 365 }, day)
+  assert.equal(pastCtx.texts.some((t) => t.text === "距相恋已经"), true)
+  assert.equal(pastCtx.texts.some((t) => t.text === "365"), true)
+  assert.equal(pastCtx.texts.some((t) => t.text.includes("+")), false)
 }
 
 // 3. 备忘录：按 bold 52px 测宽，并下移到接近下划线（y=420, 线在 y=452）。

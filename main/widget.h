@@ -4,8 +4,13 @@
 #include <cstdint>
 #include <cstdio>
 
-/** @brief EPD1 尾部依次是 LFW1、十枚 64×96 单色数字和 UTF-8 JSON；月历 LFW2 额外附带词条图集与日序索引。 */
+/** @brief EPD1 尾部依次是 LFW1、十枚 64×96 单色数字和 UTF-8 JSON；月历 LFW2 与纪念日 LFW3 附带附加位图。 */
 inline constexpr size_t kWidgetPrefix = 4 + 10 * 64 * 96 / 8;
+inline constexpr size_t kAnnivHeaderW = 1104;
+inline constexpr size_t kAnnivHeaderH = 128;
+inline constexpr size_t kAnnivHeaderBytes = kAnnivHeaderW * kAnnivHeaderH / 8;
+inline constexpr size_t kAnnivHeaderCount = 2;
+inline constexpr size_t kAnnivPrefixBytes = kWidgetPrefix + kAnnivHeaderCount * kAnnivHeaderBytes;
 inline constexpr size_t kCalSpriteW = 104;
 inline constexpr size_t kCalSpriteH = 28;
 inline constexpr size_t kCalSpriteBytes = kCalSpriteW * kCalSpriteH / 8;
@@ -25,7 +30,7 @@ inline constexpr size_t kWidgetLimit = kCalHeaderBytes + kCalMaxDays * kCalDayBy
 size_t widget_json_offset(const uint8_t *data, size_t size);
 /** @brief 校验组件专用文件名及元数据，普通上传不允许覆盖组件。 */
 bool widget_valid(const char *name, const uint8_t *data, size_t size);
-/** @brief 仅日历和倒数日需要在跨日时重绘。 */
+/** @brief 仅日历和纪念日需要在跨日时重绘。 */
 bool widget_dynamic(const char *name);
 /** @brief 北京时间对应的 Unix 日序，未校时返回 0。 */
 int widget_day();

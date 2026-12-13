@@ -383,7 +383,7 @@ Page({
 function present(picture, source) {
   const isWeather = Boolean(picture.id) && picture.id.toLowerCase() === "weather.bin"
   const component = /^LF-(calendar|memo|countdown)(?:-\d{13})?\.bin$/.exec(picture.id)
-  const label = component && { calendar: "日历", memo: "备忘录", countdown: "倒数日" }[component[1]]
+  const label = component && { calendar: "日历", memo: "备忘录", countdown: "纪念日" }[component[1]]
   const isWidget = Boolean(isWeather || label)
   return {
     ...picture,

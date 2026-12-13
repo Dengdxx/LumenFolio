@@ -7,13 +7,22 @@ const types = [
   { kind: "weather", name: "天气画报", hint: "实时天气与预报", tone: "tone-blue", icon: "icon-weather" },
   { kind: "calendar", name: "日历", hint: "每月自动翻页", tone: "tone-mint", icon: "icon-calendar" },
   { kind: "memo", name: "备忘录", hint: "记录日常与计划", tone: "tone-yellow", icon: "icon-note" },
-  { kind: "countdown", name: "倒数日", hint: "每天更新剩余天数", tone: "tone-coral", icon: "icon-countdown" },
+  { kind: "countdown", name: "纪念日", hint: "正数已过 · 倒数未来", tone: "tone-coral", icon: "icon-countdown" },
 ]
+
+function describeDate(dateText) {
+  const target = Math.floor(Date.parse(`${dateText}T00:00:00Z`) / 86400000)
+  if (!Number.isFinite(target)) return ""
+  const delta = target - widget.localDay()
+  if (delta < 0) return `已经 ${Math.abs(delta)} 天`
+  if (delta === 0) return "就是今天 · 0 天"
+  return `还有 ${delta} 天`
+}
 
 Page({
   data: {
     types, heading: "组件", kind: "", items: [], busy: false, connected: false,
-    title: "", body: "", date: "", editing: "", editingRule: null, error: "", progress: "",
+    title: "", body: "", date: "", dateRelation: "", editing: "", editingRule: null, error: "", progress: "",
     playlist: null, playlistBusy: false, playlistError: "", weatherBusy: false,
     weatherError: "", weatherLabel: "", editingPlace: false, latitude: "", longitude: "",
     weatherPreview: "", weatherPreviewLoading: false, weatherPreviewError: "",
@@ -97,10 +106,11 @@ Page({
   open(kind, item) {
     const type = types.find((t) => t.kind === kind)
     const target = item ? item.target : widget.localDay() + 30
+    const date = new Date(target * 86400000).toISOString().slice(0, 10)
     this.setData({
       kind, heading: type.name, title: item ? item.title : (kind === "calendar" ? "月历" : type.name), body: item ? item.body : "",
       editing: item ? item.id : "", editingRule: item && item.rule ? item.rule : null, error: "", progress: "",
-      date: new Date(target * 86400000).toISOString().slice(0, 10),
+      date, dateRelation: kind === "countdown" ? describeDate(date) : "",
     }, () => {
       if (kind === "weather") this.syncPlaylist()
       else this.preview()
@@ -108,7 +118,12 @@ Page({
   },
 
   change(event) {
-    this.setData({ [event.currentTarget.dataset.key]: event.detail.value, progress: "", error: "" })
+    const { key } = event.currentTarget.dataset
+    const next = { [key]: event.detail.value, progress: "", error: "" }
+    if (key === "date" && this.data.kind === "countdown") {
+      next.dateRelation = describeDate(event.detail.value)
+    }
+    this.setData(next)
     clearTimeout(this.paintTimer)
     this.paintTimer = setTimeout(() => this.preview(), 150)
   },

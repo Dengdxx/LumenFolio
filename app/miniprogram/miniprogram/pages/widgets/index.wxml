@@ -31,19 +31,31 @@
       </view>
       <view class="muted">{{playlist.enabled ? '天气画报（weather.bin）可在图库调整顺序，展示时自动联网更新。' : '单独开启时，相框按展示时长更新天气。'}}</view>
       <block wx:if="{{playlist.weather.configured}}">
-        <view class="setting-line row-between" bindtap="chooseWeatherDuration">
-          <view>展示时长</view><view class="setting-value">{{weatherLabel}} ›</view>
+        <view class="field-group">
+          <view class="field-label">展示时长</view>
+          <view class="field capsule-field row-between" bindtap="chooseWeatherDuration">
+            <view class="capsule-value">{{weatherLabel}}</view>
+            <view class="task-pill">选择</view>
+          </view>
         </view>
-        <view class="setting-line row-between" bindtap="chooseHours">
-          <view>逐小时预报</view><view class="setting-value">未来 {{playlist.weather.hours}} 小时 ›</view>
+        <view class="field-group">
+          <view class="field-label">逐小时预报</view>
+          <view class="field capsule-field row-between" bindtap="chooseHours">
+            <view class="capsule-value">未来 {{playlist.weather.hours}} 小时</view>
+            <view class="task-pill">选择</view>
+          </view>
         </view>
-        <view class="setting-line row-between" bindtap="editPlace">
-          <view>天气位置</view><view class="setting-value">{{editingPlace ? '取消' : (playlist.weather.latitude + ', ' + playlist.weather.longitude + ' ›')}}</view>
+        <view class="field-group">
+          <view class="field-label">天气位置</view>
+          <view class="field capsule-field row-between" bindtap="editPlace">
+            <view class="capsule-value">{{playlist.weather.latitude}}, {{playlist.weather.longitude}}</view>
+            <view class="task-pill">{{editingPlace ? '取消' : '修改'}}</view>
+          </view>
         </view>
         <block wx:if="{{editingPlace}}">
           <view class="row">
-            <view class="grow"><view class="muted">纬度 · 北为正</view><input class="field" value="{{latitude}}" data-field="latitude" bindinput="changeCoordinate" /></view>
-            <view class="grow"><view class="muted">经度 · 东为正</view><input class="field" value="{{longitude}}" data-field="longitude" bindinput="changeCoordinate" /></view>
+            <view class="grow field-group"><view class="field-label">纬度 · 北为正</view><input class="field capsule-field" placeholder-class="field-placeholder" value="{{latitude}}" data-field="latitude" bindinput="changeCoordinate" /></view>
+            <view class="grow field-group"><view class="field-label">经度 · 东为正</view><input class="field capsule-field" placeholder-class="field-placeholder" value="{{longitude}}" data-field="longitude" bindinput="changeCoordinate" /></view>
           </view>
           <button class="primary" bindtap="savePlace" disabled="{{playlistBusy}}">保存位置</button>
         </block>
@@ -65,18 +77,39 @@
   </block>
   <block wx:else>
     <view class="panel-card stack">
-      <input wx:if="{{kind !== 'calendar'}}" class="field" maxlength="18" placeholder="标题" value="{{title}}" data-key="title" bindinput="change" disabled="{{busy}}" />
-      <textarea wx:if="{{kind === 'memo'}}" class="field widget-notes" placeholder="输入备忘内容，最多 12 行" value="{{body}}" maxlength="240" bindinput="change" data-key="body" disabled="{{busy}}" />
+      <view class="field-group" wx:if="{{kind !== 'calendar'}}">
+        <view class="field-label">{{kind === 'countdown' ? '事件名称' : '备忘标题'}}</view>
+        <input class="field capsule-field" placeholder-class="field-placeholder" maxlength="18" placeholder="{{kind === 'countdown' ? '例如：相恋、毕业、春节' : '输入备忘标题'}}" value="{{title}}" data-key="title" bindinput="change" disabled="{{busy}}" />
+      </view>
+      <view class="field-group" wx:if="{{kind === 'memo'}}">
+        <view class="field-label">备忘内容</view>
+        <textarea class="field capsule-area widget-notes" placeholder-class="field-placeholder" placeholder="输入备忘内容，最多 12 行" value="{{body}}" maxlength="240" bindinput="change" data-key="body" disabled="{{busy}}" />
+      </view>
       <block wx:else>
-        <picker wx:if="{{kind === 'countdown'}}" mode="date" value="{{date}}" start="1970-01-01" end="2099-12-31" bindchange="change" data-key="date" disabled="{{busy}}">
-          <view class="row-between setting-line"><view>目标日期</view><view class="setting-value">{{date}} ›</view></view>
-        </picker>
-        <input class="field" placeholder="{{kind === 'countdown' ? '底部祝福语（选填）' : '月历下方寄语（留空按月份自动配句）'}}" maxlength="24" value="{{body}}" bindinput="change" data-key="body" disabled="{{busy}}" />
+        <view class="field-group" wx:if="{{kind === 'countdown'}}">
+          <view class="row-between">
+            <view class="field-label">纪念日期</view>
+            <view class="muted" wx:if="{{dateRelation}}">{{dateRelation}}</view>
+          </view>
+          <picker mode="date" value="{{date}}" start="1970-01-01" end="2099-12-31" bindchange="change" data-key="date" disabled="{{busy}}">
+            <view class="field capsule-field row-between">
+              <view class="capsule-value">{{date}}</view>
+              <view class="task-pill">选择</view>
+            </view>
+          </picker>
+        </view>
+        <view class="field-group">
+          <view class="field-label">{{kind === 'countdown' ? '底部祝福语' : '月历寄语'}}</view>
+          <input class="field capsule-field" placeholder-class="field-placeholder" placeholder="{{kind === 'countdown' ? '选填，留空不显示' : '留空按月份自动配句'}}" maxlength="24" value="{{body}}" bindinput="change" data-key="body" disabled="{{busy}}" />
+        </view>
       </block>
       <canvas type="2d" id="sheet" class="widget-preview"></canvas>
-      <view class="row-between setting-line" wx:if="{{connected && editing && editingRule}}">
-        <view>参与轮播</view>
-        <switch color="#249970" checked="{{editingRule.enabled}}" disabled="{{busy || playlistBusy}}" bindchange="toggleWidgetRule" />
+      <view class="field-group" wx:if="{{connected && editing && editingRule}}">
+        <view class="field-label">轮播设置</view>
+        <view class="field capsule-field row-between">
+          <view class="capsule-value">参与轮播</view>
+          <switch color="#249970" checked="{{editingRule.enabled}}" disabled="{{busy || playlistBusy}}" bindchange="toggleWidgetRule" />
+        </view>
       </view>
       <button class="primary" wx:if="{{connected}}" bindtap="save" disabled="{{busy || (kind !== 'calendar' && !title)}}">{{busy ? '正在同步…' : (editing ? '更新并显示' : '保存到相框并显示')}}</button>
       <button class="danger-btn" wx:if="{{connected && editing}}" bindtap="closeWidget" disabled="{{busy || playlistBusy}}">关闭并从相框移除</button>

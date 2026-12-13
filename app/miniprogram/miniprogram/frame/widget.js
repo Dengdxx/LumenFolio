@@ -1,4 +1,4 @@
-/** 1200×1600 组件模板。动态区域和字形尺寸与固件 widget.cpp 的 LFW1/LFW2 对齐。 */
+/** 1200×1600 组件模板。动态区域和字形尺寸与固件 widget.cpp 的 LFW1/LFW2/LFW3 对齐。 */
 const almanac = require("./almanac")
 const dither = require("./dither")
 const { textBytes } = require("./link")
@@ -82,13 +82,23 @@ function calendar(ctx, day) {
   }
 }
 
-function countdown(ctx, target, today, wish = "") {
+function headerText(title, past) {
+  return past ? `距${title}已经` : `距${title}还有`
+}
+
+function headerFontSize(text) {
+  return Math.min(86, Math.floor(1020 / Math.max(1, Array.from(text).length)))
+}
+
+function countdown(ctx, target, today, wish = "", title = "") {
   const delta = target - today
+  const header = headerText(title, delta < 0)
+  label(ctx, header, 600, 210, headerFontSize(header))
   const date = new Date(target * DAY).toISOString().slice(0, 10).replace(/-/g, "  /  ")
   label(ctx, date, 600, 410, 60, BLUE)
   const value = String(Math.abs(delta))
   const size = value.length > 4 ? 218 : value.length > 3 ? 276 : 352
-  label(ctx, delta < 0 ? `+${value}` : value, 600, 798, size, delta < 0 ? BLUE : RED)
+  label(ctx, value, 600, 798, size, delta < 0 ? BLUE : RED)
   label(ctx, "天", 600, 1120, 88)
   rect(ctx, 520, 1240, 160, 12, GOLD)
   const text = String(wish || "").trim()
@@ -105,11 +115,6 @@ function paint(ctx, model, today = localDay()) {
   rect(ctx, 60, 52, 210, 12, color)
   rect(ctx, 60, 1530, 1080, 8, INK)
   const title = String(model.title || "").trim()
-  if (model.kind !== "calendar") {
-    if (!title) throw new Error("请填写标题")
-    const size = Math.min(86, Math.floor(1020 / Array.from(title).length))
-    label(ctx, title, 600, 210, size)
-  }
   if (model.kind === "calendar") {
     calendar(ctx, today)
     const info = almanac.lookup(today)
@@ -126,10 +131,13 @@ function paint(ctx, model, today = localDay()) {
       label(ctx, footerNote, 600, 1466, 42, BLUE)
     }
   } else if (model.kind === "memo") {
+    if (!title) throw new Error("请填写标题")
+    label(ctx, title, 600, 210, headerFontSize(title))
     rect(ctx, 88, 320, 1024, 12, GREEN)
     memo(ctx, model.body)
   } else {
-    countdown(ctx, model.target, today, model.body)
+    if (!title) throw new Error("请填写事件名称")
+    countdown(ctx, model.target, today, model.body, title)
   }
 }
 
@@ -159,6 +167,8 @@ const CAL_QUOTE_W = 720
 const CAL_QUOTE_H = 36
 const CAL_QUOTE_BYTES = CAL_QUOTE_W * CAL_QUOTE_H / 8 // 3240 字节/每月寄语
 const CAL_DAY_BYTES = 6
+const ANNIV_HEADER_W = 1104
+const ANNIV_HEADER_H = 128
 
 /** 把一批文本按固定单色画布尺寸打包成连续位图。 */
 function packBitmaps(texts, width, height, fontSize) {
@@ -168,7 +178,8 @@ function packBitmaps(texts, width, height, fontSize) {
   const out = new Uint8Array(texts.length * bytesPerEntry)
   for (let idx = 0; idx < texts.length; idx++) {
     rect(ctx, 0, 0, width, height, PAPER)
-    label(ctx, texts[idx], width / 2, height / 2, fontSize)
+    const size = typeof fontSize === "function" ? fontSize(texts[idx]) : fontSize
+    label(ctx, texts[idx], width / 2, height / 2, size)
     const pixels = ctx.getImageData(0, 0, width, height).data
     const base = idx * bytesPerEntry
     for (let y = 0; y < height; y++) {
@@ -190,6 +201,17 @@ function calendarAtlas() {
 /** 打包 1–12 月预设寄语点阵（每句 720×36 单色），供留空时离线跨月切换。 */
 function calendarQuotes() {
   return packBitmaps(almanac.MONTHLY_QUOTES, CAL_QUOTE_W, CAL_QUOTE_H, 34)
+}
+
+/** 打包「距xxx还有」与「距xxx已经」两枚 1104×128 单色头图，供固件离线跨日切换方向。 */
+function countdownHeaders(title) {
+  const safeTitle = String(title || "").trim()
+  return packBitmaps(
+    [headerText(safeTitle, false), headerText(safeTitle, true)],
+    ANNIV_HEADER_W,
+    ANNIV_HEADER_H,
+    headerFontSize,
+  )
 }
 
 /** 从上传日前一月起打包最多 1096 天（约 3 年）的紧凑日序索引，供固件离线跨日更新。 */
@@ -238,10 +260,19 @@ function encode(model, today = localDay()) {
     data.set(metadata, frame.byteLength + prefix)
     return data.buffer
   }
+  if (model.kind === "countdown") {
+    const headers = countdownHeaders(model.title)
+    const data = new Uint8Array(frame.byteLength + 7684 + headers.length + metadata.length)
+    data.set(new Uint8Array(frame))
+    data.set([76, 70, 87, 51], frame.byteLength) // LFW3
+    data.set(digits(), frame.byteLength + 4)
+    data.set(headers, frame.byteLength + 7684)
+    data.set(metadata, frame.byteLength + 7684 + headers.length)
+    return data.buffer
+  }
   const data = new Uint8Array(frame.byteLength + 7684 + metadata.length)
   data.set(new Uint8Array(frame))
   data.set([76, 70, 87, 49], frame.byteLength)
-  if (model.kind !== "memo") data.set(digits(), frame.byteLength + 4)
   data.set(metadata, frame.byteLength + 7684)
   return data.buffer
 }
