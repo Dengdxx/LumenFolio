@@ -3,6 +3,8 @@
  * 算法顺序和权重与 Windows、Android 共用的 panel 一致。预览用小图，上传才用完整的 1200×1600。
  */
 
+const { deflateZlib } = require("./zlib")
+
 // 按实拍纸白归一化测得的 Spectra 6 物理六色相对 RGB，兼顾抖动保真与缩略图一致性。
 const INKS = [
   [45, 43, 85],
@@ -307,9 +309,10 @@ function preview(indices, width, height) {
   return image
 }
 
-function encode(indices) {
+function encode(indices, options = {}) {
   if (indices.length !== PANEL_WIDTH * PANEL_HEIGHT) throw new Error("上传帧必须是 1200×1600")
-  const frame = new Uint8Array(12 + PANEL_WIDTH * PANEL_HEIGHT / 2)
+  const rawBytes = PANEL_WIDTH * PANEL_HEIGHT / 2
+  const frame = new Uint8Array(12 + rawBytes)
   frame.set([0x45, 0x50, 0x44, 0x31])
   frame[8] = PANEL_WIDTH & 255
   frame[9] = PANEL_WIDTH >> 8
@@ -318,7 +321,21 @@ function encode(indices) {
   for (let pixel = 0; pixel < indices.length; pixel += 2) {
     frame[12 + pixel / 2] = (NIBBLE[indices[pixel]] << 4) | NIBBLE[indices[pixel + 1]]
   }
-  return frame.buffer
+  if (!options.compress) return frame.buffer
+  const compressed = deflateZlib(frame.subarray(12))
+  if (16 + compressed.length >= frame.length) return frame.buffer
+  const epd2 = new Uint8Array(16 + compressed.length)
+  epd2.set([0x45, 0x50, 0x44, 0x32])
+  epd2[8] = PANEL_WIDTH & 255
+  epd2[9] = PANEL_WIDTH >> 8
+  epd2[10] = PANEL_HEIGHT & 255
+  epd2[11] = PANEL_HEIGHT >> 8
+  epd2[12] = compressed.length & 0xff
+  epd2[13] = (compressed.length >> 8) & 0xff
+  epd2[14] = (compressed.length >> 16) & 0xff
+  epd2[15] = (compressed.length >> 24) >>> 0 & 0xff
+  epd2.set(compressed, 16)
+  return epd2.buffer
 }
 
 function clamp(value) {

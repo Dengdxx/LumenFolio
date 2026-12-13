@@ -9,6 +9,7 @@
 #include <mutex>
 
 #include "esp_attr.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -46,8 +47,9 @@ const ble_uuid128_t kWrite = BLE_UUID128_INIT(0x01, 0xac, 0x5e, 0xb2, 0x79, 0x5c
 const ble_uuid128_t kRead = BLE_UUID128_INIT(0x01, 0xac, 0x5e, 0xb2, 0x79, 0x5c, 0xc4, 0x89,
                                             0x75, 0x4d, 0x6b, 0x7e, 0x02, 0x67, 0xa1, 0x9f);
 
-enum : uint8_t { kOpen = 1, kData = 2, kClose = 3 };
+enum : uint8_t { kOpen = 1, kData = 2, kClose = 3, kBurstData = 4, kBurstCommit = 5 };
 enum : uint8_t { kWait = 0, kBytes = 1, kEnd = 2, kSocketError = 3 };
+constexpr size_t kBurstCap = 16384;
 
 std::mutex s_init_mutex;
 bool s_started;
@@ -70,6 +72,25 @@ int s_socket = -1;
 uint8_t s_read_state = kEnd;
 char s_request_prefix[kRequestPrefixMax];
 size_t s_prefix_size;
+uint8_t *s_burst_buf;
+size_t s_burst_bytes;
+uint8_t s_burst_seq;
+bool s_burst_tainted;
+
+void reset_burst()
+{
+    s_burst_bytes = 0;
+    s_burst_seq = 0;
+    s_burst_tainted = false;
+}
+
+uint8_t *ensure_burst_buf()
+{
+    if (!s_burst_buf) {
+        s_burst_buf = static_cast<uint8_t *>(heap_caps_malloc(kBurstCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    }
+    return s_burst_buf;
+}
 
 void keep_awake()
 {
@@ -82,6 +103,7 @@ void keep_awake()
 
 void close_socket(uint8_t result = kEnd)
 {
+    reset_burst();
     if (s_socket >= 0) {
         close(s_socket);
         s_socket = -1;
@@ -187,6 +209,43 @@ int write_request(uint16_t conn, uint16_t, ble_gatt_access_ctxt *context, void *
         if (size != 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
         close_socket();
         return 0;
+    case kBurstData: {
+        if (size <= 2 || s_socket < 0) return 0;
+        uint8_t *buf = ensure_burst_buf();
+        if (!buf) {
+            s_burst_tainted = true;
+            return 0;
+        }
+        const uint8_t seq = data[1];
+        const size_t chunk_len = size - 2;
+        if (!s_burst_tainted && seq == s_burst_seq && s_burst_bytes + chunk_len <= kBurstCap) {
+            memcpy(buf + s_burst_bytes, data + 2, chunk_len);
+            s_burst_bytes += chunk_len;
+            ++s_burst_seq;
+        } else {
+            s_burst_tainted = true;
+        }
+        return 0;
+    }
+    case kBurstCommit: {
+        if (size != 4) {
+            reset_burst();
+            return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        }
+        const uint8_t expected_count = data[1];
+        const size_t expected_len = static_cast<size_t>(data[2]) | (static_cast<size_t>(data[3]) << 8);
+        const bool empty_reset = expected_count == 0 && expected_len == 0;
+        const bool ok = !s_burst_tainted && s_burst_seq == expected_count && s_burst_bytes == expected_len;
+        const size_t len = s_burst_bytes;
+        reset_burst();
+        if (empty_reset) return 0;
+        if (!ok || !s_burst_buf) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        if (len > 0) {
+            if (!send_bytes(s_burst_buf, len)) return BLE_ATT_ERR_UNLIKELY;
+            observe_request(s_burst_buf, len);
+        }
+        return 0;
+    }
     default:
         return BLE_ATT_ERR_UNLIKELY;
     }
@@ -222,8 +281,8 @@ int read_response(uint16_t conn, uint16_t, ble_gatt_access_ctxt *context, void *
 
 const ble_gatt_chr_def kCharacteristics[] = {
     {.uuid = &kWrite.u, .access_cb = write_request, .arg = nullptr, .descriptors = nullptr,
-     .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC, .min_key_size = 0,
-     .val_handle = nullptr, .cpfd = nullptr},
+     .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE_ENC,
+     .min_key_size = 0, .val_handle = nullptr, .cpfd = nullptr},
     {.uuid = &kRead.u, .access_cb = read_response, .arg = nullptr, .descriptors = nullptr,
      .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC, .min_key_size = 0,
      .val_handle = nullptr, .cpfd = nullptr},
@@ -437,6 +496,8 @@ void board_ble_suspend()
         // 停止宿主后回调不再操作套接字或灯语，才可以释放这些资源。
         ble_npl_callout_deinit(&s_window_timer);
         close_socket();
+        free(s_burst_buf);
+        s_burst_buf = nullptr;
         nimble_port_deinit();
     }
 }

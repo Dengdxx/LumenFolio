@@ -98,11 +98,63 @@ async function wifiUploadProgress() {
   console.log("wifi upload progress ok")
 }
 
+async function burstWriteAndRecovery() {
+  const instance = link()
+  instance.maxWrite = 20
+  instance.canBurst = true
+  const payload = new Uint8Array(450)
+  for (let i = 0; i < payload.length; i++) payload[i] = i & 0xff
+
+  const committed = []
+  let staging = []
+  let rejectOnce = true
+  global.wx = {
+    writeBLECharacteristicValue({ value, writeType, success, fail }) {
+      const bytes = new Uint8Array(value)
+      const op = bytes[0]
+      if (op === 4) {
+        assert.equal(writeType, "writeNoResponse")
+        // 模拟首窗第 2 个无应答包丢失。
+        if (!(rejectOnce && bytes[1] === 1)) staging.push(...bytes.subarray(2))
+        success()
+      } else if (op === 5) {
+        assert.equal(writeType, "write")
+        const expectedCount = bytes[1]
+        const expectedLen = bytes[2] | (bytes[3] << 8)
+        if (expectedCount === 0 && expectedLen === 0) {
+          staging = []
+          success()
+        } else if (rejectOnce) {
+          rejectOnce = false
+          staging = []
+          fail({ errMsg: "invalid len", errCode: 13 })
+        } else {
+          assert.equal(staging.length, expectedLen)
+          committed.push(...staging)
+          staging = []
+          success()
+        }
+      } else if (op === 2) {
+        assert.equal(writeType, "write")
+        committed.push(...bytes.subarray(1))
+        success()
+      } else {
+        fail({ errMsg: "unexpected opcode" })
+      }
+    },
+  }
+
+  await instance.writePayload(payload.buffer)
+  assert.deepEqual(committed, Array.from(payload))
+  console.log("ble burst recovery ok")
+}
+
 async function main() {
   await completesByContentLength()
   await eventBeforeSuccess()
   chunkedComplete()
   await wifiUploadProgress()
+  await burstWriteAndRecovery()
 }
 
 main().then(() => console.log("link read ok"))

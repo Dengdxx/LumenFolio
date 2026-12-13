@@ -54,7 +54,7 @@ Page({
     picture: "",
     previewMode: false,
     previewing: false,
-    algorithm: 0,
+    algorithm: 1,
     algorithms: ALGORITHMS,
     inks: INKS,
     sdMounted: false,
@@ -264,7 +264,7 @@ Page({
       await yieldToPage()
       const indices = dither.renderSync(pixels, PANEL_WIDTH, PANEL_HEIGHT, this.data.algorithm)
       if (token !== this.token) return
-      const frame = dither.encode(indices)
+      const frame = dither.encode(indices, { compress: true })
       const started = Date.now()
       this.setData({ percent: 70, progress: "正在上传 0% · 正在估算剩余时间" })
       await yieldToPage()

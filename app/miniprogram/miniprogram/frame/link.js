@@ -14,6 +14,10 @@ const READ = "9FA16702-7E6B-4D75-89C4-5C79B25EAC01"
 const OPEN = 1
 const DATA = 2
 const CLOSE = 3
+const BURST_DATA = 4
+const BURST_COMMIT = 5
+const BURST_WINDOW = 8
+const BURST_CAP = 16384
 const WAIT = 0
 const BYTES = 1
 const END = 2
@@ -82,6 +86,7 @@ class FrameLink {
     this.writeId = ""
     this.readId = ""
     this.maxWrite = 20
+    this.canBurst = false
     this.connected = kind === "wifi"
     this.queue = new Mutex()
     /** 已到达但还没被读取消费的特征值，保持到达顺序。 */
@@ -92,6 +97,7 @@ class FrameLink {
     this.onValue = null
     /** onBLEConnectionStateChange 的回调。 */
     this.onState = null
+    this.onMtu = null
     this.lastReadState = -1
     this.readCount = 0
     this.closed = false
@@ -188,17 +194,42 @@ class FrameLink {
     if (!write || !read) throw new Error("相框的蓝牙通道不完整")
     this.writeId = write.uuid
     this.readId = read.uuid
-    console.log("[ble] channel", this.writeId, this.readId)
+    this.canBurst = Boolean(write.properties && write.properties.writeNoResponse)
+    console.log("[ble] channel", this.writeId, this.readId, "burst=", this.canBurst)
     const platform = wx.getSystemInfoSync ? wx.getSystemInfoSync().platform : ""
+    if (wx.onBLEMTUChange && !this.onMtu) {
+      this.onMtu = (res) => {
+        if (res && res.deviceId === this.deviceId && res.MTU > 23) {
+          this.maxWrite = Math.min(512, res.MTU - 3)
+        }
+      }
+      wx.onBLEMTUChange(this.onMtu)
+    }
     if (wx.setBLEMTU && platform !== "ios") {
-      const negotiated = await withTimeout(
-        promisify("setBLEMTU", { deviceId: this.deviceId, mtu: 247 }),
+      let negotiated = await withTimeout(
+        promisify("setBLEMTU", { deviceId: this.deviceId, mtu: 512 }),
         MTU_TIMEOUT,
         "协商蓝牙 MTU 超时",
       ).catch(() => null)
+      if (!negotiated || !(negotiated.mtu > 23)) {
+        negotiated = await withTimeout(
+          promisify("setBLEMTU", { deviceId: this.deviceId, mtu: 247 }),
+          MTU_TIMEOUT,
+          "协商蓝牙 MTU 超时",
+        ).catch(() => null)
+      }
       const mtu = negotiated && negotiated.mtu
       if (mtu > 23) this.maxWrite = Math.min(512, mtu - 3)
       console.log("[ble] mtu", mtu || 23)
+    } else if (wx.getBLEMTU) {
+      const info = await withTimeout(
+        promisify("getBLEMTU", { deviceId: this.deviceId, writeType: "write" }),
+        MTU_TIMEOUT,
+        "读取蓝牙 MTU 超时",
+      ).catch(() => null)
+      const mtu = info && info.mtu
+      if (mtu > 23) this.maxWrite = Math.min(512, mtu - 3)
+      console.log("[ble] ios mtu", mtu || 23)
     }
     this.connected = true
     console.log("[ble] ready")
@@ -217,38 +248,100 @@ class FrameLink {
     const payload = join(textBytes(head), body)
     console.log("[ble] request", method, requestPath(url), payload.byteLength)
     await this.write([OPEN])
-    const chunk = this.maxWrite - 1
-    let lastProgress = 0
-    for (let offset = 0; offset < payload.byteLength; offset += chunk) {
-      await this.write([DATA, ...new Uint8Array(payload, offset, Math.min(chunk, payload.byteLength - offset))])
-      const sent = Math.min(payload.byteLength, offset + chunk)
-      if (options.onUpload && (sent === payload.byteLength || Date.now() - lastProgress >= 500)) {
-        lastProgress = Date.now()
-        options.onUpload(sent, payload.byteLength)
-      }
-    }
+    await this.writePayload(payload, options.onUpload)
     const response = await this.readResponse(options.timeout || 20000)
     await this.write([CLOSE]).catch(() => { this.connected = false })
     console.log("[ble] response", response.status)
     return response
   }
 
-  write(bytes) {
+  /** 小包直接走可靠 ATT Write；大载荷启用分窗 writeNoResponse + 长度核对确认，掉包时单窗回退重传。 */
+  async writePayload(payload, onUpload) {
+    const chunk = Math.max(1, this.maxWrite - 1)
+    let lastProgress = 0
+    const report = (sent) => {
+      if (onUpload && (sent === payload.byteLength || Date.now() - lastProgress >= 500)) {
+        lastProgress = Date.now()
+        onUpload(sent, payload.byteLength)
+      }
+    }
+    const writeReliableRange = async (start, end) => {
+      for (let offset = start; offset < end; offset += chunk) {
+        const size = Math.min(chunk, end - offset)
+        await this.write([DATA, ...new Uint8Array(payload, offset, size)])
+        report(offset + size)
+      }
+    }
+    if (!this.canBurst || payload.byteLength <= chunk * 2) {
+      await writeReliableRange(0, payload.byteLength)
+      return
+    }
+
+    const burstChunk = Math.max(1, this.maxWrite - 2)
+    let burstFailures = 0
+    let offset = 0
+    while (offset < payload.byteLength) {
+      if (!this.canBurst) {
+        await writeReliableRange(offset, payload.byteLength)
+        return
+      }
+      const windowLimit = Math.min(BURST_WINDOW * burstChunk, BURST_CAP)
+      const windowBytes = Math.min(payload.byteLength - offset, windowLimit)
+      const count = Math.ceil(windowBytes / burstChunk)
+      try {
+        for (let seq = 0; seq < count; seq += 1) {
+          const partOffset = offset + seq * burstChunk
+          const partSize = Math.min(burstChunk, offset + windowBytes - partOffset)
+          const pkt = new Uint8Array(partSize + 2)
+          pkt[0] = BURST_DATA
+          pkt[1] = seq
+          pkt.set(new Uint8Array(payload, partOffset, partSize), 2)
+          await this.writeRaw(pkt, "writeNoResponse", false)
+        }
+        await this.writeRaw(
+          [BURST_COMMIT, count, windowBytes & 0xff, (windowBytes >> 8) & 0xff],
+          "write",
+          false,
+        )
+        burstFailures = 0
+        offset += windowBytes
+        report(offset)
+      } catch (error) {
+        if (!this.connected || this.closed) throw error
+        burstFailures += 1
+        await this.write([BURST_COMMIT, 0, 0, 0])
+        await writeReliableRange(offset, offset + windowBytes)
+        offset += windowBytes
+        if (burstFailures >= 2) this.canBurst = false
+      }
+    }
+  }
+
+  writeRaw(bytes, writeType = "write", dropOnError = true) {
+    const buffer = bytes instanceof Uint8Array
+      ? (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer)
+      : Uint8Array.from(bytes).buffer
     return withTimeout(
       promisify("writeBLECharacteristicValue", {
         deviceId: this.deviceId,
         serviceId: this.serviceId,
         characteristicId: this.writeId,
-        value: Uint8Array.from(bytes).buffer,
-        writeType: "write",
+        value: buffer,
+        writeType,
       }),
       15000,
       "蓝牙写入超时，请靠近相框后重试",
     ).catch((error) => {
-      this.connected = false
-      promisify("closeBLEConnection", { deviceId: this.deviceId }).catch(() => {})
+      if (dropOnError) {
+        this.connected = false
+        promisify("closeBLEConnection", { deviceId: this.deviceId }).catch(() => {})
+      }
       throw error
     })
+  }
+
+  write(bytes) {
+    return this.writeRaw(bytes, "write", true)
   }
 
   async readResponse(timeout) {
@@ -326,6 +419,8 @@ class FrameLink {
     this.onValue = null
     if (this.onState && wx.offBLEConnectionStateChange) wx.offBLEConnectionStateChange(this.onState)
     this.onState = null
+    if (this.onMtu && wx.offBLEMTUChange) wx.offBLEMTUChange(this.onMtu)
+    this.onMtu = null
     this.received.length = 0
     const waiter = this.waiter
     this.waiter = null
