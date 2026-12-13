@@ -155,9 +155,10 @@ esp_err_t handle_status(httpd_req_t *request)
     char json[512];
     escape_json(escaped, sizeof(escaped), status.ssid);
     snprintf(json, sizeof(json),
-             "{\"configured\":%s,\"connected\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"reason\":%d,\"standby\":%s,\"standby_mode\":%u}",
-             status.configured ? "true" : "false", status.connected ? "true" : "false", escaped,
-             status.ip, status.reason, board_wifi_standby() ? "true" : "false",
+             "{\"configured\":%s,\"connected\":%s,\"active\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"reason\":%d,\"standby\":%s,\"standby_mode\":%u}",
+             status.configured ? "true" : "false", status.connected ? "true" : "false",
+             status.active ? "true" : "false", escaped, status.ip, status.reason,
+             board_wifi_standby() ? "true" : "false",
              static_cast<unsigned>(board_wifi_standby_mode()));
     httpd_resp_set_type(request, "application/json");
     return httpd_resp_sendstr(request, json);

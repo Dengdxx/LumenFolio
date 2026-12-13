@@ -23,8 +23,9 @@ inline constexpr char kDefaultPassword[] = "88888888";
 
 /** @brief 当前 Wi-Fi 配置与连接状态。密码永远不会出现在这里。 */
 struct status_t {
-    bool configured;
-    bool connected;
+    bool configured; /**< NVS 中是否保存过用户配网，不代表当前射频已启动。 */
+    bool connected;  /**< 是否已拿到 DHCP 地址。 */
+    bool active;     /**< STA 射频是否正在运行；空闲休眠时为 false。 */
     char ssid[33];
     char ip[16];
     int reason;

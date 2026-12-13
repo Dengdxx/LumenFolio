@@ -25,12 +25,14 @@ function wifiReasonLabel(reason) {
 
 function wifiSummary(wifi) {
   if (!wifi) return "读取中…"
-  if (wifi.connected) return `${wifi.ssid || "已连接"}${wifi.ip ? " · " + wifi.ip : ""}`
-  if (wifi.configured) {
-    const reason = wifiReasonLabel(wifi.reason)
-    return `${wifi.ssid || "未命名"} · ${reason || "未连接"}`
+  const ssid = wifi.ssid || "该网络"
+  if (wifi.connected) {
+    return `已配网 · 已连接到 ${ssid}${wifi.ip ? ` · IP ${wifi.ip}` : ""}`
   }
-  return "未配置"
+  if (!wifi.configured) return "未配网"
+  if (wifi.active === false) return "已配网 · 休眠"
+  const reason = wifiReasonLabel(wifi.reason)
+  return reason ? `已配网 · ${reason}` : "已配网 · 正在连接…"
 }
 
 /** 生成一次配网失败的可操作提示；超时时带上最后一次设备状态。 */

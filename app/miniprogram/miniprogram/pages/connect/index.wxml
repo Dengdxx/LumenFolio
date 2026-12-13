@@ -210,9 +210,8 @@
         <view class="muted">通过当前蓝牙会话配置。相框只支持 2.4GHz；保存后会自动重连，蓝牙不会断开。</view>
 
         <view class="wifi-status" wx:if="{{wifi}}">
-          <view class="wifi-status-title">{{wifi.connected ? '已连接' : (wifi.configured ? '未连接' : '未配置')}}</view>
-          <view class="muted">{{wifi.ssid || '—'}}{{wifi.ip ? ' · ' + wifi.ip : ''}}</view>
-          <view class="muted" wx:if="{{wifi.reason}}">状态：{{wifiSummary}}</view>
+          <view class="wifi-status-title">{{wifiSummary}}</view>
+          <view class="muted" wx:if="{{!wifi.connected}}">{{wifi.ssid ? '保存的网络：' + wifi.ssid : '尚未保存 Wi-Fi'}}</view>
         </view>
 
         <input

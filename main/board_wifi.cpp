@@ -36,6 +36,7 @@ std::atomic<uint8_t> standby_mode{0};
 bool initialized;
 
 std::atomic<bool> connected{false};
+std::atomic<bool> provisioned{false};
 std::atomic<bool> stopping{false};
 std::atomic<int> disconnect_reason{0};
 std::mutex state_mutex;
@@ -50,6 +51,7 @@ void load_config()
     std::lock_guard lock(state_mutex);
     snprintf(current_ssid, sizeof(current_ssid), "%s", lumenfolio::board_wifi::kDefaultSsid);
     snprintf(current_password, sizeof(current_password), "%s", lumenfolio::board_wifi::kDefaultPassword);
+    provisioned.store(false);
 
     nvs_handle_t handle;
     if (nvs_open(kNamespace, NVS_READONLY, &handle) != ESP_OK) {
@@ -62,8 +64,11 @@ void load_config()
         standby_mode.store(0);
     }
     size_t length = sizeof(current_ssid);
-    if (nvs_get_str(handle, kSsidKey, current_ssid, &length) != ESP_OK || current_ssid[0] == '\0') {
+    const esp_err_t ssid_result = nvs_get_str(handle, kSsidKey, current_ssid, &length);
+    if (ssid_result != ESP_OK || current_ssid[0] == '\0') {
         snprintf(current_ssid, sizeof(current_ssid), "%s", lumenfolio::board_wifi::kDefaultSsid);
+    } else {
+        provisioned.store(true);
     }
     length = sizeof(current_password);
     if (nvs_get_str(handle, kPasswordKey, current_password, &length) != ESP_OK) {
@@ -319,6 +324,7 @@ esp_err_t board_wifi_configure(const char *ssid, const char *password)
     if (err != ESP_OK) {
         return err;
     }
+    provisioned.store(true);
     {
         std::lock_guard lock(state_mutex);
         snprintf(current_ssid, sizeof(current_ssid), "%s", ssid);
@@ -356,8 +362,9 @@ void board_wifi_get_status(lumenfolio::board_wifi::status_t *out)
         return;
     }
     std::lock_guard lock(state_mutex);
-    out->configured = current_ssid[0] != '\0';
+    out->configured = provisioned.load();
     out->connected = connected.load();
+    out->active = started.load();
     out->reason = disconnect_reason.load();
     snprintf(out->ssid, sizeof(out->ssid), "%s", current_ssid);
     snprintf(out->ip, sizeof(out->ip), "%s", current_ip);
