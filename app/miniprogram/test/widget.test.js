@@ -73,14 +73,14 @@ const widget = require("../miniprogram/frame/widget")
   assert.equal(pastCtx.texts.some((t) => t.text.includes("+")), false)
 }
 
-// 3. 备忘录：按 bold 52px 测宽，并下移到接近下划线（y=420, 线在 y=452）。
+// 3. 备忘录：按 bold 52px 测宽，并下移到接近横线（y=408, 线在 y=442）。
 {
   const ctx = mockCtx()
   widget.paint(ctx, { kind: "memo", title: "清单", body: "第一行", target: 0 }, 20800)
   assert.equal(ctx.fonts.includes("bold 52px sans-serif"), true)
   const row = ctx.texts.find((t) => t.text === "第一行")
   assert.ok(row)
-  assert.equal(row.y, 420)
+  assert.equal(row.y, 408)
 }
 
 console.log("widget ok")

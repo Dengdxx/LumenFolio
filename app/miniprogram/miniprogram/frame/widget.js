@@ -35,7 +35,7 @@ function lines(ctx, body) {
   for (const line of body.split("\n")) {
     let row = ""
     for (const char of Array.from(line)) {
-      if (ctx.measureText(row + char).width > 996) {
+      if (ctx.measureText(row + char).width > 952) {
         rows.push(row)
         row = ""
       }
@@ -47,34 +47,62 @@ function lines(ctx, body) {
   return rows
 }
 
-function memo(ctx, body) {
+function memo(ctx, body, title) {
+  rect(ctx, 68, 68, 1088, 1488, INK)
+  rect(ctx, 56, 56, 1088, 1488, INK)
+  rect(ctx, 62, 62, 1076, 1476, PAPER)
+  rect(ctx, 62, 62, 1076, 22, GREEN)
+  for (const x of [180, 460, 740, 1020]) rect(ctx, x - 24, 84, 48, 8, GOLD)
+  label(ctx, title, 600, 190, Math.min(82, Math.floor(960 / Math.max(1, Array.from(title).length))))
+  rect(ctx, 62, 286, 1076, 6, INK)
+  rect(ctx, 62, 292, 280, 6, GREEN)
+  rect(ctx, 114, 300, 2, 1228, RED)
+  rect(ctx, 122, 300, 2, 1228, RED)
   const rows = lines(ctx, body)
   for (let i = 0; i < 12; i++) {
-    const y = 404 + i * 92
-    rect(ctx, 88, y + 48, 1024, 2, BLUE)
-    if (rows[i]) label(ctx, rows[i], 100, y + 16, 52, INK, "left")
+    const y = 390 + i * 94
+    rect(ctx, 62, y + 52, 1076, 2, BLUE)
+    if (rows[i]) label(ctx, rows[i], 144, y + 18, 52, INK, "left")
   }
+  rect(ctx, 960, 1520, 156, 6, GREEN)
 }
 
 function calendar(ctx, day) {
   const date = new Date(day * DAY)
   const year = date.getUTCFullYear()
   const month = date.getUTCMonth()
-  label(ctx, String(year), 320, 256, 152)
-  label(ctx, String(month + 1).padStart(2, "0"), 920, 256, 204, RED)
-  rect(ctx, 60, 446, 1080, 108, INK)
-  Array.from("一二三四五六日").forEach((text, i) => label(ctx, text, 150 + i * 150, 500, 48, i > 4 ? GOLD : PAPER))
+  rect(ctx, 56, 56, 1088, 6, INK)
+  rect(ctx, 56, 56, 260, 10, BLUE)
+  label(ctx, String(year), 290, 190, 148)
+  label(ctx, "公历 · 农历月历", 290, 298, 30, BLUE)
+  rect(ctx, 598, 104, 4, 212, INK)
+  label(ctx, String(month + 1).padStart(2, "0"), 835, 205, 204, RED)
+  rect(ctx, 1036, 142, 24, 12, GOLD)
+  label(ctx, "月", 1048, 250, 64, INK)
+  rect(ctx, 56, 352, 1088, 4, INK)
+
+  // 日历主体外框 + 深色星期栏 + 6 行蓝色分割细线（与 widget.cpp 跨日局部重绘对齐）。
+  rect(ctx, 56, 376, 1088, 968, INK)
+  rect(ctx, 60, 464, 1080, 876, PAPER)
+  Array.from("一二三四五六日").forEach((text, i) => label(ctx, text, 150 + i * 150, 420, 44, i > 4 ? GOLD : PAPER))
+  for (let row = 0; row < 5; row++) {
+    rect(ctx, 76, 612 + row * 142, 1048, 2, BLUE)
+  }
+
   const first = (new Date(Date.UTC(year, month, 1)).getUTCDay() + 6) % 7
   const firstUnixDay = Date.UTC(year, month, 1) / DAY
   const total = new Date(Date.UTC(year, month + 1, 0)).getUTCDate()
   for (let n = 1; n <= total; n++) {
     const slot = first + n - 1
     const x = 150 + slot % 7 * 150
-    const y = 640 + Math.floor(slot / 7) * 140
+    const y = 542 + Math.floor(slot / 7) * 142
     const selected = n === date.getUTCDate()
     const info = almanac.lookup(firstUnixDay + n - 1)
-    if (selected) rect(ctx, x - 65, y - 60, 130, 120, RED)
-    label(ctx, String(n), x, info.valid ? y - 16 : y, info.valid ? 56 : 66, selected ? PAPER : (slot % 7 >= 5 ? RED : INK))
+    if (selected) {
+      rect(ctx, x - 67, y - 58, 134, 116, RED)
+      rect(ctx, x - 67, y - 58, 134, 8, GOLD)
+    }
+    label(ctx, String(n), x, info.valid ? y - 16 : y, info.valid ? 54 : 64, selected ? PAPER : (slot % 7 >= 5 ? RED : INK))
     if (info.valid) {
       const subColor = selected ? PAPER : (info.cellKind === "festival" ? RED : info.cellKind === "term" ? BLUE : INK)
       label(ctx, info.cellText, x, y + 32, 24, subColor)
@@ -91,29 +119,45 @@ function headerFontSize(text) {
 }
 
 function countdown(ctx, target, today, wish = "", title = "") {
+  rect(ctx, 56, 56, 1088, 6, INK)
+  rect(ctx, 56, 56, 220, 10, RED)
   const delta = target - today
   const header = headerText(title, delta < 0)
-  label(ctx, header, 600, 210, headerFontSize(header))
+  label(ctx, header, 600, 186, headerFontSize(header))
+
+  rect(ctx, 318, 296, 580, 72, GOLD)
+  rect(ctx, 310, 288, 580, 72, INK)
+  rect(ctx, 314, 292, 572, 64, PAPER)
   const date = new Date(target * DAY).toISOString().slice(0, 10).replace(/-/g, "  /  ")
-  label(ctx, date, 600, 410, 60, BLUE)
+  label(ctx, date, 600, 324, 44, INK)
+
+  rect(ctx, 114, 438, 1000, 670, INK)
+  rect(ctx, 100, 424, 1000, 670, INK)
+  rect(ctx, 106, 430, 988, 658, PAPER)
+  rect(ctx, 106, 430, 988, 18, GOLD)
+
   const value = String(Math.abs(delta))
   const size = value.length > 4 ? 218 : value.length > 3 ? 276 : 352
-  label(ctx, value, 600, 798, size, delta < 0 ? BLUE : RED)
-  label(ctx, "天", 600, 1120, 88)
-  rect(ctx, 520, 1240, 160, 12, GOLD)
+  label(ctx, value, 600, 728, size, delta < 0 ? BLUE : RED)
+  rect(ctx, 410, 1015, 90, 6, GOLD)
+  label(ctx, "天", 600, 1018, 68, INK)
+  rect(ctx, 700, 1015, 90, 6, GOLD)
+
+  rect(ctx, 56, 1170, 1088, 4, INK)
   const text = String(wish || "").trim()
   if (text) {
-    const wishSize = Math.min(44, Math.floor(960 / Array.from(text).length))
-    label(ctx, text, 600, 1360, wishSize, INK)
+    rect(ctx, 520, 1245, 160, 8, GOLD)
+    const wishSize = Math.min(46, Math.floor(980 / Array.from(text).length))
+    label(ctx, text, 600, 1345, wishSize, INK)
+  } else {
+    rect(ctx, 520, 1345, 160, 8, GOLD)
   }
+  rect(ctx, 56, 1528, 1088, 6, INK)
+  rect(ctx, 56, 1528, 180, 10, GOLD)
 }
 
 function paint(ctx, model, today = localDay()) {
   rect(ctx, 0, 0, 1200, 1600, PAPER)
-  const color = model.kind === "memo" ? GREEN : model.kind === "calendar" ? BLUE : RED
-  rect(ctx, 60, 52, 1080, 12, INK)
-  rect(ctx, 60, 52, 210, 12, color)
-  rect(ctx, 60, 1530, 1080, 8, INK)
   const title = String(model.title || "").trim()
   if (model.kind === "calendar") {
     calendar(ctx, today)
@@ -122,19 +166,23 @@ function paint(ctx, model, today = localDay()) {
     const monthQuote = almanac.MONTHLY_QUOTES[new Date(today * DAY).getUTCMonth()] || ""
     const footerNote = note || monthQuote
     if (info.valid) {
-      label(ctx, info.summary, 600, 1446, 28, INK)
+      label(ctx, info.summary, 600, 1404, 30, INK)
+      rect(ctx, 56, 1446, 1088, 2, INK)
+      rect(ctx, 56, 1446, 8, 90, BLUE)
       if (footerNote) {
-        const noteSize = Math.min(34, Math.floor(1020 / Array.from(footerNote).length))
-        label(ctx, footerNote, 600, 1494, noteSize, BLUE)
+        const noteSize = Math.min(36, Math.floor(1000 / Array.from(footerNote).length))
+        label(ctx, footerNote, 600, 1492, noteSize, BLUE)
       }
+      rect(ctx, 56, 1540, 1088, 4, INK)
     } else if (footerNote) {
-      label(ctx, footerNote, 600, 1466, 42, BLUE)
+      rect(ctx, 56, 1446, 1088, 2, INK)
+      rect(ctx, 56, 1446, 8, 90, BLUE)
+      label(ctx, footerNote, 600, 1492, 38, BLUE)
+      rect(ctx, 56, 1540, 1088, 4, INK)
     }
   } else if (model.kind === "memo") {
     if (!title) throw new Error("请填写标题")
-    label(ctx, title, 600, 210, headerFontSize(title))
-    rect(ctx, 88, 320, 1024, 12, GREEN)
-    memo(ctx, model.body)
+    memo(ctx, model.body, title)
   } else {
     if (!title) throw new Error("请填写事件名称")
     countdown(ctx, model.target, today, model.body, title)

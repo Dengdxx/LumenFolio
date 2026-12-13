@@ -141,10 +141,14 @@ struct Sheet {
         const time_t seconds = time_t(today) * 86400;
         tm date = {};
         gmtime_r(&seconds, &date);
-        box(600, 256, 1080, 260, 1);
-        number(date.tm_year + 1900, 320, 256, 112, 0);
-        number(date.tm_mon + 1, 920, 256, 152, 3, 2);
-        box(600, 990, 1080, 840, 1);
+        box(290, 190, 460, 176, 1);
+        number(date.tm_year + 1900, 290, 190, 108, 0);
+        box(835, 205, 336, 224, 1);
+        number(date.tm_mon + 1, 835, 205, 152, 3, 2);
+        box(600, 902, 1072, 868, 1);
+        for (int row = 0; row < 5; ++row) {
+            box(600, 613 + row * 142, 1048, 2, 5);
+        }
         const int first = (date.tm_wday + 35 - date.tm_mday) % 7;
         constexpr int lengths[] = {31,28,31,30,31,30,31,31,30,31,30,31};
         const int year = date.tm_year + 1900;
@@ -153,9 +157,12 @@ struct Sheet {
         for (int day = 1; day <= days; ++day) {
             const int slot = first + day - 1;
             const int x = 150 + slot % 7 * 150;
-            const int y = 640 + slot / 7 * 140;
+            const int y = 542 + slot / 7 * 142;
             const bool selected = day == date.tm_mday;
-            if (selected) box(x, y, 130, 120, 3);
+            if (selected) {
+                box(x, y, 134, 116, 3);
+                box(x, y - 54, 134, 8, 2);
+            }
             number(day, x, y, 48, selected ? 1 : (slot % 7 >= 5 ? 3 : 0));
         }
     }
@@ -172,10 +179,14 @@ struct Sheet {
         const time_t seconds = time_t(today) * 86400;
         tm date = {};
         gmtime_r(&seconds, &date);
-        box(600, 256, 1080, 260, 1);
-        number(date.tm_year + 1900, 320, 256, 112, 0);
-        number(date.tm_mon + 1, 920, 256, 152, 3, 2);
-        box(600, 990, 1080, 840, 1);
+        box(290, 190, 460, 176, 1);
+        number(date.tm_year + 1900, 290, 190, 108, 0);
+        box(835, 205, 336, 224, 1);
+        number(date.tm_mon + 1, 835, 205, 152, 3, 2);
+        box(600, 902, 1072, 868, 1);
+        for (int row = 0; row < 5; ++row) {
+            box(600, 613 + row * 142, 1048, 2, 5);
+        }
 
         const int first = (date.tm_wday + 35 - date.tm_mday) % 7;
         constexpr int lengths[] = {31,28,31,30,31,30,31,31,30,31,30,31};
@@ -185,12 +196,15 @@ struct Sheet {
         for (int day = 1; day <= days; ++day) {
             const int slot = first + day - 1;
             const int x = 150 + slot % 7 * 150;
-            const int y = 640 + slot / 7 * 140;
+            const int y = 542 + slot / 7 * 142;
             const bool selected = day == date.tm_mday;
             const int uday = today - date.tm_mday + day;
             const int rec_idx = uday - start_day;
             const bool has_rec = rec_idx >= 0 && rec_idx < day_count;
-            if (selected) box(x, y, 130, 120, 3);
+            if (selected) {
+                box(x, y, 134, 116, 3);
+                box(x, y - 54, 134, 8, 2);
+            }
             number(day, x, has_rec ? y - 16 : y, has_rec ? 38 : 48,
                    selected ? 1 : (slot % 7 >= 5 ? 3 : 0));
             if (has_rec) {
@@ -247,43 +261,43 @@ struct Sheet {
 
         int total_w = 0;
         for (int i = 0; i < count; ++i) total_w += toks[i].w;
-        box(600, 1446, 1080, 44, 1);
+        box(600, 1404, 1088, 46, 1);
         int cursor = 600 - total_w / 2;
         for (int i = 0; i < count; ++i) {
             const Tok &t = toks[i];
             if (t.kind == TokKind::sprite) {
-                sprite_at(atlas, t.val, cursor, 1446, t.min_x, 0);
+                sprite_at(atlas, t.val, cursor, 1404, t.min_x, 0);
             } else if (t.kind == TokKind::sep) {
-                box(cursor + 12, 1446, 6, 6, 0);
+                box(cursor + 12, 1404, 6, 6, 0);
             } else {
                 const int digits_w = t.val >= 10 ? 36 : 18;
-                number(t.val, cursor + digits_w / 2, 1446, 18, 0);
+                number(t.val, cursor + digits_w / 2, 1404, 18, 0);
             }
             cursor += t.w;
         }
         if (!has_custom_body) {
-            box(600, 1494, 1080, 42, 1);
-            quote_blit(quotes, date.tm_mon, 600, 1494, 5);
+            box(600, 1492, 1040, 44, 1);
+            quote_blit(quotes, date.tm_mon, 600, 1492, 5);
         }
     }
 
     void countdown(int delta, const uint8_t *headers = nullptr) const
     {
         if (headers) {
-            box(600, 210, int(kAnnivHeaderW), int(kAnnivHeaderH), 1);
+            box(600, 186, int(kAnnivHeaderW), int(kAnnivHeaderH), 1);
             blit_1bpp(headers + size_t(delta < 0 ? 1 : 0) * kAnnivHeaderBytes,
-                      int(kAnnivHeaderW), int(kAnnivHeaderH), 600, 210, 0);
+                      int(kAnnivHeaderW), int(kAnnivHeaderH), 600, 186, 0);
         }
-        box(600, 798, 1120, 480, 1);
+        box(600, 728, 940, 440, 1);
         const int days = abs(delta);
         const int width = days > 9999 ? 164 : days > 999 ? 208 : 264;
         const bool draw_plus = !headers && delta < 0;
         const int center = draw_plus ? 670 : 600;
         if (draw_plus) {
-            box(152, 798, 120, 24, 5);
-            box(152, 798, 24, 120, 5);
+            box(220, 728, 110, 22, 5);
+            box(220, 728, 22, 110, 5);
         }
-        number(days, center, 798, width, delta < 0 ? 5 : 3);
+        number(days, center, 728, width, delta < 0 ? 5 : 3);
     }
 };
 }  // namespace
