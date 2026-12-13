@@ -49,7 +49,7 @@
       </view>
       <view class="bento-body">
         <view class="bento-time">天气、日历与更多</view>
-        <view class="bento-name">组件</view>
+        <view class="bento-name">添加组件</view>
       </view>
     </navigator>
 
