@@ -86,6 +86,29 @@ struct Canvas {
     {
         text(x - text(0, 0, str, size, ink, false) / 2, y, str, size, ink);
     }
+    void round_rect(int x, int y, int w, int h, int r, Ink ink)
+    {
+        rect(x + r, y, w - 2 * r, h, ink);
+        rect(x, y + r, w, h - 2 * r, ink);
+        disk(x + r, y + r, r, ink);
+        disk(x + w - 1 - r, y + r, r, ink);
+        disk(x + r, y + h - 1 - r, r, ink);
+        disk(x + w - 1 - r, y + h - 1 - r, r, ink);
+    }
+    /** @brief 绘制固定在标题左侧的和风天气风格徽标（蓝底圆角方块 + 暖阳 + 白云）。 */
+    void qweather_logo(int cx, int cy)
+    {
+        round_rect(cx - 34, cy - 34, 68, 68, 15, Blue);
+        disk(cx + 10, cy - 9, 13, Yellow);
+        for (int pass : {0, 1}) {
+            const Ink ink = pass ? White : Blue;
+            const int pad = pass ? 0 : 3;
+            disk(cx - 11, cy + 9, 11 + pad, ink);
+            disk(cx + 1, cy + 3, 14 + pad, ink);
+            disk(cx + 13, cy + 10, 10 + pad, ink);
+            rect(cx - 11, cy + 9, 24, 12 + pad, ink);
+        }
+    }
     void icon(int cx, int cy, int code, int r)
     {
         const bool clear = code == 100 || code == 150;
@@ -131,7 +154,7 @@ void draw_bulletin(uint8_t *pixels, const Bulletin &b, const uint8_t *font)
     memset(pixels, 0x11, 960000);
     Canvas c{pixels, font};
     char s[128];
-    c.icon(90, 78, b.code ? b.code : 100, 34);
+    c.qweather_logo(90, 78);
     c.text(146, 44, "天气播报", 68, Black);
     snprintf(s, sizeof(s), "更新时间 %s", b.stamp[0] ? b.stamp : "尚未更新");
     const int stamp_size = c.text(0, 0, s, 42, Black, false) > 720 ? 34 : 42;
@@ -200,10 +223,10 @@ void draw_bulletin(uint8_t *pixels, const Bulletin &b, const uint8_t *font)
     }
     c.text(56, 1383, "明日", 58, Black);
     c.icon(309, 1412, b.tomorrowCode, 64);
-    c.text(418, 1383, condition(b.tomorrowCode), 60, Black);
+    c.text(418, 1383, condition(b.tomorrowCode), 60, Blue);
     snprintf(s, sizeof(s), "%d° / %d°", b.tomorrowLow, b.tomorrowHigh);
-    c.center(919, 1371, s, c.text(0, 0, s, 80, Blue, false) > 456 ? 66 : 80, Blue);
-    const char *src = "数据来源：和风天气  developer.qweather.com/attribution.html";
+    c.center(919, 1371, s, c.text(0, 0, s, 80, Black, false) > 456 ? 66 : 80, Black);
+    const char *src = "数据来源：和风天气";
     snprintf(s, sizeof(s), "天气位置：%.2f, %.2f", b.latitude, b.longitude);
     int footer_size = 26;
     if (c.text(0, 0, src, footer_size, Black, false) + c.text(0, 0, s, footer_size, Black, false) + 24 > 1088) {
