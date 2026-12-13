@@ -29,12 +29,12 @@ const ALGORITHMS = [
   "蓝噪声 64×64",
 ]
 const INKS = [
-  { name: "黑", color: "#141414" },
+  { name: "黑", color: "#2d2b55" },
   { name: "白", color: "#f5f5f0" },
-  { name: "黄", color: "#f0c81e" },
-  { name: "红", color: "#be1e28" },
-  { name: "蓝", color: "#1946aa" },
-  { name: "绿", color: "#1e8c3c" },
+  { name: "黄", color: "#ffc906" },
+  { name: "红", color: "#de5240" },
+  { name: "蓝", color: "#607ecb" },
+  { name: "绿", color: "#949e5a" },
 ]
 
 /** 与 frame/dither.js 的 INKS 同序同值，打包成小端 ABGR 供 Uint32 直接写 ImageData。 */
