@@ -54,6 +54,7 @@ int event_rank(led_event_t event)
 {
     switch (event) {
     case LED_EV_ANOMALY: return 0;
+    case LED_EV_TIMEOUT: return 0;
     case LED_EV_BATTERY: return 1;
     default:             return 2;
     }
@@ -174,10 +175,12 @@ void play(const event_item &item)
     case LED_EV_BLE_CONNECTED:
     case LED_EV_WIFI_CONNECTED:
     case LED_EV_DONE:
-    case LED_EV_NO_IMAGE: {
+    case LED_EV_NO_IMAGE:
+    case LED_EV_TIMEOUT: {
         const color c = item.event == LED_EV_BLE_CONNECTED ? kBlue
                       : item.event == LED_EV_WIFI_CONNECTED ? kCyan
                       : item.event == LED_EV_DONE ? kGreen
+                      : item.event == LED_EV_TIMEOUT ? kRed
                       : kYellow;
         show(c);
         vTaskDelay(pdMS_TO_TICKS(item.event == LED_EV_NO_IMAGE ? kShortOnMs : kSlowHalfMs));

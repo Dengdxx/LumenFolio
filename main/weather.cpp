@@ -412,13 +412,14 @@ bool weather_prepare(const WeatherOptions &w, bool force)
             cache.crc = cache_checksum(cache);
             board_sd_save_system("weather.cache", &cache, sizeof(cache));
         } else {
-            // 联网或接口超时：亮红灯报错，并尽量沿用上次缓存的数据重新绘制并标记（非最新！）。
+            // 联网或接口超时：如果有旧缓存则短暂亮一下红灯后回退渲染（非最新！），无缓存则按异常红闪报错。
             const char *err_reason = status.load();
-            led_event_post(LED_EV_ANOMALY, 0);
             WeatherCache prev = {};
             if (!load_cache(prev)) {
+                led_event_post(LED_EV_ANOMALY, 0);
                 return false;
             }
+            led_event_post(LED_EV_TIMEOUT, 0);
             cache = prev;
             append_stale_mark(b);
             stale_fallback = true;
