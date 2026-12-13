@@ -30,6 +30,7 @@ Page({
     cloud: "",
     busy: false,
     openSection: "",
+    footerText: "Rev 0.3.0 Designed by HankW &Dengdxx",
   },
 
   onShow() {

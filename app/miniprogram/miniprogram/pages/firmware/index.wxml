@@ -297,5 +297,5 @@
     </view>
   </view>
 
-  <view class="settings-footer">Rev 0.3.0 Designed by HankW &amp;Dengdxx</view>
+  <view class="settings-footer">{{footerText}}</view>
 </view>
