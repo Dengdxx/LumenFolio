@@ -19,10 +19,19 @@ Component({
   pageLifetimes: {
     show() {
       this.visible = true
+      if (!this.unsubscribe) {
+        this.unsubscribe = workspace.subscribe(() => {
+          if (this.visible) this.syncConnectionLabel()
+        })
+      }
       this.start()
     },
     hide() {
       this.visible = false
+      if (this.unsubscribe) {
+        this.unsubscribe()
+        this.unsubscribe = null
+      }
       this.stop()
     },
   },
@@ -30,6 +39,10 @@ Component({
   lifetimes: {
     detached() {
       this.visible = false
+      if (this.unsubscribe) {
+        this.unsubscribe()
+        this.unsubscribe = null
+      }
       this.stop()
     },
   },
@@ -44,6 +57,14 @@ Component({
     stop() {
       if (this.timer) clearInterval(this.timer)
       this.timer = null
+    },
+
+    syncConnectionLabel() {
+      const session = workspace.current()
+      if (!session) return
+      const kind = session.activeKind() === "bluetooth" ? "蓝牙" : "Wi-Fi"
+      this.setData({ connectionText: `已连接 · ${kind}` })
+      this.scheduleMeasure()
     },
 
     async refresh() {
@@ -62,26 +83,28 @@ Component({
       }
 
       this.polling = true
-      const kind = session.link.kind === "bluetooth" ? "蓝牙" : "Wi-Fi"
+      const kind = session.activeKind() === "bluetooth" ? "蓝牙" : "Wi-Fi"
       this.setData({ connected: true, state: "online", connectionText: `已连接 · ${kind}` })
       this.scheduleMeasure()
       try {
-        const status = await session.status()
+        const status = await session.liveStatus()
         if (!this.visible || workspace.current() !== session) return
+        const latestKind = session.activeKind() === "bluetooth" ? "蓝牙" : "Wi-Fi"
         this.setData({
           connected: true,
           state: "online",
-          connectionText: `已连接 · ${kind}`,
+          connectionText: `已连接 · ${latestKind}`,
           batteryText: formatBattery(status),
           environmentText: formatEnvironment(status),
         })
         this.scheduleMeasure()
       } catch (error) {
         if (!this.visible || workspace.current() !== session) return
+        const latestKind = session.activeKind() === "bluetooth" ? "蓝牙" : "Wi-Fi"
         this.setData({
           connected: true,
           state: "error",
-          connectionText: `连接异常 · ${kind}`,
+          connectionText: `连接异常 · ${latestKind}`,
           batteryText: "",
           environmentText: "",
         })

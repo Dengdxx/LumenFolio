@@ -54,6 +54,12 @@ function withTimeout(promise, ms, message) {
   )
 }
 
+function cancelError() {
+  const error = new Error("已取消上传")
+  error.cancelled = true
+  return error
+}
+
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -236,7 +242,9 @@ class FrameLink {
   }
 
   async bluetoothRequest(method, url, options) {
+    if (options.signal && options.signal.aborted) throw cancelError()
     await this.ensureConnected()
+    if (options.signal && options.signal.aborted) throw cancelError()
     // 请求串行执行，开始前还留在队列里的值只可能属于上一次已中断的读取。
     this.received.length = 0
     const body = options.body || new ArrayBuffer(0)
@@ -248,7 +256,12 @@ class FrameLink {
     const payload = join(textBytes(head), body)
     console.log("[ble] request", method, requestPath(url), payload.byteLength)
     await this.write([OPEN])
-    await this.writePayload(payload, options.onUpload)
+    try {
+      await this.writePayload(payload, options.onUpload, options.signal)
+    } catch (error) {
+      if (error && error.cancelled) await this.write([CLOSE]).catch(() => { this.connected = false })
+      throw error
+    }
     const response = await this.readResponse(options.timeout || 20000)
     await this.write([CLOSE]).catch(() => { this.connected = false })
     console.log("[ble] response", response.status)
@@ -256,9 +269,12 @@ class FrameLink {
   }
 
   /** 小包直接走可靠 ATT Write；大载荷启用分窗 writeNoResponse + 长度核对确认，掉包时单窗回退重传。 */
-  async writePayload(payload, onUpload) {
+  async writePayload(payload, onUpload, signal) {
     const chunk = Math.max(1, this.maxWrite - 1)
     let lastProgress = 0
+    const checkCancelled = () => {
+      if (signal && signal.aborted) throw cancelError()
+    }
     const report = (sent) => {
       if (onUpload && (sent === payload.byteLength || Date.now() - lastProgress >= 500)) {
         lastProgress = Date.now()
@@ -267,6 +283,7 @@ class FrameLink {
     }
     const writeReliableRange = async (start, end) => {
       for (let offset = start; offset < end; offset += chunk) {
+        checkCancelled()
         const size = Math.min(chunk, end - offset)
         await this.write([DATA, ...new Uint8Array(payload, offset, size)])
         report(offset + size)
@@ -281,6 +298,7 @@ class FrameLink {
     let burstFailures = 0
     let offset = 0
     while (offset < payload.byteLength) {
+      checkCancelled()
       if (!this.canBurst) {
         await writeReliableRange(offset, payload.byteLength)
         return
@@ -290,6 +308,7 @@ class FrameLink {
       const count = Math.ceil(windowBytes / burstChunk)
       try {
         for (let seq = 0; seq < count; seq += 1) {
+          checkCancelled()
           const partOffset = offset + seq * burstChunk
           const partSize = Math.min(burstChunk, offset + windowBytes - partOffset)
           const pkt = new Uint8Array(partSize + 2)
@@ -298,6 +317,7 @@ class FrameLink {
           pkt.set(new Uint8Array(payload, partOffset, partSize), 2)
           await this.writeRaw(pkt, "writeNoResponse", false)
         }
+        checkCancelled()
         await this.writeRaw(
           [BURST_COMMIT, count, windowBytes & 0xff, (windowBytes >> 8) & 0xff],
           "write",
@@ -307,7 +327,7 @@ class FrameLink {
         offset += windowBytes
         report(offset)
       } catch (error) {
-        if (!this.connected || this.closed) throw error
+        if ((error && error.cancelled) || !this.connected || this.closed) throw error
         burstFailures += 1
         await this.write([BURST_COMMIT, 0, 0, 0])
         await writeReliableRange(offset, offset + windowBytes)
@@ -452,20 +472,34 @@ function wifiRequest(method, url, options) {
 }
 
 function wifiUpload(url, filePath, options) {
+  if (options.signal && options.signal.aborted) return Promise.reject(cancelError())
   return new Promise((resolve, reject) => {
+    let settled = false
     const task = wx.uploadFile({
       url,
       filePath,
       name: "frame",
       header: options.headers || {},
       timeout: options.timeout || 180000,
-      success: (result) => resolve({
-        status: result.statusCode,
-        headers: result.header || {},
-        body: textBytes(result.data || ""),
-      }),
-      fail: (error) => reject(new Error(error.errMsg || "Wi-Fi 上传中断")),
+      success: (result) => {
+        settled = true
+        resolve({
+          status: result.statusCode,
+          headers: result.header || {},
+          body: textBytes(result.data || ""),
+        })
+      },
+      fail: (error) => {
+        settled = true
+        if (options.signal && options.signal.aborted) reject(cancelError())
+        else reject(new Error(error.errMsg || "Wi-Fi 上传中断"))
+      },
     })
+    if (options.signal && task) {
+      options.signal.cancel = () => {
+        if (!settled && task.abort) task.abort()
+      }
+    }
     if (options.onUpload && task && task.onProgressUpdate) {
       task.onProgressUpdate((event) => {
         const total = event.totalBytesExpectedToSend || options.expectedBytes || 0

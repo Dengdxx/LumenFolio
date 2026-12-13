@@ -205,10 +205,6 @@ Page({
     wx.switchTab({ url: "/pages/gallery/index" })
   },
 
-  openFirmware() {
-    wx.switchTab({ url: "/pages/firmware/index" })
-  },
-
   changeConnection() {
     workspace.close()
     wx.switchTab({ url: "/pages/connect/index" })
@@ -252,23 +248,39 @@ Page({
     }
   },
 
+  cancelUpload() {
+    if (!this.data.busy || !this.uploadSignal) return
+    this.uploadSignal.aborted = true
+    if (this.uploadSignal.cancel) this.uploadSignal.cancel()
+    this.setData({ progress: "正在取消上传…" })
+  },
+
   async upload() {
     const session = workspace.current()
     if (!session || !this.data.picture || this.data.busy) return
     const token = this.token
+    const signal = { aborted: false, cancel: null }
+    this.uploadSignal = signal
     this.setData({ busy: true, error: "", progress: "正在采样 1200×1600…", percent: 0 })
     try {
       const pixels = await this.sampleFor(PANEL_WIDTH, PANEL_HEIGHT)
-      if (token !== this.token) return
+      if (signal.aborted || token !== this.token) {
+        this.setData({ error: "", progress: "已取消上传", percent: -1 })
+        return
+      }
       this.setData({ percent: 5, progress: "正在生成六色帧…" })
       await yieldToPage()
       const indices = dither.renderSync(pixels, PANEL_WIDTH, PANEL_HEIGHT, this.data.algorithm)
-      if (token !== this.token) return
+      if (signal.aborted || token !== this.token) {
+        this.setData({ error: "", progress: "已取消上传", percent: -1 })
+        return
+      }
       const frame = dither.encode(indices, { compress: true })
       const started = Date.now()
       this.setData({ percent: 70, progress: "正在上传 0% · 正在估算剩余时间" })
       await yieldToPage()
       const message = await session.uploadFrame(frame, "sd", fileName(this.data.picture), (sent, total) => {
+        if (signal.aborted) return
         const fraction = Math.max(0, Math.min(1, total > 0 ? sent / total : 0))
         const uploaded = Math.min(99, Math.floor(fraction * 100))
         const seconds = (Date.now() - started) / 1000
@@ -281,11 +293,16 @@ Page({
           percent: 70 + Math.floor(fraction * 29),
           progress: `正在上传 ${uploaded}%${remaining}`,
         })
-      })
+      }, { signal })
       this.setData({ percent: 100, progress: message || "已保存，屏幕还需要约 35 秒完成刷新" })
     } catch (error) {
-      this.setData({ error: error.message || "没有传到相框", progress: "", percent: -1 })
+      if ((error && error.cancelled) || signal.aborted) {
+        this.setData({ error: "", progress: "已取消上传", percent: -1 })
+      } else {
+        this.setData({ error: error.message || "没有传到相框", progress: "", percent: -1 })
+      }
     } finally {
+      if (this.uploadSignal === signal) this.uploadSignal = null
       this.setData({ busy: false })
     }
   },

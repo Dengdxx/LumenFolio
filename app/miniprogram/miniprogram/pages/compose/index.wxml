@@ -101,11 +101,13 @@
           <view class="line-icon sm icon-upload"></view>
         </view>
         <view class="task-content">
-          <view class="task-meta">SD 存储卡 · EPD1 编码</view>
+          <view class="task-meta">SD 存储卡 · 自动压缩传输</view>
           <view class="task-title">{{busy ? '正在处理…' : '上传到相框'}}</view>
         </view>
         <view class="task-pill">送屏</view>
       </button>
+
+      <button class="danger-btn" wx:if="{{busy}}" bindtap="cancelUpload">取消上传</button>
 
       <view class="progress-shell" wx:if="{{percent >= 0}}">
         <view class="progress-track">
@@ -116,16 +118,5 @@
 
     <view class="notice-banner" wx:if="{{progress}}">{{progress}}</view>
     <view class="error-banner" wx:if="{{error}}">{{error}}</view>
-
-    <button class="task-bar tone-coral" wx:if="{{connected}}" bindtap="openFirmware" disabled="{{busy}}">
-      <view class="check-circle solid">
-        <view class="line-icon sm icon-sparkles"></view>
-      </view>
-      <view class="task-content">
-        <view class="task-meta">无线 OTA 与版本校验</view>
-        <view class="task-title">固件升级</view>
-      </view>
-      <view class="task-pill">进入 ▸</view>
-    </button>
   </view>
 </view>

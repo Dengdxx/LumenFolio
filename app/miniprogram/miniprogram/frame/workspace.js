@@ -1,10 +1,29 @@
 /** 当前小程序只保留一台相框会话。页面切换不重新连接。 */
 
 let session = null
+const listeners = new Set()
+
+function notify() {
+  for (const listener of [...listeners]) {
+    try {
+      listener(session)
+    } catch {}
+  }
+}
+
+function subscribe(listener) {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
 
 function open(next) {
   if (session && session !== next) session.close()
   session = next
+  if (next) {
+    next.onTransferState = () => {
+      if (session === next) notify()
+    }
+  }
   if (next && next.identity) {
     next.syncClock().catch(() => {})
     const previous = wx.getStorageSync("lastFrame") || {}
@@ -12,6 +31,7 @@ function open(next) {
       (previous.identity === next.identity ? previous.deviceId : "")
     wx.setStorageSync("lastFrame", { identity: next.identity, deviceId, name: next.link.name })
   }
+  notify()
 }
 
 function current() {
@@ -21,6 +41,7 @@ function current() {
 function close() {
   if (session) session.close()
   session = null
+  notify()
 }
 
-module.exports = { open, current, close }
+module.exports = { open, current, close, subscribe, notify }

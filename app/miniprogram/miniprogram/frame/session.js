@@ -22,7 +22,18 @@ class FrameSession {
   constructor(link) {
     this.link = link
     this.lanSession = null
+    this.borrowingWifi = 0
+    this.onTransferState = null
     this.closed = false
+  }
+
+  activeKind() {
+    return this.link.kind === "wifi" || this.borrowingWifi > 0 ? "wifi" : "bluetooth"
+  }
+
+  liveStatus(timeout) {
+    if (this.borrowingWifi > 0 && this.lanSession) return this.lanSession.status(timeout)
+    return this.status(timeout)
   }
 
   static wifi(address) {
@@ -230,9 +241,26 @@ class FrameSession {
    * @param {string} name
    * @param {(sent: number, total: number) => void} [progress]
    */
-  async uploadFrame(frame, source, name, progress) {
+  async uploadFrame(frame, source, name, progress, options = {}) {
     const channel = await this.transport()
-    return channel.sendFrame(frame, source, name, progress)
+    if (options.signal && options.signal.aborted) {
+      const err = new Error("已取消上传")
+      err.cancelled = true
+      throw err
+    }
+    const viaWifi = this.link.kind === "bluetooth" && channel.link.kind === "wifi"
+    if (viaWifi) {
+      this.borrowingWifi += 1
+      if (this.onTransferState) this.onTransferState()
+    }
+    try {
+      return await channel.sendFrame(frame, source, name, progress, false, options)
+    } finally {
+      if (viaWifi) {
+        this.borrowingWifi -= 1
+        if (this.onTransferState) this.onTransferState()
+      }
+    }
   }
 
   /** 组件源数据和字形与 EPD1 一起提交，服务端按稳定 id 原位更新。 */
@@ -254,7 +282,7 @@ class FrameSession {
     if (response.status !== 200) throw new Error("请升级相框固件以使用组件")
   }
 
-  async sendFrame(frame, source, name, progress, widget = false) {
+  async sendFrame(frame, source, name, progress, widget = false, options = {}) {
     const endpoint = widget ? "/widget" : "/frame/transfer"
     const query = { source }
     if (source === "sd") query.id = widget ? name : frameFileName(name)
@@ -269,6 +297,7 @@ class FrameSession {
           expectedBytes: frame.byteLength,
           timeout: 180000,
           onUpload: progress,
+          signal: options.signal,
         })
       } finally {
         removeUploadFile(path)
@@ -279,6 +308,7 @@ class FrameSession {
         body: frame,
         timeout: 180000,
         onUpload: progress,
+        signal: options.signal,
       })
     }
     if (response.status !== 202) throw fail(response.status, response.body, "相框没有接收这张图片")
