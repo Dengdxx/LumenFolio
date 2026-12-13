@@ -22,7 +22,7 @@
 /** httpd 句柄；启动失败或路由注册失败时置 NULL。 */
 static httpd_handle_t server;
 // httpd 同步 handler 串行使用此缓冲，不将整包放入 RAM 或 HTTP 任务栈。
-static unsigned char uploadBuffer[4096];
+static unsigned char uploadBuffer[16384];
 /** 运行状态附加字段提供者，未注册时为 NULL。启动阶段单线程写入，之后只读。 */
 static otaStatusExtra_t statusExtraProvider;
 /** OTA 大包传输灯语回调，未注册时为 NULL。 */
@@ -246,6 +246,17 @@ esp_err_t otaServiceInit(void)
         ESP_OK : ESP_ERR_NO_MEM;
 }
 
+static esp_err_t configureSocket(httpd_handle_t hd, int sockfd)
+{
+    (void)hd;
+    const int nodelay = 1;
+    setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+    const int buf = 65535;
+    setsockopt(sockfd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof(buf));
+    setsockopt(sockfd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf));
+    return ESP_OK;
+}
+
 esp_err_t otaServiceStart(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
@@ -254,6 +265,7 @@ esp_err_t otaServiceStart(void)
     config.task_priority = 5;
     config.stack_size = 9216;
     config.max_open_sockets = 3;
+    config.open_fn = configureSocket;
     // OTA 3 条、画面浏览 9 条、控制台 1 条、Wi-Fi 配置 2 条，再留余量。
     config.max_uri_handlers = 18;
     /* 空闲连接可由新连接回收，避免 OTA 客户端断线后端口被长期占用。 */

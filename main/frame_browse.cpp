@@ -21,7 +21,7 @@ enum class frame_source { invalid, sd };
 
 // 同步 HTTP handler 独占，复用缓冲而不占显示任务的 PSRAM 或 httpd 的栈。
 board_sd_frame_page s_sd_page;
-uint8_t s_chunk[4096];
+uint8_t s_chunk[16384];
 
 /** @brief 在一次有效的画面浏览请求中暂停自动深睡，所有返回路径都会恢复空闲计时。 */
 class FrameTransfer {
@@ -41,6 +41,38 @@ bool make_thumbnail(const uint8_t *frame, uint8_t *out, size_t scale)
     };
     const size_t width = EPD_FRAME_WIDTH / scale;
     const size_t height = EPD_FRAME_HEIGHT / scale;
+    if (scale == 2) {
+        // 高清预览常用 2×2 采样：按字节预建双像素分量和与合法性掩码，减少 PSRAM 随机读与除法开销。
+        struct Pair { uint16_t r, g, b; bool valid; };
+        Pair pair[256];
+        for (size_t byte = 0; byte < 256; ++byte) {
+            const auto &hi = inks[byte >> 4];
+            const auto &lo = inks[byte & 0xf];
+            pair[byte] = {
+                static_cast<uint16_t>(hi[0] + lo[0]),
+                static_cast<uint16_t>(hi[1] + lo[1]),
+                static_cast<uint16_t>(hi[2] + lo[2]),
+                hi[0] != 0 && lo[0] != 0,
+            };
+        }
+        constexpr size_t row_bytes = EPD_FRAME_WIDTH / 2;
+        for (size_t y = 0; y < height; ++y) {
+            const uint8_t *top = frame + (y * 2) * row_bytes;
+            const uint8_t *bot = top + row_bytes;
+            for (size_t x = 0; x < width; ++x) {
+                const auto &a = pair[top[x]];
+                const auto &b = pair[bot[x]];
+                if (!a.valid || !b.valid) return false;
+                const unsigned r = (a.r + b.r + 2) >> 2;
+                const unsigned g = (a.g + b.g + 2) >> 2;
+                const unsigned c_b = (a.b + b.b + 2) >> 2;
+                const uint16_t rgb = ((r >> 3) << 11) | ((g >> 2) << 5) | (c_b >> 3);
+                *out++ = static_cast<uint8_t>(rgb);
+                *out++ = static_cast<uint8_t>(rgb >> 8);
+            }
+        }
+        return true;
+    }
     const unsigned area = scale * scale;
     for (size_t y = 0; y < height; ++y) {
         for (size_t x = 0; x < width; ++x) {
@@ -182,22 +214,34 @@ bool parse_size(const char *text, size_t *value)
 }
 
 /**
- * @brief 跳过 wx.uploadFile 的 multipart 头，停在第一个文件字节。
+ * @brief 跳过 wx.uploadFile 的 multipart 头，停在第一个文件字节并保留已预读的帧前缀。
  *
  * 小程序只上传一个名为 frame 的文件，所以在首个空行前最多读 1 KiB；
- * 之后用自定义 X-Lumen-Frame-Bytes 精确读取帧体，不依赖尾部边界长度。
+ * 之后用自定义 X-Lumen-Frame-Bytes 精确读取帧体，避免逐字节接收拖慢连接。
  */
-bool receive_multipart_prefix(httpd_req_t *request, size_t *consumed)
+bool receive_multipart_prefix(httpd_req_t *request, size_t *consumed, uint8_t *tail, size_t tail_cap,
+                              size_t *tail_bytes)
 {
     char prefix[1024];
     size_t used = 0;
+    *tail_bytes = 0;
     while (used < sizeof(prefix)) {
-        const int received = httpd_req_recv(request, prefix + used, 1);
+        const size_t space = sizeof(prefix) - used;
+        const size_t want = space < 512 ? space : 512;
+        const int received = httpd_req_recv(request, prefix + used, want);
         if (received <= 0) return false;
-        ++used;
-        if (used >= 4 && memcmp(prefix + used - 4, "\r\n\r\n", 4) == 0) {
-            *consumed = used;
-            return true;
+        const size_t scan_start = used >= 3 ? used - 3 : 0;
+        used += static_cast<size_t>(received);
+        for (size_t i = scan_start; i + 4 <= used; ++i) {
+            if (memcmp(prefix + i, "\r\n\r\n", 4) == 0) {
+                const size_t head_bytes = i + 4;
+                const size_t extra = used - head_bytes;
+                if (extra > tail_cap) return false;
+                if (extra > 0) memcpy(tail, prefix + head_bytes, extra);
+                *consumed = head_bytes;
+                *tail_bytes = extra;
+                return true;
+            }
         }
     }
     return false;
@@ -220,17 +264,16 @@ esp_err_t read_uploaded_frame(void *context, size_t offset, uint8_t *data, size_
 }
 
 /** @brief 校验整帧、压缩校验和及六色色码后才提交到 SD，验证缓冲与显示任务隔离。 */
-esp_err_t save_sd_upload(httpd_req_t *request, const char *name, const uint8_t *header,
+esp_err_t save_sd_upload(httpd_req_t *request, const char *name, const uint8_t *prefetched, size_t prefetched_bytes,
                          const epd_frame_info_t &info)
 {
-    constexpr size_t kHeaderBytes = EPD_FRAME_ZLIB_HEADER_BYTES;
     const size_t scratch = info.compressed ? 2 * EPD_FRAME_PIXEL_BYTES : 0;
     auto *frame = static_cast<uint8_t *>(heap_caps_malloc(info.frame_bytes + scratch,
                                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (frame == nullptr) return ESP_ERR_NO_MEM;
-    memcpy(frame, header, kHeaderBytes);
+    memcpy(frame, prefetched, prefetched_bytes);
     esp_err_t err = ESP_ERR_INVALID_RESPONSE;
-    if (receive_exact(request, frame + kHeaderBytes, info.frame_bytes - kHeaderBytes)) {
+    if (receive_exact(request, frame + prefetched_bytes, info.frame_bytes - prefetched_bytes)) {
         uint8_t *pixels = frame + info.header_bytes;
         err = ESP_OK;
         if (info.compressed) {
@@ -286,22 +329,32 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name)
     const TransferLight transfer_light(request);
     const FrameTransfer transfer;
     size_t prefix_bytes = 0;
+    uint8_t prefetched[1024] = {};
+    size_t prefetched_bytes = 0;
+    size_t extra_drained = 0;
     if (multipart) {
-        if (!receive_multipart_prefix(request, &prefix_bytes) ||
+        if (!receive_multipart_prefix(request, &prefix_bytes, prefetched, sizeof(prefetched), &prefetched_bytes) ||
             frame_bytes > request->content_len - prefix_bytes) {
             return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "multipart 帧体不完整");
         }
+        if (prefetched_bytes > frame_bytes) {
+            // 极短压缩帧的末尾边界可能已随预读进入缓冲，扣减剩余待丢弃字节避免阻塞。
+            extra_drained = prefetched_bytes - frame_bytes;
+            prefetched_bytes = frame_bytes;
+        }
     }
-    uint8_t header[EPD_FRAME_ZLIB_HEADER_BYTES];
     epd_frame_info_t info = {};
-    if (!receive_exact(request, header, sizeof(header))) {
-        return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "没有收到完整帧头");
+    if (prefetched_bytes < EPD_FRAME_ZLIB_HEADER_BYTES) {
+        if (!receive_exact(request, prefetched + prefetched_bytes, EPD_FRAME_ZLIB_HEADER_BYTES - prefetched_bytes)) {
+            return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "没有收到完整帧头");
+        }
+        prefetched_bytes = EPD_FRAME_ZLIB_HEADER_BYTES;
     }
-    if (epd_frame_parse_header(header, sizeof(header), &info) != ESP_OK ||
+    if (epd_frame_parse_header(prefetched, EPD_FRAME_ZLIB_HEADER_BYTES, &info) != ESP_OK ||
         info.frame_bytes != frame_bytes) {
         return send_text(request, "422 Unprocessable Content", "帧头或帧长度无效\n");
     }
-    const esp_err_t err = save_sd_upload(request, sd_name, header, info);
+    const esp_err_t err = save_sd_upload(request, sd_name, prefetched, prefetched_bytes, info);
     switch (err) {
     case ESP_OK: break;
     case ESP_ERR_INVALID_ARG:
@@ -321,7 +374,7 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name)
         return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "画面没有写入");
     }
 
-    if (multipart) drain_request(request, request->content_len - prefix_bytes - frame_bytes);
+    if (multipart) drain_request(request, request->content_len - prefix_bytes - frame_bytes - extra_drained);
 
     const uint32_t id = app_post_transfer_display(display_cmd::pick_sd, sd_name);
     char body[32];
@@ -562,13 +615,13 @@ void thumbnail_task(void *arg)
     }
 }
 
-/** @brief 由 HTTP 任务按需启动。同核低优先级，OTA 写 Flash 可先于 PSRAM 解码执行。 */
+/** @brief 由 HTTP 任务按需启动。放在 Core 1 避免抢占 Core 0 的 Wi-Fi 射频与协议栈收发。 */
 bool start_thumbnail_task()
 {
     if (s_thumb_queue != nullptr) return true;
     s_thumb_queue = xQueueCreate(1, sizeof(thumbnail_request));
     if (s_thumb_queue == nullptr) return false;
-    if (xTaskCreatePinnedToCore(thumbnail_task, "frame_thumb", 4096, s_thumb_queue, 1, nullptr, xPortGetCoreID()) != pdPASS) {
+    if (xTaskCreatePinnedToCore(thumbnail_task, "frame_thumb", 4096, s_thumb_queue, 3, nullptr, 1) != pdPASS) {
         vQueueDelete(s_thumb_queue);
         s_thumb_queue = nullptr;
         return false;

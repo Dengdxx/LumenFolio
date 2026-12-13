@@ -198,6 +198,8 @@ void on_got_ip(void *, esp_event_base_t base, int32_t id, void *data)
     }
     ESP_LOGI(kTag, "已连上 %s，IP " IPSTR "，网关 " IPSTR "，OTA 端口 8080",
              ssid, IP2STR(&event->ip_info.ip), IP2STR(&event->ip_info.gw));
+    // 关联完成后再次关闭 modem sleep，防止省电模式拖慢局域网传图与预览。
+    esp_wifi_set_ps(WIFI_PS_NONE);
     led_event_post(LED_EV_WIFI_CONNECTED, 0);
 }
 
