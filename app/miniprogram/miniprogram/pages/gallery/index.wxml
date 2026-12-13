@@ -22,7 +22,6 @@
       <view class="task-meta">SD 存储卡</view>
       <view class="task-title">{{sd || '读取中…'}}</view>
     </view>
-    <view class="task-pill" wx:if="{{wifiPrewarmLabel}}" hover-class="tap-pressed" bindtap="retryPrewarm">{{wifiPrewarmLabel}}</view>
   </view>
 
   <view class="section-head">
