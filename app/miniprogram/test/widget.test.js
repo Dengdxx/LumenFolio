@@ -71,6 +71,13 @@ const widget = require("../miniprogram/frame/widget")
   assert.equal(pastCtx.texts.some((t) => t.text === "距相恋已经"), true)
   assert.equal(pastCtx.texts.some((t) => t.text === "365"), true)
   assert.equal(pastCtx.texts.some((t) => t.text.includes("+")), false)
+
+  const longWishCtx = mockCtx()
+  const longWish = "愿我们年年岁岁常相伴，山川湖海共此时，岁岁平安皆顺遂"
+  widget.paint(longWishCtx, { kind: "countdown", title: "周年", body: longWish, target: day - 100 }, day)
+  const wishLines = longWishCtx.texts.filter((t) => t.y >= 1260 && t.y <= 1460)
+  assert.equal(wishLines.length > 1, true)
+  assert.equal(wishLines.map((t) => t.text).join(""), longWish)
 }
 
 // 3. 备忘录：按 bold 52px 测宽，并下移到接近横线（y=408, 线在 y=442）。

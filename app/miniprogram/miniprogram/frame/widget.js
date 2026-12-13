@@ -28,14 +28,14 @@ function rect(ctx, x, y, w, h, color) {
   ctx.fillRect(x, y, w, h)
 }
 
-/** 保留用户换行，按实际绘制粗体测宽，超出一页时阻止上传，避免悄悄截断。 */
-function lines(ctx, body) {
-  ctx.font = "bold 52px sans-serif"
+/** 按画布字号实测换行，保留显式换行符。 */
+function wrapText(ctx, text, maxWidth, fontSize) {
+  ctx.font = `bold ${fontSize}px sans-serif`
   const rows = []
-  for (const line of body.split("\n")) {
+  for (const line of String(text || "").split("\n")) {
     let row = ""
     for (const char of Array.from(line)) {
-      if (ctx.measureText(row + char).width > 952) {
+      if (row && ctx.measureText(row + char).width > maxWidth) {
         rows.push(row)
         row = ""
       }
@@ -43,6 +43,12 @@ function lines(ctx, body) {
     }
     rows.push(row)
   }
+  return rows
+}
+
+/** 保留用户换行，按实际绘制粗体测宽，超出一页时阻止上传，避免悄悄截断。 */
+function lines(ctx, body) {
+  const rows = wrapText(ctx, body, 952, 52)
   if (rows.length > 12) throw new Error("正文超过一页，请缩短到 12 行以内")
   return rows
 }
@@ -146,9 +152,25 @@ function countdown(ctx, target, today, wish = "", title = "") {
   rect(ctx, 56, 1170, 1088, 4, INK)
   const text = String(wish || "").trim()
   if (text) {
-    rect(ctx, 520, 1245, 160, 8, GOLD)
-    const wishSize = Math.min(46, Math.floor(980 / Array.from(text).length))
-    label(ctx, text, 600, 1345, wishSize, INK)
+    let wishSize = 44
+    let wishRows = wrapText(ctx, text, 960, wishSize)
+    if (wishRows.length > 2) {
+      wishSize = 34
+      wishRows = wrapText(ctx, text, 960, wishSize)
+    }
+    if (wishRows.length > 3) {
+      wishSize = 28
+      wishRows = wrapText(ctx, text, 960, wishSize)
+    }
+    const maxRows = 4
+    if (wishRows.length > maxRows) {
+      wishSize = Math.max(20, Math.floor(wishSize * 0.8))
+      wishRows = wrapText(ctx, text, 960, wishSize).slice(0, maxRows)
+    }
+    const step = Math.round(wishSize * 1.45)
+    const startY = 1358 - ((wishRows.length - 1) * step) / 2
+    rect(ctx, 520, Math.min(1245, startY - wishSize / 2 - 44), 160, 8, GOLD)
+    wishRows.forEach((row, i) => label(ctx, row, 600, startY + i * step, wishSize, INK))
   } else {
     rect(ctx, 520, 1345, 160, 8, GOLD)
   }

@@ -97,7 +97,7 @@
         </view>
         <view class="field-group">
           <view class="field-label">{{kind === 'countdown' ? '底部祝福语' : '月历寄语'}}</view>
-          <input class="field capsule-field" placeholder-class="field-placeholder" placeholder="{{kind === 'countdown' ? '选填，留空不显示' : '留空按月份自动配句'}}" maxlength="24" value="{{body}}" bindinput="change" data-key="body" disabled="{{busy}}" />
+          <input class="field capsule-field" placeholder-class="field-placeholder" placeholder="{{kind === 'countdown' ? '选填，留空不显示' : '留空按月份自动配句'}}" maxlength="-1" value="{{body}}" bindinput="change" data-key="body" disabled="{{busy}}" />
         </view>
       </block>
       <canvas type="2d" id="sheet" class="widget-preview"></canvas>
