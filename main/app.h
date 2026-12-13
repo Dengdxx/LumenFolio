@@ -74,5 +74,8 @@ void app_frame_transfer_begin(void);
  */
 void app_frame_transfer_end(void);
 
+/** @brief 立即唤醒电源守护任务重新评估 PM 锁与 Wi-Fi 状态。 */
+void app_wake_guard(void);
+
 /** @brief HTTP 服务启动后注册设备画面上传、浏览和管理接口。 */
 esp_err_t app_register_frame_browse(void);

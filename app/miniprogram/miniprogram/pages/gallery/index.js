@@ -22,6 +22,7 @@ Page({
   },
 
   onShow() {
+    this.pageHidden = false
     this.resetDragState()
     const session = workspace.current()
     if (!session) {
@@ -50,6 +51,10 @@ Page({
 
   goWidgets() {
     wx.switchTab({ url: "/pages/widgets/index" })
+  },
+
+  onHide() {
+    this.pageHidden = true
   },
 
   onUnload() {
@@ -261,6 +266,9 @@ Page({
       this.setData({ sd: storage.sd })
     } catch (error) {
       this.setData({ error: error.message })
+    }
+    if (session === workspace.current() && !this.pageHidden) {
+      session.prewarmWifi()
     }
   },
 

@@ -1,5 +1,6 @@
 #include "board_ble.h"
 #include "board_wifi.h"
+#include "app.h"
 
 #include <algorithm>
 #include <atomic>
@@ -72,7 +73,11 @@ size_t s_prefix_size;
 
 void keep_awake()
 {
-    s_awake_until_s = static_cast<uint32_t>(esp_timer_get_time() / 1000000) + kWindowMs / 1000 + 1;
+    const uint32_t now = static_cast<uint32_t>(esp_timer_get_time() / 1000000);
+    const uint32_t prev = s_awake_until_s.exchange(now + kWindowMs / 1000 + 1);
+    if (prev == 0 || static_cast<int32_t>(prev - now) <= 0) {
+        app_wake_guard();
+    }
 }
 
 void close_socket(uint8_t result = kEnd)

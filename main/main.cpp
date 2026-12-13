@@ -121,12 +121,13 @@ int s_frame_count;                 // 卡上帧文件数量，显示任务每次
 int64_t s_idle_since_us;           // 上一次有命令的时刻
 volatile bool s_sleep_requested;   // 控制台要求立刻睡
 volatile bool s_sleep_hold;        // 本次开机不自动睡（台面调试用）
-volatile bool s_frame_transfer_busy; // 正在处理画面请求，这段时间不自动睡
+std::atomic<int> s_frame_transfer_count{0}; // 正在处理的画面请求计数（HTTP 任务与缩略图后台任务共用）
 std::atomic<bool> s_interactive_wake{true}; // 发生按键/HTTP/BLE 交互时按完整空闲窗等待，否则定时任务完成即速睡
 std::atomic<bool> s_going_to_sleep{false};
 std::mutex s_sensor_mutex;
 TaskHandle_t s_env_task = nullptr;
 TaskHandle_t s_power_task = nullptr;
+TaskHandle_t s_guard_task = nullptr;
 
 const char *display_state_name()
 {
@@ -380,11 +381,11 @@ void power_guard_task(void *)
     }
 #endif
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
 
         otaStatus_t status = {};
         otaUpdateGetStatus(&status);
-        const bool busy = weather_busy() || s_frame_transfer_busy || s_display_state != display_state::idle ||
+        const bool busy = weather_busy() || s_frame_transfer_count.load() > 0 || s_display_state != display_state::idle ||
                           status.phase != otaIdle || app_storage_transfer_pending();
         const bool powered = s_plugged || usb_serial_jtag_is_connected();
         if (powered && !was_powered) board_wifi_start_sta();
@@ -394,9 +395,9 @@ void power_guard_task(void *)
         const uint8_t standby_mode = board_wifi_standby_mode();
         const bool keep_ble = !s_low_battery && board_ble_has_bonds() && standby_mode != 0;
 #if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
-        // 仅「间歇」模式在被动广播期间释放锁进入自动浅睡；「持续」模式保持高频唤醒待连。
+        // 仅「间歇」模式在被动广播且未拉起 Wi-Fi 期间释放锁进入自动浅睡；一旦唤醒 BLE 或 Wi-Fi 立即恢复全速。
         const bool standby = awake && !powered && !busy && !s_sleep_hold &&
-                             keep_ble && standby_mode == 1 && !board_ble_active();
+                             keep_ble && standby_mode == 1 && !board_ble_active() && !board_wifi_active();
         if (sleeping != standby) {
             if (standby) esp_pm_lock_release(awake);
             else esp_pm_lock_acquire(awake);
@@ -645,7 +646,7 @@ void display_task(void *)
         // 手动指令和上传优先，只有空闲的显示任务可以启动自动刷新。
         bool automatic = false;
         if (!woke) {
-            if (!playlist_due() || s_frame_transfer_busy || weather_busy()) continue;
+            if (!playlist_due() || s_frame_transfer_count.load() > 0 || weather_busy()) continue;
             otaStatus_t ota = {};
             otaUpdateGetStatus(&ota);
             if (ota.phase != otaIdle) continue;
@@ -672,7 +673,7 @@ void display_task(void *)
             const auto &target = picked.cmd != display_cmd::refresh ? picked : current_pick;
             const bool is_weather = strcasecmp(target.sd_name, kWeatherFile) == 0;
             const esp_err_t err = show_picked_frame(target);
-            if (automatic && s_wake.timer && !s_frame_transfer_busy) {
+            if (automatic && s_wake.timer && s_frame_transfer_count.load() == 0) {
                 s_idle_since_us = esp_timer_get_time() - int64_t(kTimerAutoSleepMs) * 1000;
             }
             if (picked.cmd == display_cmd::refresh && err == ESP_ERR_NOT_FOUND) {
@@ -696,7 +697,7 @@ void display_task(void *)
         if (count > 0) {
             s_frame_index = ((s_frame_index + step) % count + count) % count;
             const bool shown = show_card_frame(s_frame_index, count);
-            if (automatic && s_wake.timer && !s_frame_transfer_busy) {
+            if (automatic && s_wake.timer && s_frame_transfer_count.load() == 0) {
                 s_idle_since_us = esp_timer_get_time() - int64_t(kTimerAutoSleepMs) * 1000;
             }
             s_last_result = shown ? "ok" : "load-failed";
@@ -794,17 +795,25 @@ void app_hold_awake()
     s_sleep_hold = true;
 }
 
+void app_wake_guard()
+{
+    if (s_guard_task != nullptr) {
+        xTaskNotifyGive(s_guard_task);
+    }
+}
+
 void app_frame_transfer_begin()
 {
     s_interactive_wake.store(true);
-    s_frame_transfer_busy = true;
+    s_frame_transfer_count.fetch_add(1);
+    app_wake_guard();
 }
 
 void app_frame_transfer_end()
 {
     s_idle_since_us = esp_timer_get_time();
     board_wifi_touch();
-    s_frame_transfer_busy = false;
+    s_frame_transfer_count.fetch_sub(1);
 }
 
 void app_describe(char *buf, size_t size)
@@ -1011,7 +1020,7 @@ extern "C" void app_main(void)
     }
 
     // 睡眠由独立任务看管：显示任务挂了也不能让设备一直醒着耗电。
-    if (xTaskCreate(power_guard_task, "power_guard", 3072, nullptr, 4, nullptr) != pdPASS) {
+    if (xTaskCreate(power_guard_task, "power_guard", 3072, nullptr, 4, &s_guard_task) != pdPASS) {
         ESP_LOGE(kTag, "电源守护任务创建失败");
     }
 

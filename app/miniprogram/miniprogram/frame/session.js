@@ -21,6 +21,8 @@ function fail(status, body, fallback) {
 class FrameSession {
   constructor(link) {
     this.link = link
+    this.lanSession = null
+    this.closed = false
   }
 
   static wifi(address) {
@@ -46,6 +48,8 @@ class FrameSession {
   }
 
   close() {
+    this.closed = true
+    this.lanSession = null
     return this.link.close()
   }
 
@@ -74,29 +78,46 @@ class FrameSession {
   }
 
   /** BLE 保持控制权，只有数据传输会临时借用同一设备的局域网连接。 */
-  async wireless(form) {
+  async wireless(form, timeout) {
     const response = await this.link.request("POST", "/wifi", {
       headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Lumen-BLE": "1" },
       body: textBytes(form),
+      timeout,
     })
     if (response.status !== 200) throw fail(response.status, response.body, "请升级相框固件")
     return json(response.body)
   }
 
+  /** 优先复用仍连通的局域网缓存；否则直接发 action=wake 唤醒 STA 并轮询拿 IP。 */
   async prepareWifi() {
-    let wifi = await this.wifiStatus(3500)
-    if (!wifi.connected) wifi = await this.wireless("action=wake")
-    for (let i = 0; !wifi.connected && i < 12; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 700))
+    if (this.lanSession) {
+      try {
+        const status = await this.lanSession.status(1500)
+        if (this.identity && status.identity === this.identity) return this.lanSession
+      } catch {}
+      this.lanSession = null
+    }
+    let wifi = await this.wireless("action=wake", 3500)
+    for (let i = 0; !wifi.connected && i < 18; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 400))
       wifi = await this.wifiStatus(3000)
     }
-    if (!wifi.connected || !wifi.ip || this.link.closed) throw new Error("相框 Wi-Fi 未就绪")
+    if (!wifi.connected || !wifi.ip || this.closed || this.link.closed) throw new Error("相框 Wi-Fi 未就绪")
     const next = FrameSession.wifi(wifi.ip)
     const status = await next.status(3000)
     if (!this.identity || this.identity !== status.identity) throw new Error("局域网设备与蓝牙相框不一致")
-    if (this.link.closed) throw new Error("连接已关闭")
+    if (this.closed || this.link.closed) throw new Error("连接已关闭")
+    this.lanSession = next
     rememberAddress(wifi.ip)
     return next
+  }
+
+  /** 后台静默预唤醒局域网通道，不弹降级弹窗，避免用户点预览时才等 Wi-Fi 关联。 */
+  prewarmWifi() {
+    if (this.link.kind !== "bluetooth" || this.closed || this.link.closed) return
+    if (!this.prewarming) {
+      this.prewarming = this.transport(true).catch(() => null).finally(() => { this.prewarming = null })
+    }
   }
 
   /** 只在发送前降级，已发送的请求由回执判定结果，禁止跨通道重复提交。 */

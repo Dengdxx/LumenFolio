@@ -59,6 +59,8 @@ void board_wifi_get_status(lumenfolio::board_wifi::status_t *out);
 void board_wifi_stop(bool idle_only = false);
 /** @brief 刷新高速通道的 30 秒空闲截止时间。 */
 void board_wifi_touch();
+/** @brief Wi-Fi STA 已启动且尚未空闲停止。 */
+bool board_wifi_active();
 /** @brief 电池待机模式：0=关闭（2分钟深睡），1=间歇（1s广播+浅睡），2=持续（高频广播常醒）。 */
 uint8_t board_wifi_standby_mode();
 /** @brief 持久化电池待机模式（0/1/2）并刷新 BLE 广播间隔。 */

@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "app.h"
 #include "board_wifi.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -191,6 +192,7 @@ esp_err_t handle_update(httpd_req_t *request)
     // 复用加密 BLE 配网入口，唤醒高速通道与修改热点互不覆盖。
     if (strcmp(body, "action=wake") == 0) {
         if (board_wifi_start_sta() != ESP_OK) return send_text(request, "503 Service Unavailable", "Wi-Fi 启动失败");
+        app_wake_guard();
         return handle_status(request);
     }
     if (!strcmp(body, "standby=0") || !strcmp(body, "standby=1") || !strcmp(body, "standby=2")) {

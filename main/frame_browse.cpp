@@ -742,6 +742,7 @@ QueueHandle_t s_thumb_queue;
 /** @brief 读取完整帧并发送小图，文件和 PSRAM 工作区不与其他请求共享。 */
 void send_thumbnail(const thumbnail_request &job)
 {
+    const FrameTransfer transfer;
     const TransferLight transfer_light(job.light);
     const int64_t t0 = esp_timer_get_time();
     auto *pixels = static_cast<uint8_t *>(heap_caps_malloc(2 * EPD_FRAME_PIXEL_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));

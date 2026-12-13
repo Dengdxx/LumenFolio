@@ -218,8 +218,9 @@ void on_got_ip(void *, esp_event_base_t base, int32_t id, void *data)
     }
     ESP_LOGI(kTag, "已连上 %s，IP " IPSTR "，网关 " IPSTR "，OTA 端口 8080",
              ssid, IP2STR(&event->ip_info.ip), IP2STR(&event->ip_info.gw));
-    // 关联完成后再次关闭 modem sleep，防止省电模式拖慢局域网传图与预览。
+    // 关联完成后再次关闭 modem sleep，防止省电模式拖慢局域网传图与预览；同时从拿到 IP 起重新计算 30 s 空闲期。
     esp_wifi_set_ps(WIFI_PS_NONE);
+    board_wifi_touch();
     // 日期组件独立于天气，DHCP 成功即启动一次网络校时。
     static bool syncing;
     if (!syncing) {
@@ -259,6 +260,11 @@ static esp_err_t init_sta()
 void board_wifi_touch()
 {
     last_use.store(static_cast<uint32_t>(esp_timer_get_time() / 1000000));
+}
+
+bool board_wifi_active()
+{
+    return started.load();
 }
 
 esp_err_t board_wifi_start_sta()

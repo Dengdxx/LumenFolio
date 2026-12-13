@@ -29,6 +29,7 @@ Page({
   },
 
   onShow() {
+    this.pageHidden = false
     const session = workspace.current()
     this.pageSession = session
     this.setData({ connected: !!session })
@@ -38,6 +39,7 @@ Page({
   },
 
   onHide() {
+    this.pageHidden = true
     this.pageSession = null
     this.playlistTicket = (this.playlistTicket || 0) + 1
     this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
@@ -81,7 +83,10 @@ Page({
         }
         after = page.next
       } while (after && session === this.pageSession && ticket === this.listTicket)
-      if (session === this.pageSession && ticket === this.listTicket) this.setData({ items })
+      if (session === this.pageSession && ticket === this.listTicket) {
+        this.setData({ items })
+        if (!this.pageHidden && session.link.kind === "bluetooth") session.prewarmWifi()
+      }
     } catch (error) {
       if (session === this.pageSession && ticket === this.listTicket) this.setData({ error: error.message })
     }
