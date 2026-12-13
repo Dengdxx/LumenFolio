@@ -8,14 +8,15 @@
 
 /**
  * @file board_keys.h
- * @brief 三个按键：GPIO 边沿中断加时间窗消抖。
+ * @brief 三个按键：10 ms 电平扫描加 50 ms 稳定窗消抖。
  *
  * 引脚见 board_pins.h：KEY1 GPIO3、KEY2 GPIO18、KEY3 GPIO8，外部 10k 上拉、
- * 按下接地。KEY1、KEY2 的下降沿中断用 60 ms 时间窗消抖，按住不连发。
- * KEY3 由独立任务判定短按或长按，避免显示任务忙时延误蓝牙窗口。
+ * 按下接地。KEY1、KEY2 必须稳定松开后才接受下一次按下，按住不连发，松手
+ * 回弹不会被当成第二次按下。KEY3 由同一任务判定短按或长按，避免显示任务
+ * 忙时延误蓝牙窗口。
  *
- * 中断只做判定和投递，不做任何耗时动作。翻页与刷屏由显示任务串行处理，
- * 因为一次整帧刷新要几十秒，放在中断或按键上下文里会拖垮系统。
+ * 扫描任务只做判定和投递，不做任何耗时动作。翻页与刷屏由显示任务串行处理，
+ * 因为一次整帧刷新要几十秒，放在按键上下文里会拖垮系统。
  *
  * @note 调用前必须先执行 board_gpio_init()：它负责把这三个脚配成输入。
  */
@@ -33,12 +34,10 @@ typedef struct {
 } board_key_event_t;
 
 /**
- * @brief 注册中断并创建事件队列。重复调用返回 ESP_OK。
+ * @brief 创建扫描任务和事件队列。重复调用返回 ESP_OK。
  *
  * @param aux_wake 是否由 KEY3 唤醒。唤醒时的按下沿已发生，由任务补判短按或长按。
- * @return ESP_OK 成功；GPIO 中断服务或队列创建失败时返回底层错误码。
- *
- * @note 会调用 gpio_install_isr_service()；若别的模块已经装过，按成功处理。
+ * @return ESP_OK 成功；队列或任务创建失败时返回底层错误码。
  */
 esp_err_t board_keys_init(bool aux_wake);
 
@@ -49,7 +48,7 @@ esp_err_t board_keys_init(bool aux_wake);
  * @param[in]  timeout_ms 最多等多少毫秒；UINT32_MAX 表示一直等；0 表示只取已排队的。
  * @return ESP_OK 取到；ESP_ERR_TIMEOUT 超时；ESP_ERR_INVALID_STATE 未初始化。
  *
- * @note 队列深度 8，满了在中断里直接丢弃，不会阻塞也不丢已有事件。
+ * @note 队列深度 8，满了在按键任务里直接丢弃，不会阻塞也不丢已有事件。
  */
 esp_err_t board_keys_read(board_key_event_t *event, uint32_t timeout_ms);
 
@@ -59,3 +58,14 @@ esp_err_t board_keys_read(board_key_event_t *event, uint32_t timeout_ms);
  * @return 队列句柄；未初始化时为 NULL。
  */
 QueueHandle_t board_keys_queue(void);
+
+/**
+ * @brief 刷新期间锁定或解锁上一张、下一张按键。
+ *
+ * 锁定后 KEY1/KEY2 的按下事件直接丢弃，不进入事件队列；解锁后还会保留
+ * 500 ms 冷却窗，避免面板收尾干扰被当成新的按下。KEY3 不受影响，仍可
+ * 短按重刷或长按打开蓝牙窗口。
+ *
+ * @param[in] locked true 锁定，false 解锁。
+ */
+void board_keys_set_locked(bool locked);

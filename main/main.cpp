@@ -205,6 +205,13 @@ public:
     ~DisplayBusyLight() { led_state_set(LED_STATE_EPD_BUSY, false); }
 };
 
+/** @brief 刷新期间锁住翻页键，避免抖动或面板干扰在下一轮多翻一张。 */
+class DisplayKeyLock {
+public:
+    DisplayKeyLock() { board_keys_set_locked(true); }
+    ~DisplayKeyLock() { board_keys_set_locked(false); }
+};
+
 /** @brief 把 back buffer 刷上屏；刷屏灯语由 display_task 统一管理。 */
 bool present_back(const char *what, uint32_t transfer_id = 0)
 {
@@ -470,7 +477,7 @@ void display_task(void *)
 
     for (;;) {
         // 不建 queue set：两个队列各自取，省掉一种能把显示任务弄死的失败路径。
-        // 刷新期间积压的事件在这里一次性取完，合并成一个净步数，只刷一次。
+        // 刷新期间翻页键被锁定；HTTP/串口命令在这里合并成一个净步数，只刷一次。
         int step = 0;
         bool force = false;
         bool factory = false;
@@ -518,6 +525,13 @@ void display_task(void *)
             }
         }
 
+        // 同一轮最多翻一张。按键抖动、唤醒补投和命令叠加都不能一次跨多张。
+        if (step > 1) {
+            step = 1;
+        } else if (step < -1) {
+            step = -1;
+        }
+
         if (!woke) {
             continue;
         }
@@ -527,6 +541,9 @@ void display_task(void *)
         s_frame_count = count;
         s_display_state = display_state::busy;
         const DisplayBusyLight busy_light;
+        const DisplayKeyLock key_lock;
+        // 丢弃从本轮取键到锁定之间到达的边沿，防止刷新结束后再补翻一张。
+        while (keys != nullptr && xQueueReceive(keys, &key, 0) == pdTRUE) {}
         if (picked.transfer_id != 0) {
             update_transfer(picked.transfer_id, transfer_stage::spi, "正在读取并准备画面");
         }
