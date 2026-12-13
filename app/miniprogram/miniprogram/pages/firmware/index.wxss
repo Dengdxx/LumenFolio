@@ -43,9 +43,22 @@
   border-top: 2rpx solid rgba(22, 22, 22, .12);
 }
 
+.settings-footer {
+  padding: 12rpx 0 8rpx;
+  text-align: center;
+  font-size: 22rpx;
+  font-weight: 600;
+  letter-spacing: 0.4rpx;
+  color: rgba(22, 22, 22, .45);
+}
+
 @media (prefers-color-scheme: dark) {
   .setting-body {
     border-color: rgba(244, 238, 226, .16);
+  }
+
+  .settings-footer {
+    color: rgba(244, 238, 226, .45);
   }
 
   .selected-name {
