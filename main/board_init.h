@@ -18,3 +18,6 @@ void board_gpio_init();
  * @note 重复调用没有副作用。
  */
 void board_power_rail_on();
+
+/** @brief 关闭 3V3_EXT；调用前应确保 EPD 控制脚已完成停泊，避免倒灌。 */
+void board_power_rail_off();

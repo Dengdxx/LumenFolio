@@ -54,3 +54,6 @@ esp_err_t board_wifi_configure(const char *ssid, const char *password);
 
 /** @brief 复制当前配置与连接状态；密码不会返回。 */
 void board_wifi_get_status(lumenfolio::board_wifi::status_t *out);
+
+/** @brief 深睡前停用 Wi-Fi 射频与重连逻辑，安全可重入。 */
+void board_wifi_stop();

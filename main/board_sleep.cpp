@@ -1,10 +1,14 @@
 #include "board_sleep.h"
 
+#include <cstdio>
+
 #include "board_pins.h"
 #include "driver/gpio.h"
+#include "driver/rtc_io.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
+#include "hal/usb_serial_jtag_ll.h"
 
 namespace {
 
@@ -13,6 +17,24 @@ constexpr const char *kTag = "sleep";
 // 三个按键都在 RTC IO 范围内（0–21），才拿得到 EXT1 唤醒这一路。
 // 充电状态脚 GPIO38/39 不在这个范围，插 USB 唤不醒，这是硬件定死的。
 constexpr gpio_num_t kWakeKeys[] = {lumenfolio::board::kKey1, lumenfolio::board::kKey2, lumenfolio::board::kKey3};
+
+// 非唤醒用的外设 RTC GPIO：IDF 的 esp_sleep_isolate_digital_gpio 只管数字脚，
+// 这些留在 0–21 范围里的脚必须主动隔离，否则浮空输入缓冲或内上拉会在深睡里漏电。
+constexpr gpio_num_t kIsolateRtcPins[] = {
+    lumenfolio::board::kBatteryAdc,
+    lumenfolio::board::kSdCardDetect,
+    lumenfolio::board::kSdD1,
+    lumenfolio::board::kSdD0,
+    lumenfolio::board::kSdCmd,
+    lumenfolio::board::kSdD3,
+    lumenfolio::board::kSdD2,
+    lumenfolio::board::kEpdCs1,
+    lumenfolio::board::kEpdCs0,
+    lumenfolio::board::kEpdMosi,
+    lumenfolio::board::kEpdSclk,
+    lumenfolio::board::kEpdMiso,
+    lumenfolio::board::kEpdBusy,
+};
 
 // 深睡不清 RTC 内存，这个计数要跨睡眠保留。
 RTC_DATA_ATTR uint32_t s_timer_wakes;
@@ -65,10 +87,12 @@ void lumenfolio::board_sleep::enter(uint32_t timer_seconds)
 {
     // SY8089 的 EN 上没有下拉电阻。深睡后 GPIO40 变成高阻，EN 会浮空，
     // 3V3_EXT 有可能自己又起来，面板就白吃电——必须把低电平锁住。
+    gpio_set_direction(lumenfolio::board::kPeriphPowerEn, GPIO_MODE_OUTPUT);
     gpio_set_level(lumenfolio::board::kPeriphPowerEn, 0);
     gpio_hold_en(lumenfolio::board::kPeriphPowerEn);
 
     // 分压开关同理：Q7 栅极浮空可能导通，220k/110k 支路会一直漏电。
+    gpio_set_direction(lumenfolio::board::kBatteryAdcCtl, GPIO_MODE_OUTPUT);
     gpio_set_level(lumenfolio::board::kBatteryAdcCtl, 0);
     gpio_hold_en(lumenfolio::board::kBatteryAdcCtl);
 
@@ -76,6 +100,19 @@ void lumenfolio::board_sleep::enter(uint32_t timer_seconds)
     gpio_set_direction(lumenfolio::board::kLedWs2812, GPIO_MODE_OUTPUT);
     gpio_set_level(lumenfolio::board::kLedWs2812, 0);
     gpio_hold_en(lumenfolio::board::kLedWs2812);
+
+    for (gpio_num_t pin : kIsolateRtcPins) {
+        if (pin >= 0) {
+            rtc_gpio_isolate(pin);
+        }
+    }
+
+    // 原理图上 SD_CLK 没有外部上下拉电阻：隔离输入缓冲后用弱下拉稳在 0 V，避免时钟脚悬空受扰。
+    rtc_gpio_init(lumenfolio::board::kSdClk);
+    rtc_gpio_set_direction(lumenfolio::board::kSdClk, RTC_GPIO_MODE_DISABLED);
+    rtc_gpio_pullup_dis(lumenfolio::board::kSdClk);
+    rtc_gpio_pulldown_en(lumenfolio::board::kSdClk);
+    rtc_gpio_hold_en(lumenfolio::board::kSdClk);
 
     gpio_deep_sleep_hold_en();
 
@@ -100,6 +137,14 @@ void lumenfolio::board_sleep::enter(uint32_t timer_seconds)
 
     ESP_LOGI(kTag, "进入深度睡眠：按键 mask=0x%llx，定时 %u s",
              static_cast<unsigned long long>(mask), static_cast<unsigned>(timer_seconds));
+    fflush(stdout);
+
+    // 停掉 USB D+ 内置 1.5kΩ 上拉与 PHY 焊盘再隔离 GPIO19/20，防止拔掉 USB 后经 D10 保护管向 VIN=0V 漏电。
+    const usb_serial_jtag_pull_override_vals_t usj_off = {};
+    usb_serial_jtag_ll_phy_enable_pull_override(&usj_off);
+    usb_serial_jtag_ll_phy_enable_pad(false);
+    rtc_gpio_isolate(lumenfolio::board::kUsbDm);
+    rtc_gpio_isolate(lumenfolio::board::kUsbDp);
 
     esp_deep_sleep_start();
 }
@@ -111,4 +156,18 @@ void lumenfolio::board_sleep::release_holds()
     gpio_hold_dis(lumenfolio::board::kPeriphPowerEn);
     gpio_hold_dis(lumenfolio::board::kBatteryAdcCtl);
     gpio_hold_dis(lumenfolio::board::kLedWs2812);
+    rtc_gpio_deinit(lumenfolio::board::kBatteryAdcCtl);
+    rtc_gpio_deinit(lumenfolio::board::kLedWs2812);
+    gpio_hold_dis(lumenfolio::board::kSdClk);
+    rtc_gpio_deinit(lumenfolio::board::kSdClk);
+    for (gpio_num_t pin : kIsolateRtcPins) {
+        if (pin >= 0) {
+            gpio_hold_dis(pin);
+            rtc_gpio_deinit(pin);
+        }
+    }
+    gpio_hold_dis(lumenfolio::board::kUsbDm);
+    rtc_gpio_deinit(lumenfolio::board::kUsbDm);
+    gpio_hold_dis(lumenfolio::board::kUsbDp);
+    rtc_gpio_deinit(lumenfolio::board::kUsbDp);
 }

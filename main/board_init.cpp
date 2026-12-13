@@ -46,8 +46,8 @@ void board_gpio_init()
     configure_input(lumenfolio::board::kPowerChgStat, false);
     configure_input(lumenfolio::board::kPowerFullStat, false);
 
-    // 卡座检测：插卡接地，内部上拉省掉外部电阻的不确定性。
-    configure_input(lumenfolio::board::kSdCardDetect, true);
+    // 卡座检测：插卡接地，原理图已有 R40 47kΩ 外部上拉，不开内部上拉避免深睡漏电。
+    configure_input(lumenfolio::board::kSdCardDetect, false);
 
     // 电池分压默认断开，测量前拉高、测完拉低，避免漏电。
     configure_output(lumenfolio::board::kBatteryAdcCtl, 0);
@@ -60,4 +60,9 @@ void board_power_rail_on()
     gpio_set_level(lumenfolio::board::kPeriphPowerEn, 1);
     // 等 SY8089 软启动完成，再去拉 EPD 的 RST，否则 DDIC 可能没起来。
     vTaskDelay(pdMS_TO_TICKS(50));
+}
+
+void board_power_rail_off()
+{
+    gpio_set_level(lumenfolio::board::kPeriphPowerEn, 0);
 }

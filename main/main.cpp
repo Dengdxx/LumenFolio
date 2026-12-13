@@ -35,6 +35,8 @@
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_sleep.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "status.h"
@@ -56,9 +58,10 @@ constexpr uint32_t kEnvPollMs = 5000;
 // 电池采样周期。电压是慢变量，30 s 一次足够，也避免频繁开合分压开关。
 constexpr uint32_t kPowerPollMs = 30000;
 
-// 空闲多久进深睡。开发阶段放宽到 5 min：30 s 在台面上频繁打断操作。
-// 只在电池供电且没有 USB 主机时生效；插着电说明人在旁边，睡了也收不到 OTA。
-constexpr uint32_t kIdleSleepMs = 5 * 60 * 1000;
+// 空闲多久进深睡：取 2 分钟，既足够蓝牙/Wi-Fi 交互，也严格短于 5 分钟轮播周期，避免轮播永远抢在睡眠前重置计时。
+// 定时唤醒且仅执行自动轮播/防残影补刷、未发生人工操作时，刷完后宽限 15 秒即回睡。
+constexpr uint32_t kIdleSleepMs = 2 * 60 * 1000;
+constexpr uint32_t kTimerAutoSleepMs = 15 * 1000;
 
 constexpr size_t kDisplayQueueSize = 8;
 constexpr size_t kTransferHistory = 16;
@@ -114,6 +117,11 @@ int64_t s_idle_since_us;           // 上一次有命令的时刻
 volatile bool s_sleep_requested;   // 控制台要求立刻睡
 volatile bool s_sleep_hold;        // 本次开机不自动睡（台面调试用）
 volatile bool s_frame_transfer_busy; // 正在处理画面请求，这段时间不自动睡
+std::atomic<bool> s_interactive_wake{true}; // 发生按键/HTTP/BLE 交互时按完整空闲窗等待，否则定时任务完成即速睡
+std::atomic<bool> s_going_to_sleep{false};
+std::mutex s_sensor_mutex;
+TaskHandle_t s_env_task = nullptr;
+TaskHandle_t s_power_task = nullptr;
 
 const char *display_state_name()
 {
@@ -156,8 +164,19 @@ void power_task(void *)
     int last_percent = -1;
 
     for (;;) {
+        if (s_going_to_sleep.load()) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
         board_power_sample_t sample = {};
-        if (board_power_read(&sample) == ESP_OK) {
+        esp_err_t read_err = ESP_FAIL;
+        {
+            std::lock_guard lock(s_sensor_mutex);
+            if (!s_going_to_sleep.load()) {
+                read_err = board_power_read(&sample);
+            }
+        }
+        if (read_err == ESP_OK) {
             deviceStatusSetPower(sample);
 
             // 插着电就一直显示电量色；电量变化超过 5% 才重播一次，避免每 30 s 闪一下。
@@ -187,8 +206,19 @@ void power_task(void *)
 void env_task(void *)
 {
     for (;;) {
+        if (s_going_to_sleep.load()) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
         shtc3_sample_t sample = {};
-        if (shtc3_read(&sample) == ESP_OK) {
+        esp_err_t read_err = ESP_FAIL;
+        {
+            std::lock_guard lock(s_sensor_mutex);
+            if (!s_going_to_sleep.load()) {
+                read_err = shtc3_read(&sample);
+            }
+        }
+        if (read_err == ESP_OK) {
             deviceStatusSetEnv(sample);
             ESP_LOGI(kTag, "温湿度 %.1f °C / %.1f %%RH", sample.temperature_c, sample.humidity_percent);
         } else {
@@ -297,11 +327,29 @@ esp_err_t show_picked_frame(const display_request &request)
  */
 [[noreturn]] void enter_deep_sleep()
 {
+    s_going_to_sleep.store(true);
+    {
+        std::lock_guard lock(s_sensor_mutex);
+        if (s_env_task != nullptr) {
+            vTaskSuspend(s_env_task);
+        }
+        if (s_power_task != nullptr) {
+            vTaskSuspend(s_power_task);
+        }
+        (void)shtc3_sleep();
+    }
     board_ble_suspend();
+    board_wifi_stop();
     led_fsm_suspend();   // 未初始化时返回错误，灯本来就没亮过，忽略
     board_sd_unmount();  // 让 FAT 落盘、卡退出传输态
     epdParkBus();
+    board_power_rail_off();
     lumenfolio::board_sleep::enter(playlist_sleep_seconds());
+}
+
+uint32_t active_idle_timeout_ms()
+{
+    return s_interactive_wake.load() ? kIdleSleepMs : kTimerAutoSleepMs;
 }
 
 /**
@@ -319,6 +367,9 @@ void power_guard_task(void *)
             ESP_LOGI(kTag, "收到睡眠请求");
             enter_deep_sleep();
         }
+        if (board_ble_active()) {
+            s_interactive_wake.store(true);
+        }
         // 带 VBUS 的线由 s_plugged 拦住。再看枚举，只为不供电的烧录线：它只有
         // D+/D-，TP4056 一直报未接充电。这是台面特例，一般不会遇到。
         if (s_sleep_hold || s_plugged || s_frame_transfer_busy || weather_busy() || usb_serial_jtag_is_connected() ||
@@ -326,7 +377,8 @@ void power_guard_task(void *)
             s_display_state == display_state::busy) {
             continue;
         }
-        if (esp_timer_get_time() - s_idle_since_us < static_cast<int64_t>(kIdleSleepMs) * 1000) {
+        const uint32_t timeout_ms = active_idle_timeout_ms();
+        if (esp_timer_get_time() - s_idle_since_us < static_cast<int64_t>(timeout_ms) * 1000) {
             continue;
         }
         otaStatus_t status = {};
@@ -335,7 +387,7 @@ void power_guard_task(void *)
             continue;  // 传固件时睡着会中断，留到下次空闲再睡
         }
 
-        ESP_LOGI(kTag, "空闲 %u ms 且未接充电器，进入深度睡眠", (unsigned)kIdleSleepMs);
+        ESP_LOGI(kTag, "空闲 %u ms 且未接充电器，进入深度睡眠", static_cast<unsigned>(timeout_ms));
         enter_deep_sleep();
     }
 }
@@ -463,6 +515,8 @@ void display_task(void *)
 
     if (initEPD() != DONE) {
         ESP_LOGE(kTag, "EPD init 失败：BUSY 未拉高，先查 3V3_EXT(POWER_CTL) / RST / BUSY 走线");
+        epdParkBus();
+        board_power_rail_off();
         s_display_state = display_state::dead;
         s_last_result = "epd-init-failed";
         led_event_post(LED_EV_ANOMALY, 0);
@@ -501,6 +555,7 @@ void display_task(void *)
         board_key_event_t key = {};
         while (keys != nullptr && xQueueReceive(keys, &key, 0) == pdTRUE) {
             woke = true;
+            s_interactive_wake.store(true);
             if (key.key == BOARD_KEY_PREV) {
                 --step;
             } else if (key.key == BOARD_KEY_NEXT) {
@@ -516,6 +571,9 @@ void display_task(void *)
         }
         while (xQueueReceive(s_cmds, &request, pdMS_TO_TICKS(20)) == pdTRUE) {
             woke = true;
+            if (request.cmd != display_cmd::refresh || !s_wake.timer) {
+                s_interactive_wake.store(true);
+            }
             if (request.cmd == display_cmd::next) {
                 ++step;
             } else if (request.cmd == display_cmd::prev) {
@@ -573,7 +631,7 @@ void display_task(void *)
             const bool is_weather = strcasecmp(target.sd_name, kWeatherFile) == 0;
             const esp_err_t err = show_picked_frame(target);
             if (automatic && s_wake.timer && !s_frame_transfer_busy) {
-                s_idle_since_us = esp_timer_get_time() - int64_t(kIdleSleepMs) * 1000;
+                s_idle_since_us = esp_timer_get_time() - int64_t(kTimerAutoSleepMs) * 1000;
             }
             if (picked.cmd == display_cmd::refresh && err == ESP_ERR_NOT_FOUND) {
                 // 原件已被删除，由本次主动刷新重新走默认来源。
@@ -597,7 +655,7 @@ void display_task(void *)
             s_frame_index = ((s_frame_index + step) % count + count) % count;
             const bool shown = show_card_frame(s_frame_index, count);
             if (automatic && s_wake.timer && !s_frame_transfer_busy) {
-                s_idle_since_us = esp_timer_get_time() - int64_t(kIdleSleepMs) * 1000;
+                s_idle_since_us = esp_timer_get_time() - int64_t(kTimerAutoSleepMs) * 1000;
             }
             s_last_result = shown ? "ok" : "load-failed";
             if (shown) {
@@ -696,6 +754,7 @@ void app_hold_awake()
 
 void app_frame_transfer_begin()
 {
+    s_interactive_wake.store(true);
     s_frame_transfer_busy = true;
 }
 
@@ -725,11 +784,12 @@ void app_describe(char *buf, size_t size)
     const bool usb = usb_serial_jtag_is_connected();
     const char *sleep_state = s_sleep_hold ? "hold"
                             : (s_plugged || usb) ? "off-powered"
-                            : (idle_ms < static_cast<int64_t>(kIdleSleepMs) ? "waiting" : "due");
+                            : (idle_ms < static_cast<int64_t>(active_idle_timeout_ms()) ? "waiting" : "due");
 
     append(buf, size, &used,
-           "wake=%s display=%s last=%s frames=%d idx=%d plugged=%d usb=%d idle=%lldms sleep=%s\n",
-           wake, display_state_name(), s_last_result, s_frame_count, s_frame_index,
+           "wake=%s rst=%d causes=0x%lx display=%s last=%s frames=%d idx=%d plugged=%d usb=%d idle=%lldms sleep=%s\n",
+           wake, static_cast<int>(esp_reset_reason()), static_cast<unsigned long>(esp_sleep_get_wakeup_causes()),
+           display_state_name(), s_last_result, s_frame_count, s_frame_index,
            s_plugged ? 1 : 0, usb ? 1 : 0, static_cast<long long>(idle_ms), sleep_state);
 
     board_power_sample_t power = {};
@@ -770,6 +830,7 @@ extern "C" void app_main(void)
 #endif
 
     s_wake = lumenfolio::board_sleep::wakeup();
+    s_interactive_wake.store(!s_wake.timer);
     bool refresh_on_start = false;
     if (s_wake.timer) {
         // 到期轮播优先于维护补刷，其余唤醒只检查供电。
@@ -779,6 +840,7 @@ extern "C" void app_main(void)
                                          sample.charge == BOARD_CHARGE_FULL);
         if (plugged) {
             ESP_LOGI(kTag, "定时唤醒：检测到充电器，按正常开机处理");
+            s_interactive_wake.store(true);
         } else if (playlist_due()) {
             ESP_LOGI(kTag, "定时唤醒：准备轮播");
         } else if (!lumenfolio::board_sleep::take_refresh_slot()) {
@@ -817,13 +879,13 @@ extern "C" void app_main(void)
 
     // 温湿度挂在 3V3_MCU 常电上，不依赖 3V3_EXT，可以先于屏幕起来。
     if (board_i2c_init() == ESP_OK && shtc3_init(board_i2c_bus()) == ESP_OK) {
-        if (xTaskCreate(env_task, "env", 4096, nullptr, 3, nullptr) != pdPASS) {
+        if (xTaskCreate(env_task, "env", 4096, nullptr, 3, &s_env_task) != pdPASS) {
             ESP_LOGE(kTag, "温湿度任务创建失败");
         }
     }
 
     if (board_power_init() == ESP_OK) {
-        if (xTaskCreate(power_task, "power", 3072, nullptr, 3, nullptr) != pdPASS) {
+        if (xTaskCreate(power_task, "power", 3072, nullptr, 3, &s_power_task) != pdPASS) {
             ESP_LOGE(kTag, "电池采样任务创建失败");
         }
     }

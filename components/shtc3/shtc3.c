@@ -139,3 +139,11 @@ esp_err_t shtc3_read(shtc3_sample_t *out)
     (void)send_cmd(kCmdSleep);
     return err;
 }
+
+esp_err_t shtc3_sleep(void)
+{
+    if (!s_ready) {
+        return ESP_OK;
+    }
+    return send_cmd(kCmdSleep);
+}

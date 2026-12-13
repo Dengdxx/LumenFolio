@@ -29,6 +29,7 @@ constexpr char kPasswordKey[] = "password";
 
 std::atomic<bool> started{false};
 std::atomic<bool> connected{false};
+std::atomic<bool> stopping{false};
 std::atomic<int> disconnect_reason{0};
 std::mutex state_mutex;
 std::mutex operation_mutex;
@@ -151,8 +152,14 @@ void retry_task(void *)
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         vTaskDelay(pdMS_TO_TICKS(kRetryDelayMs));
+        if (stopping.load()) {
+            continue;
+        }
         if (!connected.load()) {
             std::lock_guard lock(operation_mutex);
+            if (stopping.load() || !started.load()) {
+                continue;
+            }
             const esp_err_t err = esp_wifi_connect();
             if (err != ESP_OK && err != ESP_ERR_WIFI_STATE) {
                 ESP_LOGW(kTag, "重连失败：%s", esp_err_to_name(err));
@@ -163,7 +170,7 @@ void retry_task(void *)
 
 void on_wifi_event(void *, esp_event_base_t base, int32_t id, void *data)
 {
-    if (base != WIFI_EVENT || id != WIFI_EVENT_STA_DISCONNECTED) {
+    if (stopping.load() || base != WIFI_EVENT || id != WIFI_EVENT_STA_DISCONNECTED) {
         return;
     }
     const auto *event = static_cast<const wifi_event_sta_disconnected_t *>(data);
@@ -314,4 +321,17 @@ void board_wifi_get_status(lumenfolio::board_wifi::status_t *out)
     out->reason = disconnect_reason.load();
     snprintf(out->ssid, sizeof(out->ssid), "%s", current_ssid);
     snprintf(out->ip, sizeof(out->ip), "%s", current_ip);
+}
+
+void board_wifi_stop()
+{
+    stopping.store(true);
+    std::lock_guard lock(operation_mutex);
+    if (!started.load()) {
+        return;
+    }
+    connected.store(false);
+    (void)esp_wifi_disconnect();
+    (void)esp_wifi_stop();
+    started.store(false);
 }
