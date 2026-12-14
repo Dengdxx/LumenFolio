@@ -409,6 +409,43 @@ esp_err_t playlist_init()
     return ESP_OK;
 }
 
+void playlist_resume(const char *name, int day)
+{
+    std::lock_guard lock(config_lock);
+    const bool retained = current[0] && !strcasecmp(current, name);
+    strlcpy(current, name, sizeof(current));
+    strlcpy(cursor, name, sizeof(cursor));
+    if (!retained) {
+        displayed_day = day;
+        schedule(true);
+    }
+}
+
+void playlist_current(char *name, size_t size)
+{
+    std::lock_guard lock(config_lock);
+    strlcpy(name, current, size);
+}
+
+bool playlist_replacement(int start, const char *skip, char *name, size_t size)
+{
+    std::lock_guard lock(config_lock);
+    auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
+        heap_caps_malloc(sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * kMaxOrderedFrames, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!names) return false;
+    const int count = build_ordered_frames(names, nullptr, kMaxOrderedFrames, nullptr, nullptr, true);
+    bool found = false;
+    for (int i = 0; i < count; ++i) {
+        const char *candidate = names[(start + i) % count];
+        if (!strcasecmp(candidate, skip) || !rule_for(candidate).enabled) continue;
+        strlcpy(name, candidate, size);
+        found = true;
+        break;
+    }
+    free(names);
+    return found;
+}
+
 void playlist_reset()
 {
     std::lock_guard lock(config_lock);
@@ -582,7 +619,6 @@ bool playlist_next(char *name, size_t size)
     const bool weather_on = weather_options().enabled;
     if (!photos_on) {
         if (weather_on && weather_configured()) {
-            strlcpy(cursor, kWeatherFile, sizeof(cursor));
             strlcpy(name, kWeatherFile, size);
             return true;
         }
@@ -615,7 +651,6 @@ bool playlist_next(char *name, size_t size)
         const int index = (previous + i) % total;
         const char *id = names[index];
         if (!rule_for(id).enabled) continue;
-        strlcpy(cursor, id, sizeof(cursor));
         const bool is_weather = strcasecmp(id, kWeatherFile) == 0;
         if (!is_weather && !strcasecmp(current, id) && !date_changed()) break;
         strlcpy(name, id, size);
@@ -633,7 +668,7 @@ void playlist_shown(const char *name, bool success)
     if (midnight_refresh) {
         midnight_refresh = false;
         displayed_day = widget_day();
-        if (!success) current[0] = 0;
+        if (!success) schedule(false);
         return;
     }
     if (success) {

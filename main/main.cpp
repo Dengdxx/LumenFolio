@@ -21,6 +21,8 @@
 #include "power_policy.h"
 #include "board_sd.h"
 #include "playlist.h"
+#include "widget.h"
+#include "bulletin.h"
 #include "weather.h"
 #include "board_sleep.h"
 #include "board_wifi.h"
@@ -118,9 +120,18 @@ std::atomic<bool> s_plugged;
 namespace power = lumenfolio::power;
 std::atomic<power::Level> s_level{power::Level::normal};
 RTC_DATA_ATTR bool s_shutdown_latched;
-RTC_DATA_ATTR bool s_shutdown_screen_rtc;
-std::atomic<bool> s_shutdown_screen_active{false};
-std::atomic<bool> s_shutdown_exit_pending{false};
+// 沿用 power/shut_scr 的 0、1 兼容旧版本。普通文件名同时是最后成功的轮播游标。
+enum Screen : int32_t { Normal = 0, Shutdown = 1, Refreshing = 2, ShuttingDown = 3, StorageNotice = 4, Diagnostic = 5 };
+struct LastFrame {
+    uint32_t card;
+    int32_t day;
+    uint32_t index;
+    char name[BOARD_SD_FRAME_NAME_BYTES];
+};
+RTC_DATA_ATTR Screen s_screen;
+std::atomic<Screen> s_visible_screen{Normal};
+LastFrame s_last_frame{}; // 启动阶段读入，随后仅显示任务更新。
+std::atomic<bool> s_restore_requested{false};
 bool s_nvs_ready = false;
 
 /** @brief 显示任务发布的状态，供电源守护与命令入口读取。 */
@@ -197,26 +208,79 @@ int32_t power_nvs_read(const char *key, int32_t fallback)
     return value;
 }
 
-void power_nvs_write(const char *key, int32_t value)
+bool power_nvs_write(const char *key, int32_t value)
 {
-    if (!s_nvs_ready) return;
+    if (!s_nvs_ready) return false;
     nvs_handle_t handle = 0;
-    if (nvs_open("power", NVS_READWRITE, &handle) != ESP_OK) return;
-    int32_t current = 0;
-    if (nvs_get_i32(handle, key, &current) != ESP_OK || current != value) {
-        if (nvs_set_i32(handle, key, value) == ESP_OK) {
-            (void)nvs_commit(handle);
+    esp_err_t err = nvs_open("power", NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        int32_t current = 0;
+        if (nvs_get_i32(handle, key, &current) != ESP_OK || current != value) {
+            err = nvs_set_i32(handle, key, value);
+            if (err == ESP_OK) err = nvs_commit(handle);
         }
+        nvs_close(handle);
     }
-    nvs_close(handle);
+    if (err != ESP_OK) ESP_LOGE(kTag, "保存 %s 失败: %s", key, esp_err_to_name(err));
+    return err == ESP_OK;
 }
 
-void mark_shutdown_screen(bool active)
+/** @brief 写屏前先记录意图，断电后即使无法读取面板，也能识别未完成的刷新。 */
+void mark_screen(Screen state)
 {
-    s_shutdown_screen_rtc = active;
-    s_shutdown_screen_active.store(active);
-    if (!active) s_shutdown_exit_pending.store(false);
-    power_nvs_write("shut_scr", active ? 1 : 0);
+    s_screen = state;
+    s_visible_screen.store(state);
+    power_nvs_write("shut_scr", state);
+}
+
+/** @brief NVS 对整个版本化 blob 做校验，避免文件名、卡号与位置分开提交。 */
+void remember_frame(const char *name, int index)
+{
+    LastFrame next{board_sd_serial(), widget_dynamic(name) ? widget_day() : 0,
+                   static_cast<uint32_t>(std::max(index, 0)), {}};
+    strlcpy(next.name, name, sizeof(next.name));
+    if (memcmp(&s_last_frame, &next, sizeof(next))) {
+        nvs_handle_t handle = 0;
+        esp_err_t err = nvs_open("power", NVS_READWRITE, &handle);
+        if (err == ESP_OK) {
+            err = nvs_set_blob(handle, "frame_v1", &next, sizeof(next));
+            if (err == ESP_OK) err = nvs_commit(handle);
+            nvs_close(handle);
+        }
+        if (err != ESP_OK) {
+            ESP_LOGE(kTag, "保存画面位置失败，保留待恢复标记: %s", esp_err_to_name(err));
+            return;
+        }
+        s_last_frame = next;
+    }
+    mark_screen(Normal);
+}
+
+/** @brief 挂卡并加载轮播设置后按名字重定位，旧下标只用于原件丢失后的后继选择。 */
+void resume_frame()
+{
+    nvs_handle_t handle = 0;
+    size_t size = sizeof(s_last_frame);
+    if (nvs_open("power", NVS_READONLY, &handle) == ESP_OK) {
+        const auto err = nvs_get_blob(handle, "frame_v1", &s_last_frame, &size);
+        nvs_close(handle);
+        if (err != ESP_OK || size != sizeof(s_last_frame) || s_last_frame.name[sizeof(s_last_frame.name) - 1] ||
+            s_last_frame.index > 127 || strpbrk(s_last_frame.name, "/\\:")) s_last_frame = {};
+    }
+    s_frame_count = playlist_frame_count();
+    const bool same_card = s_last_frame.card == board_sd_serial();
+    const int index = same_card && s_last_frame.name[0] ? playlist_frame_index(s_last_frame.name) : -1;
+    if (index >= 0) {
+        s_frame_index = index;
+        playlist_resume(s_last_frame.name, s_last_frame.day);
+        ESP_LOGI(kTag, "恢复游标 %s idx=%d screen=%d", s_last_frame.name, index, int(s_screen));
+    } else if (s_last_frame.name[0]) {
+        s_frame_index = same_card && s_frame_count ? s_last_frame.index % s_frame_count : 0;
+        playlist_resume("", 0);
+    }
+    const bool missing = s_last_frame.name[0] && index < 0 && s_frame_count > 0;
+    const bool notice = s_screen == StorageNotice && !s_frame_count;
+    s_restore_requested.store(!notice && (s_screen != Normal || missing));
 }
 
 extern const uint8_t s_shutdown_frame_start[] asm("_binary_shutdown_frame_bin_start");
@@ -375,10 +439,10 @@ void publish_power(const board_power_sample_t &sample)
     deviceStatusSetWifiIdleMs(ext ? 0 : (level == power::Level::protect ? 3000 : 10000));
     const bool changed = s_plugged.exchange(plugged) != plugged;
     if ((level_changed || changed) && level != power::Level::shutdown) board_ble_refresh_advertising();
-    if (plugged && s_shutdown_screen_active.load() && !s_shutdown_exit_pending.load() &&
-        app_post_display(display_cmd::refresh) == ESP_OK) {
-        s_shutdown_exit_pending.store(true);
-        ESP_LOGI(kTag, "检测到充电，自动退出无电量提示屏幕");
+    if (changed && plugged && s_display_state == display_state::idle && s_visible_screen != Normal &&
+        s_visible_screen != StorageNotice) {
+        s_restore_requested.store(true);
+        app_wake_display();
     }
     s_last_charge = sample.charge;
     if (changed || level_changed || level == power::Level::shutdown) app_wake_guard();
@@ -503,10 +567,10 @@ bool present_back(const char *what, uint32_t transfer_id = 0)
 }
 
 /** @brief 统一从 SD 根目录加载并刷新画面；目标为 weather.bin 时先联网获取最新预报并重绘。 */
-esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id)
+esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_only = false, bool *sent = nullptr)
 {
     if (sd_name == nullptr || sd_name[0] == '\0') return ESP_ERR_INVALID_ARG;
-    const bool is_weather = strcasecmp(sd_name, kWeatherFile) == 0;
+    const bool is_weather = !local_only && strcasecmp(sd_name, kWeatherFile) == 0;
     if (is_weather) {
         if (!weather_busy() && !weather_begin()) {
             return ESP_FAIL;
@@ -526,8 +590,11 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id)
         update_transfer(transfer_id, transfer_stage::spi, "正在读取并准备画面");
     }
     const esp_err_t err = board_sd_load_frame(path);
+    if (err == ESP_OK) {
+        mark_screen(Refreshing);
+        if (sent) *sent = true;
+    }
     const bool shown = err == ESP_OK && present_back(is_weather ? "天气" : path, transfer_id);
-    if (shown) mark_shutdown_screen(false);
     if (is_weather) {
         weather_finish(shown ? "天气已上屏" : "天气送屏失败");
     }
@@ -535,6 +602,7 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id)
     if (shown) {
         const int index = playlist_frame_index(sd_name);
         if (index >= 0) s_frame_index = index;
+        remember_frame(sd_name, index);
         return ESP_OK;
     }
     return err != ESP_OK ? err : ESP_FAIL;
@@ -596,8 +664,9 @@ void present_shutdown_screen()
         epd_frame_decode(read_embedded_shutdown, const_cast<uint8_t *>(s_shutdown_frame_start),
                          frame_bytes, scratch, back) == ESP_OK) {
         epd_fb_draw_rows(scratch);
+        mark_screen(ShuttingDown);
         if (epd_fb_present(nullptr, nullptr) == ESP_OK) {
-            mark_shutdown_screen(true);
+            mark_screen(Shutdown);
             ESP_LOGI(kTag, "已刷新低电关机提示画面");
         } else {
             ESP_LOGW(kTag, "低电关机提示画面送屏失败");
@@ -881,14 +950,43 @@ void register_console_route()
     ESP_LOGI(kTag, "控制台：串口按行输入，HTTP 用 GET /console?cmd=<命令>");
 }
 
-/**
- * @brief 显示任务：初始化面板后等命令，不主动刷屏。
- *
- * 面板是双稳态的，上电后保持上一次的画面，所以开机不刷能省下几十秒，
- * 重烧固件也不会再把屏刷一遍。按键、串口、HTTP 三条路都进 queue set，
- * 谁先到先处理；刷新本身在任务里串行，一次几十秒，期间积压的命令合并成
- * 一个净步数，只刷一次。
- */
+/** @brief 恢复时直接用卡中天气快照，不等待联网。损坏或丢失的文件按原位置向后查找。 */
+bool restore_display()
+{
+    char name[BOARD_SD_FRAME_NAME_BYTES] = {};
+    playlist_current(name, sizeof(name));
+    const DisplayKeyLock key_lock;
+    if (name[0]) {
+        bool sent = false;
+        if (show_sd_file(name, 0, true, &sent) == ESP_OK) return true;
+        if (sent) return false;
+    }
+    char fallback[BOARD_SD_FRAME_NAME_BYTES] = {};
+    if (playlist_replacement(s_frame_index, name, fallback, sizeof(fallback))) {
+        return show_sd_file(fallback, 0, true) == ESP_OK;
+    }
+    if (s_screen == StorageNotice) return true;
+    const DisplayBusyLight busy_light;
+    auto *pixels = const_cast<uint8_t *>(epd_fb_front());
+    draw_storage_notice(pixels, board_sd_mounted());
+    epd_fb_draw_rows(pixels);
+    mark_screen(Refreshing);
+    if (!present_back("SD 提示")) return false;
+    mark_screen(StorageNotice);
+    return true;
+}
+
+/** @brief 关机后先等电压稳定，沿用已有的 3700 mV 解锁阈值。普通断电续播不额外送屏。 */
+bool recovery_power_ready()
+{
+    board_power_sample_t sample = {};
+    if (sample_power_sync(true) != ESP_OK || !deviceStatusPower(&sample)) return false;
+    if (sample.charge == BOARD_CHARGE_FULL) return true;
+    if (sample.charge == BOARD_CHARGE_CHARGING) return sample.millivolts >= kShutdownUnlockMv;
+    return sample.percent > 5 && power::current() != power::Level::shutdown;
+}
+
+/** @brief 只在有未完成刷新或关机画面时补刷；普通开机保留双稳态画面。 */
 void display_task(void *)
 {
     // 3V3_EXT 在这里才打开：定时唤醒的空转走不到本任务，面板也就不会被上电。
@@ -907,7 +1005,9 @@ void display_task(void *)
     ESP_LOGI(kTag, "PSRAM 空闲 %u B", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
     if (epd_fb_init() != ESP_OK) {
+        mark_screen(Refreshing);
         if (epdDisplayColorBar() == DONE) {
+            mark_screen(Diagnostic);
             ESP_LOGW(kTag, "PSRAM 不可用，降级为六色条纹");
             led_event_post(LED_EV_DONE, 0);
         } else {
@@ -925,11 +1025,54 @@ void display_task(void *)
 
     // 按键队列可能为 NULL（按键初始化失败），照样要能刷屏，所以先取出来判空。
     QueueHandle_t keys = board_keys_queue();
-    display_request current_pick = {};
+    bool restoring = false;
+    int retries = 0;
+    int64_t retry_at = 0;
 
     for (;;) {
         // 最早轮播、换日或维护截止时重查。已到期但业务忙时按 1 秒重试。
-        xSemaphoreTake(s_display_signal, pdMS_TO_TICKS(playlist_sleep_seconds() * 1000));
+        if (s_restore_requested.exchange(false)) {
+            restoring = true;
+            retries = 0;
+            retry_at = esp_timer_get_time() + 1500000;
+        }
+        if (restoring) {
+            const int64_t remaining = retry_at - esp_timer_get_time();
+            if (remaining > 0) {
+                xSemaphoreTake(s_display_signal, pdMS_TO_TICKS(remaining / 1000 + portTICK_PERIOD_MS));
+            }
+            if (s_going_to_sleep) {
+                vTaskSuspend(nullptr);
+                continue;
+            }
+            if (esp_timer_get_time() < retry_at) continue;
+            retry_at = esp_timer_get_time() + 5000000;
+            // 已经排队的选图、上传和天气请求优先，否则等待上传完成会与显示队列互锁。
+            const bool queued = s_cmds && uxQueueMessagesWaiting(s_cmds) > 0;
+            if (!queued && !quiet_for_power()) continue;
+            if (!recovery_power_ready()) {
+                if (!queued) continue;
+                // 排队时若供电已不足，下面的请求必须结束并释放上传占用。
+                display_request rejected = {};
+                while (xQueueReceive(s_cmds, &rejected, 0) == pdTRUE) {
+                    update_transfer(rejected.transfer_id, transfer_stage::failed, "电量恢复中，请稍后重试");
+                    if (rejected.cmd == display_cmd::weather) weather_finish("电量恢复中");
+                }
+                continue;
+            }
+            if (!queued) {
+                s_display_state = display_state::busy;
+                const bool restored = restore_display();
+                s_last_result = restored ? "restored" : "restore-failed";
+                s_display_state = display_state::idle;
+                restoring = !restored && ++retries < 3;
+                retry_at = esp_timer_get_time() + 10000000;
+                if (restoring) continue;
+            }
+        } else {
+            xSemaphoreTake(s_display_signal, pdMS_TO_TICKS(playlist_sleep_seconds() * 1000));
+            if (s_restore_requested.load()) continue;
+        }
         // 刷新期间翻页键被锁定；HTTP/串口命令在这里合并成一个净步数，只刷一次。
         int step = 0;
         bool woke = false;
@@ -1021,54 +1164,37 @@ void display_task(void *)
         // 丢弃从本轮取键到锁定之间到达的边沿，防止刷新结束后再补翻一张。
         while (keys != nullptr && xQueueReceive(keys, &key, 0) == pdTRUE) {}
 
-        // 同一批选图只刷最后一张，原地重刷仍读取选中的来源。
-        if (picked.cmd != display_cmd::refresh ||
-            (step == 0 && current_pick.cmd != display_cmd::refresh)) {
-            const auto &target = picked.cmd != display_cmd::refresh ? picked : current_pick;
-            const bool is_weather = strcasecmp(target.sd_name, kWeatherFile) == 0;
-            const esp_err_t err = show_picked_frame(target);
+        // 以最后成功的文件名重新定位，重排后翻页仍从屏上画面出发。
+        char current[BOARD_SD_FRAME_NAME_BYTES] = {};
+        playlist_current(current, sizeof(current));
+        if (picked.cmd != display_cmd::refresh) {
+            const bool is_weather = strcasecmp(picked.sd_name, kWeatherFile) == 0;
+            const esp_err_t err = show_picked_frame(picked);
             if (automatic && s_wake.timer && s_frame_transfer_count.load() == 0) {
                 s_idle_since_us = esp_timer_get_time() - int64_t(kTimerAutoSleepMs) * 1000;
             }
-            if (picked.cmd == display_cmd::refresh && err == ESP_ERR_NOT_FOUND) {
-                // 原件已被删除，由本次主动刷新重新走默认来源。
-                current_pick = {};
+            if (err == ESP_OK) {
+                s_last_result = is_weather ? "weather-ok" : "ok";
             } else {
-                if (err == ESP_OK) {
-                    current_pick = target;
-                    current_pick.transfer_id = 0;
-                    s_last_result = is_weather ? "weather-ok" : "ok";
-                } else {
-                    update_transfer(target.transfer_id, transfer_stage::failed, "无法读取画面或送达面板");
-                    ESP_LOGW(kTag, "选中的画面载入或上屏失败");
-                    s_last_result = is_weather ? "weather-failed" : "load-failed";
-                    if (!is_weather) led_event_post(LED_EV_ANOMALY, 0);
-                }
-                s_display_state = display_state::idle;
-                continue;
+                update_transfer(picked.transfer_id, transfer_stage::failed, "无法读取画面或送达面板");
+                s_last_result = is_weather ? "weather-failed" : "load-failed";
+                if (!is_weather) led_event_post(LED_EV_ANOMALY, 0);
             }
-        }
-        if (count > 0) {
-            s_frame_index = ((s_frame_index + step) % count + count) % count;
-            const bool shown = show_card_frame(s_frame_index, count);
-            if (automatic && s_wake.timer && s_frame_transfer_count.load() == 0) {
-                s_idle_since_us = esp_timer_get_time() - int64_t(kTimerAutoSleepMs) * 1000;
-            }
+        } else if (count > 0) {
+            const int index = current[0] ? playlist_frame_index(current) : -1;
+            const int base = index >= 0 ? index : s_frame_index;
+            const int target = (base + step + count) % count;
+            const bool shown = show_card_frame(target, count);
             s_last_result = shown ? "ok" : "load-failed";
-            if (shown) {
-                current_pick = {};
-            } else {
-                ESP_LOGE(kTag, "第 %d/%d 张载入或上屏失败", s_frame_index + 1, count);
+            if (!shown) {
+                ESP_LOGE(kTag, "第 %d/%d 张载入或上屏失败", target + 1, count);
                 led_event_post(LED_EV_ANOMALY, 0);
             }
         } else {
             s_last_result = "no-image";
-            if (s_shutdown_screen_active.load() && epdDisplayColorBar() == DONE) {
-                mark_shutdown_screen(false);
-            } else {
-                led_event_post(LED_EV_NO_IMAGE, 0);
-            }
+            led_event_post(LED_EV_NO_IMAGE, 0);
         }
+        if (s_screen == Normal) restoring = false;
         s_display_state = display_state::idle;
     }
 }
@@ -1256,7 +1382,10 @@ void app_describe(char *buf, size_t size)
     if (deviceStatusEnv(&env)) {
         append(buf, size, &used, "env=%.1fC %.1f%%RH\n", env.temperature_c, env.humidity_percent);
     }
-    append(buf, size, &used, "sd=%s\n", board_sd_mounted() ? "mounted" : "none");
+    char current[BOARD_SD_FRAME_NAME_BYTES] = {};
+    playlist_current(current, sizeof(current));
+    append(buf, size, &used, "sd=%s screen=%d current=%s\n", board_sd_mounted() ? "mounted" : "none",
+           int(s_visible_screen.load()), current[0] ? current : "-");
     int rssi = 0, ch = 0, ps = -1;
     if (board_wifi_rf_info(&rssi, &ch, &ps)) {
         append(buf, size, &used, "wifi rssi=%ddBm ch=%d ps=%d ble=%d\n",
@@ -1318,6 +1447,9 @@ extern "C" void app_main(void)
         board_power_sample_t confirm = {};
         if (read_power(confirm) == ESP_OK) {
             initial = confirm;
+        } else {
+            // 无有效复测时保持低负载，稍后再测，不能把首个样本算两次。
+            lumenfolio::board_sleep::enter(power::kChargeCheckSeconds);
         }
         plugged = external_power();
     }
@@ -1328,7 +1460,10 @@ extern "C" void app_main(void)
         const bool first_shutdown = !s_shutdown_latched;
         s_shutdown_latched = true;
         if (first_shutdown) {
-            present_shutdown_screen();
+            // 早期低电路径不启动无线和 SD，也绝不在此擦除 NVS。
+            s_nvs_ready = nvs_flash_init() == ESP_OK;
+            s_screen = static_cast<Screen>(power_nvs_read("shut_scr", s_screen));
+            if (s_screen != Shutdown && s_screen != ShuttingDown) present_shutdown_screen();
         }
         if (s_wake.key && led_fsm_init() == ESP_OK) {
             led_event_post(LED_EV_TIMEOUT, 0);
@@ -1337,9 +1472,7 @@ extern "C" void app_main(void)
         }
         lumenfolio::board_sleep::enter(power::kChargeCheckSeconds);
     }
-    if (was_shutdown_latched && !s_shutdown_latched) {
-        s_shutdown_screen_rtc = true;
-    }
+    if (was_shutdown_latched && !s_shutdown_latched && s_screen == Normal) s_screen = ShuttingDown;
     if (s_wake.timer) {
         // 到期轮播优先于维护补刷，其余唤醒只检查供电。
         if (plugged) {
@@ -1378,24 +1511,20 @@ extern "C" void app_main(void)
     s_nvs_ready = true;
     s_charge_drop_mv = std::clamp<int>(power_nvs_read("chg_drop_mv", kDefaultChargeDropMv),
                                        kMinChargeDropMv, kMaxChargeDropMv);
-    if (power_nvs_read("shut_scr", 0) != 0) {
-        s_shutdown_screen_rtc = true;
-    } else if (s_shutdown_screen_rtc) {
-        power_nvs_write("shut_scr", 1);
+    const auto saved_screen = static_cast<Screen>(power_nvs_read("shut_scr", s_screen));
+    if (s_screen == Normal) s_screen = saved_screen;
+    s_visible_screen.store(s_screen);
+    // 耗尽后刚接电时先让电池恢复，避免启动无线和电子纸升压造成复位循环。
+    if (s_screen != Normal && sampled && initial.charge == BOARD_CHARGE_CHARGING &&
+        initial.millivolts < kShutdownUnlockMv && !otaServicePendingVerification()) {
+        s_shutdown_latched = true;
+        lumenfolio::board_sleep::enter(power::kChargeCheckSeconds);
     }
-    s_shutdown_screen_active.store(s_shutdown_screen_rtc);
     if (sampled) {
         apply_charge_compensation(initial, true);
         publish_power(initial);
         s_quiet_sample_us = esp_timer_get_time();
     }
-    if (s_shutdown_screen_active.load() && board_power_charge() != BOARD_CHARGE_IDLE) {
-        ESP_LOGI(kTag, "开机检测到充电且当前停留在低电画面，准备自动退出");
-        s_interactive_wake.store(true);
-        s_shutdown_exit_pending.store(true);
-        refresh_on_start = true;
-    }
-
     board_wifi_load_config();
     s_display_signal = xSemaphoreCreateBinaryStatic(&s_display_signal_storage);
     // KEY3 独立判定长按，启动时尽早接管唤醒键，免得 SD 和 Wi-Fi 初始化吞掉长按。
@@ -1422,6 +1551,7 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     ESP_ERROR_CHECK(otaServiceStart());
     ESP_ERROR_CHECK(playlist_init());
+    resume_frame();
     if (board_power_init() == ESP_OK) {
 #if CONFIG_PM_ENABLE
         (void)esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "adc", &s_sampling_lock);
@@ -1470,7 +1600,10 @@ extern "C" void app_main(void)
     }
 
     // 唤醒的那一下按键本身就是一次操作，补投成命令，否则用户得按第二次才看得到画面。
-    if (s_wake.key && s_wake.which != BOARD_KEY_AUX) {
+    if (s_restore_requested.load()) {
+        s_interactive_wake.store(true);
+        ESP_LOGI(kTag, "上次画面待恢复，检查供电后从 SD 读取");
+    } else if (s_wake.key && s_wake.which != BOARD_KEY_AUX) {
         ESP_LOGI(kTag, "按键唤醒，按 KEY%d 处理", (int)s_wake.which + 1);
         app_post_display(cmd_for_key(s_wake.which));
     } else if (refresh_on_start) {

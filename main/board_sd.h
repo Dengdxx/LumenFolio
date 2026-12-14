@@ -48,6 +48,9 @@ bool board_sd_present();
 /** @brief 文件系统是否已经挂上。 */
 bool board_sd_mounted();
 
+/** @brief 已挂载卡的 CID 序列号，未挂载返回 0。 */
+uint32_t board_sd_serial();
+
 /** @brief 读取已挂载文件系统的已用与总字节数；未挂载返回 ESP_ERR_INVALID_STATE。 */
 esp_err_t board_sd_storage(uint64_t &used, uint64_t &total);
 

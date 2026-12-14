@@ -149,6 +149,19 @@ struct Canvas {
 };
 }  // namespace
 
+void draw_storage_notice(uint8_t *pixels, bool mounted)
+{
+    extern const uint8_t font[] asm("_binary_bulletin_font_bin_start");
+    memset(pixels, 0x11, 1200 * 1600 / 2);
+    Canvas c{pixels, font};
+    c.round_rect(480, 490, 240, 280, 28, Black);
+    c.round_rect(492, 502, 216, 256, 16, White);
+    for (int x = 520; x <= 660; x += 35) c.rect(x, 530, 20, 60, Yellow);
+    c.center(600, 620, "SD", 90);
+    c.center(600, 850, mounted ? "No photos available" : "SD card unavailable", 72);
+    c.center(600, 970, mounted ? "Add a photo in LumenFolio" : "Reinsert the card and restart", 46, Blue);
+}
+
 void draw_bulletin(uint8_t *pixels, const Bulletin &b, const uint8_t *font)
 {
     memset(pixels, 0x11, 960000);

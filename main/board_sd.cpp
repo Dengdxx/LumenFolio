@@ -60,6 +60,13 @@ bool board_sd_mounted()
     return s_card != nullptr;
 }
 
+uint32_t board_sd_serial()
+{
+    std::lock_guard lock(s_sd_mutex);
+    const auto *card = s_card.load();
+    return card ? card->cid.serial : 0;
+}
+
 esp_err_t board_sd_storage(uint64_t &used, uint64_t &total)
 {
     std::lock_guard lock(s_sd_mutex);
