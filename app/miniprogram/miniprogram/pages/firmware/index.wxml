@@ -232,7 +232,7 @@
             <view class="line-icon sm icon-sd"></view>
           </view>
           <view class="task-content">
-            <view class="task-meta">{{sdBusy ? '正在清空全部文件，请勿断电…' : (sdMounted ? '清空全部画面、组件与轮播配置（需二次确认）' : '点击重试读取或先插入 SD 卡')}}</view>
+            <view class="task-meta">{{sdBusy ? '正在清空全部文件，请勿断电…' : (sdMounted ? '清空全部画面、组件与轮播配置' : '点击重试读取或先插入 SD 卡')}}</view>
             <view class="task-title">{{sdBusy ? '正在格式化…' : '格式化 SD 卡'}}</view>
           </view>
           <view class="task-pill">清空</view>
