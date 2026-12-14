@@ -6,7 +6,7 @@
  * 这里不另造配对流程；连接失败时把原因交回页面。
  */
 
-const { binaryHeaders, decodeHttp, isComplete, requestPath } = require("./http")
+const { binaryHeaders, decodeHttp, decodeText, isComplete, requestPath } = require("./http")
 
 const SERVICE = "9FA16700-7E6B-4D75-89C4-5C79B25EAC01"
 const WRITE = "9FA16701-7E6B-4D75-89C4-5C79B25EAC01"
@@ -26,9 +26,8 @@ const ADAPTER_TIMEOUT = 5000
 const CONNECT_TIMEOUT = 15000
 const DISCOVERY_TIMEOUT = 8000
 const MTU_TIMEOUT = 3000
-const SIM_DEFAULT_URL = "http://127.0.0.1:8080"
 
-function isDevtoolsSimulator() {
+function isDevtools() {
   try {
     return typeof wx !== "undefined" && Boolean(wx.getSystemInfoSync) &&
       wx.getSystemInfoSync().platform === "devtools"
@@ -37,20 +36,24 @@ function isDevtoolsSimulator() {
   }
 }
 
+// 只有显式指定测试服务时才使用离线仿真。
 function simBaseUrl() {
-  try {
-    const saved = typeof wx !== "undefined" && wx.getStorageSync && wx.getStorageSync("lumenfolio-sim-url")
-    return String(saved || SIM_DEFAULT_URL).replace(/\/+$/, "")
-  } catch {
-    return SIM_DEFAULT_URL
-  }
+  return String(wx.getStorageSync && wx.getStorageSync("lumenfolio-sim-url") || "").replace(/\/+$/, "")
+}
+
+async function gattRequest(action, session = "", body, timeout = 28000) {
+  const result = await wifiRequest("POST", `http://127.0.0.1:17863/${action}`, {
+    headers: { "X-Lumen-Gatt": "1", "X-Lumen-Session": session }, body, timeout,
+  }).catch(() => { throw new Error("蓝牙桥无响应，请检查电脑上的 frame-ble.py") })
+  if (result.status !== 200) throw new Error(JSON.parse(decodeText(result.body)).error || "蓝牙桥请求失败")
+  return action === "read" ? new Uint8Array(result.body) : JSON.parse(decodeText(result.body))
 }
 
 function bluetoothIdFromBaseMac(mac) {
   const parts = String(mac || "").trim().toLowerCase().split(":")
-  if (parts.length !== 6) return "38:44:be:cf:25:8a"
+  if (parts.length !== 6) throw new Error("相框标识无效")
   const last = Number.parseInt(parts[5], 16)
-  if (!Number.isFinite(last) || last > 253) return "38:44:be:cf:25:8a"
+  if (!Number.isFinite(last) || last > 253) throw new Error("相框标识无效")
   parts[5] = (last + 2).toString(16).padStart(2, "0")
   return parts.join(":")
 }
@@ -158,7 +161,9 @@ class FrameLink {
     this.closed = true
     this.stopReader()
     if (this.kind !== "bluetooth" || !this.deviceId) return
-    if (isDevtoolsSimulator()) {
+    if (isDevtools()) {
+      if (this.bridgeSession) await gattRequest("close", this.bridgeSession).catch(() => {})
+      this.bridgeSession = ""
       this.connected = false
       return
     }
@@ -198,8 +203,21 @@ class FrameLink {
 
   async ensureConnected() {
     if (this.closed) throw new Error("蓝牙会话已关闭")
-    if (this.connected && (this.writeId || isDevtoolsSimulator())) return
-    if (isDevtoolsSimulator()) {
+    if (this.connected && (this.writeId || isDevtools())) return
+    if (isDevtools()) {
+      if (!simBaseUrl()) {
+        const info = await gattRequest("connect", "", textBytes(this.deviceId))
+        if (this.closed) {
+          await gattRequest("close", info.session).catch(() => {})
+          throw new Error("蓝牙会话已关闭")
+        }
+        this.name = "LumenFolio (Windows BLE)"
+        this.maxWrite = Math.min(512, info.mtu - 3)
+        this.canBurst = true
+        this.bridgeSession = info.session
+        this.connected = true
+        return
+      }
       await wifiRequest("GET", `${simBaseUrl()}/ota/status`, { timeout: 2500 }).catch(() => {
         throw new Error("未检测到本地仿真服务，请先运行 node app/miniprogram/scripts/frame-sim.js")
       })
@@ -293,7 +311,7 @@ class FrameLink {
     if (options.signal && options.signal.aborted) throw cancelError()
     await this.ensureConnected()
     if (options.signal && options.signal.aborted) throw cancelError()
-    if (isDevtoolsSimulator()) {
+    if (isDevtools() && !this.bridgeSession) {
       return wifiRequest(method, `${simBaseUrl()}${requestPath(url)}`, options)
     }
     // 请求串行执行，开始前还留在队列里的值只可能属于上一次已中断的读取。
@@ -305,7 +323,7 @@ class FrameLink {
       Object.entries(header).map(([key, value]) => `${key}: ${value}`).join("\r\n")
     }\r\n\r\n`
     const payload = join(textBytes(head), body)
-    console.log("[ble] request", method, requestPath(url), payload.byteLength)
+    console.log("[ble] request", method, requestPath(url).split("?")[0], payload.byteLength)
     await this.write([OPEN])
     try {
       await this.writePayload(payload, options.onUpload, options.signal)
@@ -392,6 +410,14 @@ class FrameLink {
     const buffer = bytes instanceof Uint8Array
       ? (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer)
       : Uint8Array.from(bytes).buffer
+    if (this.bridgeSession) {
+      return gattRequest("write", this.bridgeSession, buffer).then((info) => {
+        if (info.mtu >= 23) this.maxWrite = Math.min(512, info.mtu - 3)
+      }).catch((error) => {
+        if (dropOnError) this.connected = false
+        throw error
+      })
+    }
     return withTimeout(
       promisify("writeBLECharacteristicValue", {
         deviceId: this.deviceId,
@@ -446,6 +472,12 @@ class FrameLink {
    */
   readPacket(waitMs) {
     if (this.closed) return Promise.reject(new Error("相框连接已关闭"))
+    if (this.bridgeSession) {
+      return gattRequest("read", this.bridgeSession, undefined, waitMs).catch((error) => {
+        this.connected = false
+        throw error
+      })
+    }
     if (this.received.length) return Promise.resolve(this.received.shift())
     this.startReader()
     return new Promise((resolve, reject) => {
@@ -598,6 +630,7 @@ function join(...parts) {
 function watchFrames(onFound) {
   const seen = new Map()
   let listening = null
+  let stopped = false
   const deliver = (devices) => {
     let changed = false
     ;(devices || []).forEach((device) => {
@@ -613,7 +646,12 @@ function watchFrames(onFound) {
     }
   }
   const ready = (async () => {
-    if (isDevtoolsSimulator()) {
+    if (isDevtools()) {
+      if (!simBaseUrl()) {
+        const devices = await gattRequest("scan")
+        if (!stopped) deliver(devices)
+        return
+      }
       const response = await wifiRequest("GET", `${simBaseUrl()}/ota/status`, { timeout: 2500 }).catch(() => {
         throw new Error("未检测到本地仿真服务，请先运行 node app/miniprogram/scripts/frame-sim.js")
       })
@@ -645,6 +683,8 @@ function watchFrames(onFound) {
     ready,
     stop() {
       console.log("[ble] scan stop")
+      stopped = true
+      if (isDevtools()) return Promise.resolve()
       if (listening) wx.offBluetoothDeviceFound(listening)
       return promisify("stopBluetoothDevicesDiscovery", {}).catch(() => {})
     },

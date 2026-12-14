@@ -1,0 +1,145 @@
+"""微信开发者工具的本机 GATT 桥。仅转发 LumenFolio 的读写特征。"""
+import asyncio
+import json
+import secrets
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from bleak import BleakClient, BleakScanner
+
+SERVICE = '9fa16700-7e6b-4d75-89c4-5c79b25eac01'
+WRITE = '9fa16701-7e6b-4d75-89c4-5c79b25eac01'
+READ = '9fa16702-7e6b-4d75-89c4-5c79b25eac01'
+HOST = '127.0.0.1'
+PORT = 17863
+
+
+class FrameBridge:
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.client = None
+        self.session = ''
+        self.last_use = 0
+        self.devices = {}
+
+    async def scan(self):
+        found = await BleakScanner.discover(timeout=6, service_uuids=[SERVICE])
+        self.devices = {item.address.lower(): item for item in found}
+        addresses = set(self.devices)
+        if self.client and self.client.is_connected:
+            addresses.add(self.client.address.lower())
+        return [{'deviceId': address, 'name': 'LumenFolio (Windows BLE)'}
+                for address in sorted(addresses)]
+
+    async def close(self):
+        self.session = ''
+        if self.client:
+            await self.client.disconnect()
+            self.client = None
+
+    async def connect(self, address):
+        if not self.client or not self.client.is_connected or self.client.address.lower() != address:
+            await self.close()
+            if address not in self.devices:
+                await self.scan()
+            device = self.devices.get(address)
+            if not device:
+                raise ValueError('未发现相框，请长按重刷键两秒再连接')
+            self.client = BleakClient(device, pair=True, timeout=16)
+            try:
+                await self.client.connect()
+                service = self.client.services.get_service(SERVICE)
+                if not service or not service.get_characteristic(WRITE) or not service.get_characteristic(READ):
+                    raise ValueError('相框 GATT 服务不完整')
+            except BaseException:
+                self.devices.clear()
+                await self.close()
+                raise
+        self.session = secrets.token_hex(16)
+        return {'session': self.session, 'mtu': self.client.mtu_size}
+
+    async def request(self, action, session, data):
+        async with self.lock:
+            self.last_use = time.monotonic()
+            if action == '/scan':
+                return await self.scan()
+            if action == '/connect':
+                return await self.connect(data.decode('ascii').lower())
+            if not self.session or session != self.session or not self.client.is_connected:
+                raise ValueError('蓝牙连接已断开，请重新连接')
+            if action == '/close':
+                await self.close()
+            elif action == '/read':
+                return bytes(await self.client.read_gatt_char(READ))
+            elif action == '/write' and data and data[0] in (1, 2, 3, 4, 5):
+                await self.client.write_gatt_char(WRITE, data, response=data[0] != 4)
+                # Windows 首次连接可能先返回默认 MTU，收到 OPEN 确认后再取一次。
+                if data[0] == 1:
+                    return {'mtu': self.client.mtu_size}
+            else:
+                raise ValueError('无效的 GATT 操作')
+            return {}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        # 只接受本机开发工具的自定义头，拒绝网页跨域和 DNS 重绑定。
+        if self.headers.get('Host') != f'{HOST}:{PORT}' or self.headers.get('X-Lumen-Gatt') != '1':
+            self.send_error(403)
+            return
+        try:
+            size = int(self.headers.get('Content-Length', '0'))
+        except ValueError:
+            self.send_error(400)
+            return
+        if not 0 <= size <= 512:
+            self.send_error(413)
+            return
+        data = self.rfile.read(size)
+        start = time.monotonic()
+        future = asyncio.run_coroutine_threadsafe(
+            bridge.request(self.path, self.headers.get('X-Lumen-Session'), data), loop)
+        try:
+            result = future.result(timeout=26)
+            status = 200
+        except Exception as exc:
+            future.cancel()
+            status = 502
+            message = '蓝牙操作超时，请检查配对窗口' if isinstance(exc, TimeoutError) else str(exc)
+            result = {'error': message}
+            print(type(exc).__name__, result['error'], flush=True)
+        binary = isinstance(result, bytes)
+        body = result if binary else json.dumps(result).encode()
+        packet = data if self.path == '/write' else body if binary else b''
+        print(time.strftime('%H:%M:%S'), self.path, status, 'op', packet[0] if packet else '-',
+              'bytes', len(packet), 'ms', round((time.monotonic() - start) * 1000), flush=True)
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/octet-stream' if binary else 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+async def main():
+    global loop, bridge
+    loop = asyncio.get_running_loop()
+    bridge = FrameBridge()
+    with ThreadingHTTPServer((HOST, PORT), Handler) as server:
+        print(f'Windows BLE bridge on {HOST}:{PORT}', flush=True)
+        worker = loop.run_in_executor(None, server.serve_forever)
+        try:
+            while not worker.done():
+                await asyncio.sleep(5)
+                async with bridge.lock:
+                    if bridge.client and time.monotonic() - bridge.last_use > 60:
+                        await bridge.close()
+        finally:
+            server.shutdown()
+            await bridge.close()
+
+
+if __name__ == '__main__':
+    asyncio.run(main())
