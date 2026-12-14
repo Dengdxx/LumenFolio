@@ -117,9 +117,52 @@ function writeThumbnail(data) {
   })
 }
 
-function removeFile(path) {
-  if (!path) return
-  wx.getFileSystemManager().unlink({ filePath: path, fail: () => {} })
+const THUMB_CACHE_STORAGE = "lumenfolio-thumb-cache-v1"
+
+function fileExists(path) {
+  if (!path) return false
+  try {
+    const fs = wx.getFileSystemManager && wx.getFileSystemManager()
+    if (fs && typeof fs.accessSync === "function") {
+      fs.accessSync(path)
+    }
+    return true
+  } catch {
+    return false
+  }
 }
 
-module.exports = { bmpFromThumb, writeThumbnail, removeFile }
+function loadThumbIndex() {
+  const map = new Map()
+  if (typeof wx === "undefined" || typeof wx.getStorageSync !== "function") return map
+  try {
+    const raw = wx.getStorageSync(THUMB_CACHE_STORAGE)
+    if (!Array.isArray(raw)) return map
+    for (const entry of raw) {
+      if (entry && typeof entry.key === "string" && typeof entry.path === "string" && fileExists(entry.path)) {
+        map.set(entry.key, entry.path)
+      }
+    }
+  } catch {}
+  return map
+}
+
+function saveThumbIndex(map) {
+  if (typeof wx === "undefined" || typeof wx.setStorageSync !== "function") return
+  try {
+    const entries = []
+    for (const [key, path] of map.entries()) {
+      entries.push({ key, path })
+    }
+    wx.setStorageSync(THUMB_CACHE_STORAGE, entries)
+  } catch {}
+}
+
+function removeFile(path) {
+  if (!path) return
+  try {
+    wx.getFileSystemManager().unlink({ filePath: path, fail: () => {} })
+  } catch {}
+}
+
+module.exports = { bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex }

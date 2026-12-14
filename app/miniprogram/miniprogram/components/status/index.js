@@ -50,14 +50,45 @@ Component({
   },
 
   methods: {
+    pollIntervalMs() {
+      const session = workspace.current()
+      return session && session.activeKind() === "bluetooth" ? 10000 : 5000
+    },
+
+    scheduleNext(delayMs = this.pollIntervalMs()) {
+      this.stop()
+      if (!this.visible) return
+      const generation = this.pollGeneration || 0
+      this.timer = setTimeout(async () => {
+        this.timer = null
+        if (!this.visible || generation !== (this.pollGeneration || 0)) return
+        await this.refresh(false)
+        if (this.visible && generation === (this.pollGeneration || 0)) {
+          this.scheduleNext()
+        }
+      }, Math.max(500, delayMs))
+    },
+
     start() {
       this.stop()
-      this.refresh(false)
-      this.timer = setInterval(() => this.refresh(false), 3000)
+      const generation = this.pollGeneration || 0
+      const session = workspace.current()
+      const interval = this.pollIntervalMs()
+      const age = session && session.lastStatusAt ? Date.now() - session.lastStatusAt : Infinity
+      if (session && age < interval) {
+        this.scheduleNext(interval - age)
+        return
+      }
+      this.refresh(false).finally(() => {
+        if (this.visible && generation === (this.pollGeneration || 0)) {
+          this.scheduleNext()
+        }
+      })
     },
 
     stop() {
-      if (this.timer) clearInterval(this.timer)
+      this.pollGeneration = (this.pollGeneration || 0) + 1
+      if (this.timer) clearTimeout(this.timer)
       this.timer = null
     },
 
@@ -104,8 +135,10 @@ Component({
         this.syncFromSession()
         return
       }
-      // 蓝牙预唤醒 Wi-Fi 或正在局域网拉取预览图时跳过定时 BLE 状态轮询，避免争抢同一串行队列和射频时隙。
-      if (!manual && session.link.kind === "bluetooth" && (session.prewarming || session.preparing || session.previewBusy > 0)) return
+      // 蓝牙通道繁忙或正在切换局域网时跳过定时轮询，避免争抢 GATT 串行队列和射频时隙。
+      const queueBusy = Boolean(session.link && session.link.queue && session.link.queue.pending > 0)
+      if (!manual && session.link.kind === "bluetooth" &&
+          (session.prewarming || session.preparing || session.previewBusy > 0 || session.borrowingWifi > 0 || queueBusy)) return
       if (this.polling && !manual) return
 
       this.polling = true

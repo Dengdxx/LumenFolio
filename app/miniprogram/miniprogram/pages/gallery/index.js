@@ -1,11 +1,26 @@
 const { durationLabel, chooseDuration } = require("../../frame/duration")
-const { bmpFromThumb, writeThumbnail, removeFile } = require("../../frame/thumb")
+const { bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
 
-const MAX_THUMB_CACHE = 64
+const MAX_THUMB_CACHE = 48
 
-function thumbCacheKey(id, picture) {
-  return `${id}:${picture && picture.revision ? picture.revision : ""}`
+function localDateTag() {
+  const now = new Date()
+  const y = now.getFullYear()
+  const m = String(now.getMonth() + 1).padStart(2, "0")
+  const d = String(now.getDate()).padStart(2, "0")
+  return `${y}-${m}-${d}`
+}
+
+function sessionScope(session) {
+  return session ? String(session.identity || session.label() || "default") : ""
+}
+
+function thumbCacheKey(session, picture) {
+  const id = picture && picture.id ? picture.id : ""
+  const rev = picture && picture.revision ? picture.revision : ""
+  const day = picture && picture.isWidget ? `:${localDateTag()}` : ""
+  return `${sessionScope(session)}::${id}::${rev}${day}`
 }
 
 function wifiPrewarmLabel(session) {
@@ -53,8 +68,9 @@ Page({
   showSession(session) {
     if (this.cachedSession !== session) {
       this.previewRequest += 1
+      this.pendingThumbId = ""
       this.setData({ pictures: [], sd: "", next: "" })
-      this.clearThumbCache()
+      this.hydrateThumbCache()
       this.cachedSession = session
     }
     if (!session) {
@@ -122,9 +138,9 @@ Page({
 
   /** 前台点击和后台预取共用一个下载槽，避免冷启动时挤满相框的缩略图队列。 */
   async loadThumb(session, item) {
-    const key = thumbCacheKey(item.id, item)
+    const key = thumbCacheKey(session, item)
     const current = () => !this.pageHidden && session === workspace.current() &&
-      this.data.pictures.some((picture) => thumbCacheKey(picture.id, picture) === key)
+      this.data.pictures.some((picture) => thumbCacheKey(session, picture) === key)
     const start = Date.now()
     let thumb
     try {
@@ -164,14 +180,14 @@ Page({
 
   async prefetchThumbs() {
     const session = workspace.current()
-    if (this.prefetchRunning || !session || this.pageHidden || this.data.previewLoading || this.data.busy) return
+    if (this.prefetchRunning || !session || this.pageHidden || this.data.previewLoading || this.data.busy || this.pendingThumbId) return
     if (session.link.kind !== "wifi" && !session.lanSession) return
     this.prefetchRunning = true
     try {
       for (const item of this.data.pictures) {
         if (this.thumbInFlight) await this.thumbInFlight.catch(() => {})
-        if (this.pageHidden || this.data.previewLoading || this.data.busy || session !== workspace.current()) break
-        const key = thumbCacheKey(item.id, item)
+        if (this.pageHidden || this.data.previewLoading || this.pendingThumbId || this.data.busy || session !== workspace.current()) break
+        const key = thumbCacheKey(session, item)
         if (this.thumbCache && this.thumbCache.has(key)) continue
         try {
           await this.fetchThumb(session, item)
@@ -205,19 +221,40 @@ Page({
   onUnload() {
     this.onHide()
     this.resetDragState()
-    this.clearThumbCache()
+    this.thumbPath = ""
+  },
+
+  hydrateThumbCache() {
+    if (!this.thumbCache) this.thumbCache = loadThumbIndex()
+    this.thumbPath = ""
   },
 
   clearThumbCache() {
     if (this.thumbCache) {
       for (const path of this.thumbCache.values()) removeFile(path)
       this.thumbCache.clear()
+      saveThumbIndex(this.thumbCache)
     }
     this.thumbPath = ""
   },
 
+  pruneThumbCache(session, pictures) {
+    if (!this.thumbCache || !session) return
+    const prefix = `${sessionScope(session)}::`
+    const valid = new Set(pictures.map((item) => thumbCacheKey(session, item)))
+    let changed = false
+    for (const [key, path] of this.thumbCache.entries()) {
+      if (key.startsWith(prefix) && !valid.has(key)) {
+        this.thumbCache.delete(key)
+        removeFile(path)
+        changed = true
+      }
+    }
+    if (changed) saveThumbIndex(this.thumbCache)
+  },
+
   saveThumbCache(key, path) {
-    if (!this.thumbCache) this.thumbCache = new Map()
+    if (!this.thumbCache) this.hydrateThumbCache()
     const previous = this.thumbCache.get(key)
     if (previous && previous !== path) removeFile(previous)
     this.thumbCache.delete(key)
@@ -228,6 +265,7 @@ Page({
       this.thumbCache.delete(oldestKey)
       if (oldestPath && oldestPath !== this.thumbPath) removeFile(oldestPath)
     }
+    saveThumbIndex(this.thumbCache)
   },
 
   noop() {},
@@ -391,13 +429,19 @@ Page({
     this.setData({ busy: true, error: "" })
     try {
       if (session.link.kind === "bluetooth") {
-        if (session.lanSession) {
+        let lan = session.lanSession
+        if (!retrying) {
+          lan = await session.transport(true).catch(() => null)
+          if (this.loadingSession !== session) return
+        }
+        if (lan) {
           try {
-            await this.refreshWifi(session.lanSession, session)
-            session.setWifiWarmState("ready", session.lanSession.link.host)
+            await this.refreshWifi(lan, session)
+            session.setWifiWarmState("ready", lan.link.host)
             return
           } catch {
             session.lanSession = null
+            session.lastLanOkAt = 0
             session.setWifiWarmState("idle")
           }
         }
@@ -425,7 +469,7 @@ Page({
     ])
     if (owner !== workspace.current()) return
     const pictures = page.pictures.map((picture) => present(picture, this.data.source))
-    if (!pictures.length) this.clearThumbCache()
+    this.pruneThumbCache(owner, pictures)
     const current = pictures.find((item) => item.id === this.data.selected)
     this.setData({
       sd: storage.sd,
@@ -445,7 +489,7 @@ Page({
     const page = await session.pictures(this.data.source)
     if (session !== workspace.current()) return
     const pictures = page.pictures.map((picture) => present(picture, this.data.source))
-    if (!pictures.length) this.clearThumbCache()
+    this.pruneThumbCache(session, pictures)
     const current = pictures.find((item) => item.id === this.data.selected)
     this.setData({
       pictures,
@@ -485,14 +529,22 @@ Page({
     if (!picture) return
     const request = ++this.previewRequest
     if (this.data.selected === id) {
+      this.pendingThumbId = ""
       this.setData({ selected: "", preview: "", previewLoading: false, previewError: "", rule: null, error: "" })
       this.prefetchThumbs()
       return
     }
-    const key = thumbCacheKey(id, picture)
+    const key = thumbCacheKey(session, picture)
     const current = () => this.previewRequest === request && !this.pageHidden && session === workspace.current()
     const cached = () => this.thumbCache && this.thumbCache.get(key)
-    this.setData({ selected: id, rule: picture.rule, preview: cached() || "", previewLoading: !cached(), previewError: "", error: "" })
+    const hitPath = cached()
+    this.pendingThumbId = hitPath ? "" : id
+    this.previewStartAt = Date.now()
+    this.setData({ selected: id, rule: picture.rule, preview: hitPath || "", previewLoading: !hitPath, previewError: "", error: "" })
+    if (hitPath) {
+      console.log("[thumb] cache-hit", id)
+      return
+    }
     try {
       // 连续切图时只让最后选中的照片发起下一次下载。已在预取的照片直接复用结果。
       if (!cached() && this.thumbInFlight) await this.thumbInFlight.catch(() => {})
@@ -505,8 +557,48 @@ Page({
     } catch (error) {
       if (current()) this.setData({ preview: "", previewLoading: false, previewError: error.message || "预览加载失败" })
     } finally {
+      if (this.previewRequest === request) this.pendingThumbId = ""
       if (current()) this.prefetchThumbs()
     }
+  },
+
+  onPreviewLoad() {
+    if (this.data.selected && this.previewStartAt) {
+      console.log("[thumb] image-load", this.data.selected, `${Date.now() - this.previewStartAt}ms`)
+      this.previewStartAt = 0
+    }
+  },
+
+  async onPreviewError() {
+    const session = workspace.current()
+    const id = this.data.selected
+    const picture = this.data.pictures.find((item) => item.id === id)
+    if (!session || !picture) return
+    const key = thumbCacheKey(session, picture)
+    if (this.thumbCache && this.thumbCache.has(key)) {
+      const broken = this.thumbCache.get(key)
+      this.thumbCache.delete(key)
+      removeFile(broken)
+      saveThumbIndex(this.thumbCache)
+      const request = ++this.previewRequest
+      this.pendingThumbId = id
+      this.setData({ preview: "", previewLoading: true, previewError: "" })
+      try {
+        const path = await this.fetchThumb(session, picture)
+        if (this.previewRequest === request && !this.pageHidden && session === workspace.current() && path) {
+          this.thumbPath = path
+          this.setData({ preview: path, previewLoading: false })
+        }
+      } catch (error) {
+        if (this.previewRequest === request) {
+          this.setData({ preview: "", previewLoading: false, previewError: error.message || "预览加载失败" })
+        }
+      } finally {
+        if (this.previewRequest === request) this.pendingThumbId = ""
+      }
+      return
+    }
+    this.setData({ preview: "", previewLoading: false, previewError: "预览图片渲染失败" })
   },
 
   togglePhoto(event) {
@@ -571,14 +663,17 @@ Page({
     try {
       const removedId = this.data.selected
       await session.remove(this.data.source, removedId)
-      if (this.thumbCache) {
-        const prefix = `${removedId}:`
+      if (this.thumbCache && session) {
+        const prefix = `${sessionScope(session)}::${removedId}::`
+        let changed = false
         for (const [key, path] of this.thumbCache.entries()) {
           if (key.startsWith(prefix)) {
             this.thumbCache.delete(key)
             removeFile(path)
+            changed = true
           }
         }
+        if (changed) saveThumbIndex(this.thumbCache)
       }
       this.thumbPath = ""
       this.setData({ selected: "", preview: "", previewLoading: false })

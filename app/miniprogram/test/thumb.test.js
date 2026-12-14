@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict")
 const zlib = require("node:zlib")
 const { deflateZlib, inflateZlib } = require("../miniprogram/frame/zlib")
-const { bmpFromThumb } = require("../miniprogram/frame/thumb")
+const { bmpFromThumb, loadThumbIndex, saveThumbIndex } = require("../miniprogram/frame/thumb")
 const { FrameSession } = require("../miniprogram/frame/session")
 const { encode, encodeThumbLth2, appendThumbTrailer, stripThumbTrailer, PANEL_WIDTH, PANEL_HEIGHT } = require("../miniprogram/frame/dither")
 
@@ -205,11 +205,107 @@ async function testSessionLanFastPath() {
   console.log("session LAN fast-path & BLE trailer strip ok")
 }
 
+async function testLanIdleAlignmentAndThumbIndex() {
+  let probeStatusCalls = 0
+  let thumbCalls = 0
+  let failProbe = true
+  const bleSession = new FrameSession({
+    kind: "bluetooth",
+    host: "127.0.0.1",
+    deviceId: "38:44:be:cf:25:8a",
+    async request() { throw new Error("unexpected ble") },
+  })
+  assert.equal(bleSession.lanIdleWindowMs(), 6000)
+  bleSession.lastStatus = { wifi_idle_ms: 0 }
+  assert.equal(bleSession.lanIdleWindowMs(), 25000)
+  bleSession.lastStatus = { wifi_idle_ms: 10000 }
+  assert.equal(bleSession.lanIdleWindowMs(), 8200)
+  bleSession.lastStatus = { wifi_idle_ms: 3000 }
+  assert.equal(bleSession.lanIdleWindowMs(), 1200)
+
+  const staleLan = new FrameSession({
+    kind: "wifi",
+    host: "192.168.1.103",
+    port: 8080,
+    async request(method, path) {
+      if (path === "/ota/status") {
+        probeStatusCalls += 1
+        if (failProbe) throw new Error("timeout")
+        return { status: 200, body: Buffer.from(JSON.stringify({ id: "38:44:be:cf:25:88", wifi_idle_ms: 10000 })) }
+      }
+      if (path === "/frame/thumb") {
+        thumbCalls += 1
+        return { status: 200, body: new Uint8Array([9, 8, 7]) }
+      }
+      throw new Error(`unexpected ${method} ${path}`)
+    },
+  })
+  const freshLan = new FrameSession({
+    kind: "wifi",
+    host: "192.168.1.103",
+    port: 8080,
+    async request(method, path) {
+      if (path === "/frame/thumb") {
+        thumbCalls += 1
+        return { status: 200, body: new Uint8Array([1, 2, 3]) }
+      }
+      throw new Error(`unexpected ${method} ${path}`)
+    },
+  })
+  bleSession.identity = "38:44:be:cf:25:88"
+  bleSession.lanSession = staleLan
+  bleSession.lastLanOkAt = Date.now() - 2000 // > 1200ms protect window
+  let woke = 0
+  bleSession.prepareWifi = async () => {
+    woke += 1
+    bleSession.lanSession = freshLan
+    bleSession.lastLanOkAt = Date.now()
+    return freshLan
+  }
+  const res1 = await bleSession.thumbnail("sd", "x.bin", 2, "lth2")
+  assert.equal(probeStatusCalls, 1)
+  assert.equal(woke, 1)
+  assert.equal(thumbCalls, 1)
+  assert.deepEqual(Array.from(res1.data), [1, 2, 3])
+
+  // 若快速探活成功，应直接复用原 lanSession 而无需唤醒
+  failProbe = false
+  bleSession.lanSession = staleLan
+  bleSession.lastLanOkAt = Date.now() - 2000
+  const res2 = await bleSession.thumbnail("sd", "y.bin", 2, "lth2")
+  assert.equal(probeStatusCalls, 2)
+  assert.equal(woke, 1)
+  assert.equal(thumbCalls, 2)
+  assert.deepEqual(Array.from(res2.data), [9, 8, 7])
+
+  // 验证缩略图索引持久化及失效文件剔除
+  const store = {}
+  const prevWx = global.wx
+  global.wx = {
+    getStorageSync: (k) => store[k],
+    setStorageSync: (k, v) => { store[k] = v },
+    getFileSystemManager: () => ({
+      accessSync(p) { if (!String(p).includes("good")) throw new Error("ENOENT") },
+    }),
+  }
+  try {
+    const idx = new Map([["dev::a.bin::1", "/tmp/good-a.bmp"], ["dev::b.bin::1", "/tmp/missing-b.bmp"]])
+    saveThumbIndex(idx)
+    const loaded = loadThumbIndex()
+    assert.equal(loaded.size, 1)
+    assert.equal(loaded.get("dev::a.bin::1"), "/tmp/good-a.bmp")
+  } finally {
+    global.wx = prevWx
+  }
+  console.log("lan idle alignment & persistent thumb index ok")
+}
+
 async function main() {
   testZlibInflateVariants()
   testLth2MatchesLth1AndRawAs8BitBmp()
   testBinEmbeddedTrailerRoundTrip()
   await testSessionLanFastPath()
+  await testLanIdleAlignmentAndThumbIndex()
 }
 
 main().catch((err) => {

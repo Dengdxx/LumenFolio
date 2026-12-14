@@ -41,7 +41,7 @@ function simBaseUrl() {
   return String(wx.getStorageSync && wx.getStorageSync("lumenfolio-sim-url") || "").replace(/\/+$/, "")
 }
 
-async function gattRequest(action, session = "", body, timeout = 28000) {
+async function gattRequest(action, session = "", body, timeout = 35000) {
   const result = await wifiRequest("POST", `http://127.0.0.1:17863/${action}`, {
     headers: { "X-Lumen-Gatt": "1", "X-Lumen-Session": session }, body, timeout,
   }).catch(() => { throw new Error("蓝牙桥无响应，请检查电脑上的 frame-ble.py") })
@@ -112,11 +112,16 @@ function delay(ms) {
 class Mutex {
   constructor() {
     this.tail = Promise.resolve()
+    this.pending = 0
   }
 
   run(action) {
+    this.pending += 1
     const run = this.tail.then(action, action)
-    this.tail = run.then(() => {}, () => {})
+    this.tail = run.then(
+      () => { this.pending -= 1 },
+      () => { this.pending -= 1 },
+    )
     return run
   }
 }

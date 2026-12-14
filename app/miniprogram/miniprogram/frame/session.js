@@ -28,6 +28,7 @@ class FrameSession {
     this.previewBusy = 0
     this.onTransferState = null
     this.lastStatus = null
+    this.lastStatusAt = 0
     this.statusError = false
     this.statusPending = null
     this.wifiWarmState = link.kind === "wifi" ? "ready" : "idle"
@@ -41,6 +42,7 @@ class FrameSession {
 
   recordStatus(status) {
     this.lastStatus = status
+    this.lastStatusAt = Date.now()
     this.statusError = false
     this.notifyState()
     return status
@@ -197,17 +199,41 @@ class FrameSession {
     return this.prewarming
   }
 
+  /** 根据设备当前供电与省电档位计算可安全复用的局域网会话窗口，避免误用已休眠地址。 */
+  lanIdleWindowMs() {
+    const status = this.lastStatus
+    if (status && typeof status.wifi_idle_ms === "number") {
+      if (status.wifi_idle_ms === 0) return 25000
+      return Math.max(1200, status.wifi_idle_ms - 1800)
+    }
+    if (status && status.charge && status.charge !== "idle") return 25000
+    return 6000
+  }
+
   /** 只在发送前降级，已发送的请求由回执判定结果，禁止跨通道重复提交。 */
   async transport(preview = false) {
+    const reuseWindow = this.lanIdleWindowMs()
     if (this.link.kind === "wifi") {
-      if (!preview || Date.now() - this.lastLanOkAt >= 30000) {
-        await this.status(3500)
+      if (!preview || Date.now() - this.lastLanOkAt >= reuseWindow) {
+        await this.status(preview ? 1500 : 3500)
         this.lastLanOkAt = Date.now()
       }
       return this
     }
-    if (preview && this.lanSession && Date.now() - this.lastLanOkAt < 30000) {
-      return this.lanSession
+    if (preview && this.lanSession) {
+      if (Date.now() - this.lastLanOkAt < reuseWindow) return this.lanSession
+      try {
+        const status = await this.lanSession.status(1000)
+        if (!this.identity || status.identity === this.identity) {
+          this.lastLanOkAt = Date.now()
+          this.recordStatus(status)
+          this.setWifiWarmState("ready", this.lanSession.link.host)
+          return this.lanSession
+        }
+      } catch {}
+      this.lanSession = null
+      this.lastLanOkAt = 0
+      this.setWifiWarmState("idle")
     }
     if (!this.preparing) this.preparing = this.prepareWifi().finally(() => { this.preparing = null })
     try {
@@ -301,14 +327,14 @@ class FrameSession {
       let transport = await this.transport(true)
       let response
       try {
-        response = await transport.link.request("GET", "/frame/thumb", { query, timeout: 60000 })
+        response = await transport.link.request("GET", "/frame/thumb", { query, timeout: 15000 })
       } catch (error) {
         if (transport !== this.lanSession) throw error
         this.lanSession = null
         this.lastLanOkAt = 0
         this.setWifiWarmState("idle")
         transport = await this.transport(true)
-        response = await transport.link.request("GET", "/frame/thumb", { query, timeout: 60000 })
+        response = await transport.link.request("GET", "/frame/thumb", { query, timeout: 15000 })
       }
       this.lastLanOkAt = Date.now()
       if (response.status !== 200) throw fail(response.status, response.body, "这张图片暂时没有缩略图")

@@ -22,9 +22,42 @@ class FrameBridge:
         self.last_use = 0
         self.devices = {}
 
-    async def scan(self):
-        found = await BleakScanner.discover(timeout=6, service_uuids=[SERVICE])
-        self.devices = {item.address.lower(): item for item in found}
+    async def scan(self, target_address=None):
+        found = dict(self.devices)
+        if target_address and target_address in found:
+            return [{'deviceId': target_address, 'name': 'LumenFolio (Windows BLE)'}]
+
+        discovered = {}
+        first_seen = asyncio.Event()
+        target_seen = asyncio.Event()
+
+        def on_detect(device, adv):
+            addr = device.address.lower()
+            uuids = [u.lower() for u in (adv.service_uuids or [])]
+            if SERVICE not in uuids and addr != target_address:
+                return
+            discovered[addr] = device
+            if not first_seen.is_set():
+                first_seen.set()
+            if target_address and addr == target_address and not target_seen.is_set():
+                target_seen.set()
+
+        # Windows WinRT 下在回调内按 SERVICE 过滤，避免构造函数 UUID 过滤漏掉广播包；发现后立即停止扫描。
+        # 电池 1 秒广播下 Windows 偶现 7–8 秒空窗，给 10 秒上限兜底。
+        async with BleakScanner(detection_callback=on_detect):
+            if target_address:
+                try:
+                    await asyncio.wait_for(target_seen.wait(), timeout=10.0)
+                except asyncio.TimeoutError:
+                    pass
+            else:
+                try:
+                    await asyncio.wait_for(first_seen.wait(), timeout=10.0)
+                    await asyncio.sleep(0.45)
+                except asyncio.TimeoutError:
+                    pass
+
+        self.devices = discovered
         addresses = set(self.devices)
         if self.client and self.client.is_connected:
             addresses.add(self.client.address.lower())
@@ -41,19 +74,20 @@ class FrameBridge:
         if not self.client or not self.client.is_connected or self.client.address.lower() != address:
             await self.close()
             if address not in self.devices:
-                await self.scan()
+                await self.scan(target_address=address)
             device = self.devices.get(address)
             if not device:
                 raise ValueError('未发现相框，请长按重刷键两秒再连接')
-            self.client = BleakClient(device, pair=True, timeout=16)
+            # 电池浅睡下先尝试非配对会白耗 9 秒超时；直接按配对会话建连更稳更快。
+            self.client = BleakClient(device, pair=True, timeout=15)
             try:
                 await self.client.connect()
                 service = self.client.services.get_service(SERVICE)
                 if not service or not service.get_characteristic(WRITE) or not service.get_characteristic(READ):
                     raise ValueError('相框 GATT 服务不完整')
             except BaseException:
-                self.devices.clear()
                 await self.close()
+                self.devices.clear()
                 raise
         self.session = secrets.token_hex(16)
         return {'session': self.session, 'mtu': self.client.mtu_size}
@@ -103,7 +137,7 @@ class Handler(BaseHTTPRequestHandler):
         future = asyncio.run_coroutine_threadsafe(
             bridge.request(self.path, self.headers.get('X-Lumen-Session'), data), loop)
         try:
-            result = future.result(timeout=26)
+            result = future.result(timeout=32)
             status = 200
         except Exception as exc:
             future.cancel()
