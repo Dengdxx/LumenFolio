@@ -371,8 +371,22 @@ int on_gap_event(ble_gap_event *event, void *)
     case BLE_GAP_EVENT_ENC_CHANGE:
         if (event->enc_change.status == 0) {
             led_event_post(LED_EV_BLE_CONNECTED, 0);
+        } else {
+            ESP_LOGW(kTag, "BLE 加密失败（%d），断开异常链路", event->enc_change.status);
+            ble_gap_terminate(event->enc_change.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         }
         break;
+    case BLE_GAP_EVENT_REPEAT_PAIRING: {
+        // 仅物理配对窗开启时允许覆盖旧绑定，保证常态下白名单与密钥安全。
+        if (esp_timer_get_time() < s_window_until_us) {
+            ble_gap_conn_desc desc = {};
+            if (ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc) == 0) {
+                ble_store_util_delete_peer(&desc.peer_id_addr);
+            }
+            return BLE_GAP_REPEAT_PAIRING_RETRY;
+        }
+        return BLE_GAP_REPEAT_PAIRING_IGNORE;
+    }
     case BLE_GAP_EVENT_DISCONNECT: {
         close_socket();
         s_conn = BLE_HS_CONN_HANDLE_NONE;
