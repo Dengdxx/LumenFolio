@@ -67,6 +67,7 @@ Page({
 
   showSession(session) {
     if (this.cachedSession !== session) {
+      this.cancelPrefetch()
       this.previewRequest += 1
       this.setData({ pictures: [], sd: "", next: "" })
       this.hydrateThumbCache()
@@ -136,19 +137,19 @@ Page({
   },
 
   /** 前台点击和后台预取共用一个下载槽，避免冷启动时挤满相框的缩略图队列。 */
-  async loadThumb(session, item) {
+  async loadThumb(session, item, signal) {
     const key = thumbCacheKey(session, item)
-    const current = () => !this.pageHidden && session === workspace.current() &&
+    const current = () => !(signal && signal.aborted) && !this.pageHidden && session === workspace.current() &&
       this.data.pictures.some((picture) => thumbCacheKey(session, picture) === key)
     const start = Date.now()
     let thumb
     try {
-      thumb = await session.thumbnail(this.data.source, item.id, 2, "lth2")
+      thumb = await session.thumbnail(this.data.source, item.id, 2, "lth2", signal)
     } catch (error) {
       if (error.status !== 429 || !current()) throw error
       await new Promise((resolve) => setTimeout(resolve, 180))
       if (!current()) return
-      thumb = await session.thumbnail(this.data.source, item.id, 2, "lth2")
+      thumb = await session.thumbnail(this.data.source, item.id, 2, "lth2", signal)
     }
     if (!current()) return
     const received = Date.now()
@@ -167,14 +168,22 @@ Page({
     return path
   },
 
-  async fetchThumb(session, item) {
-    const task = this.loadThumb(session, item)
+  async fetchThumb(session, item, signal) {
+    const task = this.loadThumb(session, item, signal)
     this.thumbInFlight = task
     try {
       return await task
     } finally {
       if (this.thumbInFlight === task) this.thumbInFlight = null
     }
+  },
+
+  /** 只取消后台缩略图 GET。同一张图保留在途请求供点击复用。 */
+  cancelPrefetch(exceptId) {
+    const signal = this.prefetchSignal
+    if (!signal || signal.id === exceptId || signal.aborted) return
+    signal.aborted = true
+    if (signal.cancel) signal.cancel()
   },
 
   async prefetchThumbs() {
@@ -188,11 +197,16 @@ Page({
         if (this.pageHidden || this.data.previewLoading || this.data.busy || session !== workspace.current()) break
         const key = thumbCacheKey(session, item)
         if (this.thumbCache && this.thumbCache.has(key)) continue
+        const signal = { id: item.id, aborted: false }
+        this.prefetchSignal = signal
         try {
-          await this.fetchThumb(session, item)
+          await this.fetchThumb(session, item, signal)
         } catch (error) {
+          if (error.cancelled) break
           console.warn("[thumb] prefetch", item.id, error.message)
           if (!error.status || error.status >= 500) break
+        } finally {
+          this.prefetchSignal = null
         }
       }
     } finally {
@@ -210,6 +224,7 @@ Page({
 
   onHide() {
     this.pageHidden = true
+    this.cancelPrefetch()
     this.previewRequest += 1
     this.previewStartAt = 0
     if (this.unsubscribe) {
@@ -546,6 +561,7 @@ Page({
       return
     }
     try {
+      this.cancelPrefetch(id)
       // 连续切图时只让最后选中的照片发起下一次下载。已在预取的照片直接复用结果。
       if (!cached() && this.thumbInFlight) await this.thumbInFlight.catch(() => {})
       if (!current()) return
@@ -588,6 +604,7 @@ Page({
       const request = ++this.previewRequest
       this.setData({ preview: "", previewLoading: true, previewError: "" })
       try {
+        this.cancelPrefetch(id)
         if (this.thumbInFlight) await this.thumbInFlight.catch(() => {})
         if (this.previewRequest !== request || this.pageHidden || session !== workspace.current()) return
         const path = this.thumbCache.get(key) || await this.fetchThumb(session, picture)

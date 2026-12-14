@@ -350,7 +350,7 @@ class FrameSession {
     return { pictures: page.frames || [], next: page.next || "" }
   }
 
-  async thumbnail(source, id, scale = 10, format = "") {
+  async thumbnail(source, id, scale = 10, format = "", signal) {
     const query = { source, id }
     if (scale !== 10) query.scale = String(scale)
     if (format) query.format = format
@@ -359,14 +359,14 @@ class FrameSession {
       let transport = await this.transport(true)
       let response
       try {
-        response = await transport.link.request("GET", "/frame/thumb", { query, timeout: 15000 })
+        response = await transport.link.request("GET", "/frame/thumb", { query, timeout: 15000, signal })
       } catch (error) {
-        if (this.closed || transport !== this.lanSession) throw error
+        if (error.cancelled || this.closed || transport !== this.lanSession) throw error
         this.lanSession = null
         this.lastLanOkAt = 0
         this.setWifiWarmState("idle")
         transport = await this.transport(true)
-        response = await transport.link.request("GET", "/frame/thumb", { query, timeout: 15000 })
+        response = await transport.link.request("GET", "/frame/thumb", { query, timeout: 15000, signal })
       }
       this.lastLanOkAt = Date.now()
       if (response.status !== 200) throw fail(response.status, response.body, "这张图片暂时没有缩略图")

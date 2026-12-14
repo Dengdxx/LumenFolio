@@ -300,6 +300,34 @@ async function testLanIdleAlignmentAndThumbIndex() {
   console.log("lan idle alignment & persistent thumb index ok")
 }
 
+async function testCancelPrefetchPreservesLan() {
+  const previousWx = global.wx
+  let attempts = 0
+  const signal = { aborted: false }
+  global.wx = {
+    request({ fail, complete }) {
+      attempts += 1
+      return { abort() { fail({ errMsg: "request:fail abort" }); complete() } }
+    },
+  }
+  try {
+    const session = new FrameSession({ kind: "bluetooth" })
+    const lan = FrameSession.wifi("192.168.1.103")
+    session.lanSession = lan
+    session.lastLanOkAt = Date.now()
+    const task = session.thumbnail("sd", "a.bin", 2, "lth2", signal)
+    await Promise.resolve()
+    signal.aborted = true
+    signal.cancel()
+    await assert.rejects(task, { cancelled: true })
+    assert.equal(attempts, 1)
+    assert.equal(session.lanSession, lan)
+    assert.equal(session.previewBusy, 0)
+  } finally {
+    global.wx = previousWx
+  }
+}
+
 async function testPreviewAfterBridgeLoss() {
   const previousWx = global.wx
   const id = "38:44:be:cf:25:88"
@@ -371,6 +399,7 @@ async function main() {
   testBinEmbeddedTrailerRoundTrip()
   await testSessionLanFastPath()
   await testPreviewAfterBridgeLoss()
+  await testCancelPrefetchPreservesLan()
   await testLanIdleAlignmentAndThumbIndex()
 }
 

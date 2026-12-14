@@ -104,8 +104,8 @@ function withTimeout(promise, ms, message) {
   )
 }
 
-function cancelError() {
-  const error = new Error("已取消上传")
+function cancelError(message = "已取消上传") {
+  const error = new Error(message)
   error.cancelled = true
   return error
 }
@@ -558,6 +558,8 @@ class FrameLink {
 }
 
 function wifiRequest(method, url, options) {
+  const signal = options.signal
+  if (signal && signal.aborted) return Promise.reject(cancelError("已取消请求"))
   return new Promise((resolve, reject) => {
     const task = wx.request({
       url,
@@ -572,8 +574,10 @@ function wifiRequest(method, url, options) {
         headers: result.header || {},
         body: result.data instanceof ArrayBuffer ? result.data : textBytes(JSON.stringify(result.data || "")),
       }),
-      fail: (error) => reject(new Error(error.errMsg || "无法连接相框")),
+      fail: (error) => reject(signal && signal.aborted ? cancelError("已取消请求") : new Error(error.errMsg || "无法连接相框")),
+      complete: () => { if (signal) signal.cancel = null },
     })
+    if (signal && task && task.abort) signal.cancel = () => task.abort()
     if (options.onUpload && task && task.onProgressUpdate) {
       task.onProgressUpdate((event) => options.onUpload(event.totalBytesSent, event.totalBytesExpectedToSend))
     }
