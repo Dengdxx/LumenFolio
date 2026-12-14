@@ -288,13 +288,30 @@ Page({
 
   confirmFormatSd() {
     const session = workspace.current()
-    if (!session || !this.data.sdMounted || this.data.sdBusy || this.data.busy || this.data.wifiBusy) return
+    if (!session || this.data.sdBusy) return
+    if (this.data.busy || this.data.wifiBusy) {
+      wx.showToast({ title: "请等待当前操作完成后再试", icon: "none" })
+      return
+    }
+    if (!this.data.sdMounted) {
+      this.loadStorage()
+      wx.showToast({ title: "未检测到 SD 卡，正在刷新状态", icon: "none" })
+      return
+    }
     wx.showModal({
       title: "格式化 SD 卡",
-      content: "将永久删除 SD 卡内的全部照片、小组件、轮播顺序与天气配置缓存，且无法恢复，确定继续吗？",
-      confirmText: "确认格式化",
-      confirmColor: "#D94F3D",
-      success: (result) => { if (result.confirm) this.formatSd() },
+      content: "将清空 SD 卡内的全部照片、小组件、轮播顺序和天气配置，是否继续？",
+      confirmText: "继续",
+      success: (first) => {
+        if (!first.confirm) return
+        wx.showModal({
+          title: "再次确认格式化",
+          content: "警告：所有文件将被永久删除且无法恢复，确定立即格式化 SD 卡吗？",
+          confirmText: "确认清空",
+          confirmColor: "#D94F3D",
+          success: (second) => { if (second.confirm) this.formatSd() },
+        })
+      },
     })
   },
 
