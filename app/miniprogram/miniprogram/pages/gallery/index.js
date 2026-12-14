@@ -68,7 +68,6 @@ Page({
   showSession(session) {
     if (this.cachedSession !== session) {
       this.previewRequest += 1
-      this.pendingThumbId = ""
       this.setData({ pictures: [], sd: "", next: "" })
       this.hydrateThumbCache()
       this.cachedSession = session
@@ -180,13 +179,13 @@ Page({
 
   async prefetchThumbs() {
     const session = workspace.current()
-    if (this.prefetchRunning || !session || this.pageHidden || this.data.previewLoading || this.data.busy || this.pendingThumbId) return
+    if (this.prefetchRunning || !session || this.pageHidden || this.data.previewLoading || this.data.busy) return
     if (session.link.kind !== "wifi" && !session.lanSession) return
     this.prefetchRunning = true
     try {
       for (const item of this.data.pictures) {
         if (this.thumbInFlight) await this.thumbInFlight.catch(() => {})
-        if (this.pageHidden || this.data.previewLoading || this.pendingThumbId || this.data.busy || session !== workspace.current()) break
+        if (this.pageHidden || this.data.previewLoading || this.data.busy || session !== workspace.current()) break
         const key = thumbCacheKey(session, item)
         if (this.thumbCache && this.thumbCache.has(key)) continue
         try {
@@ -212,6 +211,7 @@ Page({
   onHide() {
     this.pageHidden = true
     this.previewRequest += 1
+    this.previewStartAt = 0
     if (this.unsubscribe) {
       this.unsubscribe()
       this.unsubscribe = null
@@ -469,7 +469,7 @@ Page({
     ])
     if (owner !== workspace.current()) return
     const pictures = page.pictures.map((picture) => present(picture, this.data.source))
-    this.pruneThumbCache(owner, pictures)
+    if (!page.next) this.pruneThumbCache(owner, pictures)
     const current = pictures.find((item) => item.id === this.data.selected)
     this.setData({
       sd: storage.sd,
@@ -489,7 +489,7 @@ Page({
     const page = await session.pictures(this.data.source)
     if (session !== workspace.current()) return
     const pictures = page.pictures.map((picture) => present(picture, this.data.source))
-    this.pruneThumbCache(session, pictures)
+    if (!page.next) this.pruneThumbCache(session, pictures)
     const current = pictures.find((item) => item.id === this.data.selected)
     this.setData({
       pictures,
@@ -529,7 +529,6 @@ Page({
     if (!picture) return
     const request = ++this.previewRequest
     if (this.data.selected === id) {
-      this.pendingThumbId = ""
       this.setData({ selected: "", preview: "", previewLoading: false, previewError: "", rule: null, error: "" })
       this.prefetchThumbs()
       return
@@ -538,11 +537,12 @@ Page({
     const current = () => this.previewRequest === request && !this.pageHidden && session === workspace.current()
     const cached = () => this.thumbCache && this.thumbCache.get(key)
     const hitPath = cached()
-    this.pendingThumbId = hitPath ? "" : id
     this.previewStartAt = Date.now()
+    this.previewRetried = false
     this.setData({ selected: id, rule: picture.rule, preview: hitPath || "", previewLoading: !hitPath, previewError: "", error: "" })
     if (hitPath) {
       console.log("[thumb] cache-hit", id)
+      this.prefetchThumbs()
       return
     }
     try {
@@ -552,24 +552,24 @@ Page({
       const path = cached() || await this.fetchThumb(session, picture)
       if (!current() || !path) return
       this.thumbPath = path
-      this.saveThumbCache(key, path)
       this.setData({ preview: path, previewLoading: false })
     } catch (error) {
       if (current()) this.setData({ preview: "", previewLoading: false, previewError: error.message || "预览加载失败" })
     } finally {
-      if (this.previewRequest === request) this.pendingThumbId = ""
       if (current()) this.prefetchThumbs()
     }
   },
 
-  onPreviewLoad() {
+  onPreviewLoad(event) {
+    if (this.pageHidden || event.currentTarget.dataset.path !== this.data.preview) return
     if (this.data.selected && this.previewStartAt) {
       console.log("[thumb] image-load", this.data.selected, `${Date.now() - this.previewStartAt}ms`)
       this.previewStartAt = 0
     }
   },
 
-  async onPreviewError() {
+  async onPreviewError(event) {
+    if (this.pageHidden || event.currentTarget.dataset.path !== this.data.preview) return
     const session = workspace.current()
     const id = this.data.selected
     const picture = this.data.pictures.find((item) => item.id === id)
@@ -580,11 +580,17 @@ Page({
       this.thumbCache.delete(key)
       removeFile(broken)
       saveThumbIndex(this.thumbCache)
+      if (this.previewRetried) {
+        this.setData({ preview: "", previewLoading: false, previewError: "预览图片渲染失败" })
+        return
+      }
+      this.previewRetried = true
       const request = ++this.previewRequest
-      this.pendingThumbId = id
       this.setData({ preview: "", previewLoading: true, previewError: "" })
       try {
-        const path = await this.fetchThumb(session, picture)
+        if (this.thumbInFlight) await this.thumbInFlight.catch(() => {})
+        if (this.previewRequest !== request || this.pageHidden || session !== workspace.current()) return
+        const path = this.thumbCache.get(key) || await this.fetchThumb(session, picture)
         if (this.previewRequest === request && !this.pageHidden && session === workspace.current() && path) {
           this.thumbPath = path
           this.setData({ preview: path, previewLoading: false })
@@ -594,7 +600,7 @@ Page({
           this.setData({ preview: "", previewLoading: false, previewError: error.message || "预览加载失败" })
         }
       } finally {
-        if (this.previewRequest === request) this.pendingThumbId = ""
+        if (this.previewRequest === request) this.prefetchThumbs()
       }
       return
     }

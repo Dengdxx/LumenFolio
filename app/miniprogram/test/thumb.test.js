@@ -300,7 +300,33 @@ async function testLanIdleAlignmentAndThumbIndex() {
   console.log("lan idle alignment & persistent thumb index ok")
 }
 
+function testColdLaunchKeepsIndexedThumbs() {
+  const previousWx = global.wx
+  const previousApp = global.App
+  const removed = []
+  const root = "wxfile://usr"
+  let app
+  global.App = (definition) => { app = definition }
+  global.wx = {
+    env: { USER_DATA_PATH: root },
+    getStorageSync: () => [{ key: "frame::a.bin::1", path: `${root}/frame-thumb-1-1.bmp` }],
+    getFileSystemManager: () => ({
+      readdir: ({ success }) => success({ files: ["frame-thumb-1-1.bmp", "frame-thumb-1-2.bmp", "unrelated.bmp"] }),
+      unlink: ({ filePath }) => removed.push(filePath),
+    }),
+  }
+  try {
+    require("../miniprogram/app")
+    app.onLaunch()
+    assert.deepEqual(removed, [`${root}/frame-thumb-1-2.bmp`])
+  } finally {
+    global.wx = previousWx
+    global.App = previousApp
+  }
+}
+
 async function main() {
+  testColdLaunchKeepsIndexedThumbs()
   testZlibInflateVariants()
   testLth2MatchesLth1AndRawAs8BitBmp()
   testBinEmbeddedTrailerRoundTrip()
