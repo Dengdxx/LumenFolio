@@ -26,6 +26,47 @@ const ADAPTER_TIMEOUT = 5000
 const CONNECT_TIMEOUT = 15000
 const DISCOVERY_TIMEOUT = 8000
 const MTU_TIMEOUT = 3000
+const SIM_DEFAULT_URL = "http://127.0.0.1:8080"
+
+function isDevtoolsSimulator() {
+  try {
+    return typeof wx !== "undefined" && Boolean(wx.getSystemInfoSync) &&
+      wx.getSystemInfoSync().platform === "devtools"
+  } catch {
+    return false
+  }
+}
+
+function simBaseUrl() {
+  try {
+    const saved = typeof wx !== "undefined" && wx.getStorageSync && wx.getStorageSync("lumenfolio-sim-url")
+    return String(saved || SIM_DEFAULT_URL).replace(/\/+$/, "")
+  } catch {
+    return SIM_DEFAULT_URL
+  }
+}
+
+function bluetoothIdFromBaseMac(mac) {
+  const parts = String(mac || "").trim().toLowerCase().split(":")
+  if (parts.length !== 6) return "38:44:be:cf:25:8a"
+  const last = Number.parseInt(parts[5], 16)
+  if (!Number.isFinite(last) || last > 253) return "38:44:be:cf:25:8a"
+  parts[5] = (last + 2).toString(16).padStart(2, "0")
+  return parts.join(":")
+}
+
+async function openBluetoothCentral() {
+  try {
+    await withTimeout(
+      promisify("openBluetoothAdapter", { mode: "central" }),
+      ADAPTER_TIMEOUT,
+      "打开手机蓝牙超时",
+    )
+  } catch (error) {
+    const msg = String((error && (error.errMsg || error.message)) || "")
+    if (!/already opened/i.test(msg)) throw error
+  }
+}
 
 function promisify(method, options) {
   return new Promise((resolve, reject) => {
@@ -117,6 +158,10 @@ class FrameLink {
     this.closed = true
     this.stopReader()
     if (this.kind !== "bluetooth" || !this.deviceId) return
+    if (isDevtoolsSimulator()) {
+      this.connected = false
+      return
+    }
     await promisify("closeBLEConnection", { deviceId: this.deviceId }).catch(() => {})
     this.connected = false
   }
@@ -153,13 +198,16 @@ class FrameLink {
 
   async ensureConnected() {
     if (this.closed) throw new Error("蓝牙会话已关闭")
-    if (this.connected && this.writeId) return
+    if (this.connected && (this.writeId || isDevtoolsSimulator())) return
+    if (isDevtoolsSimulator()) {
+      await wifiRequest("GET", `${simBaseUrl()}/ota/status`, { timeout: 2500 }).catch(() => {
+        throw new Error("未检测到本地仿真服务，请先运行 node app/miniprogram/scripts/frame-sim.js")
+      })
+      this.connected = true
+      return
+    }
     console.log("[ble] open adapter")
-    await withTimeout(
-      promisify("openBluetoothAdapter", { mode: "central" }),
-      ADAPTER_TIMEOUT,
-      "打开手机蓝牙超时",
-    )
+    await openBluetoothCentral()
     if (!this.onState) {
       this.onState = (result) => {
         if (result.deviceId === this.deviceId && !result.connected) this.connected = false
@@ -245,6 +293,9 @@ class FrameLink {
     if (options.signal && options.signal.aborted) throw cancelError()
     await this.ensureConnected()
     if (options.signal && options.signal.aborted) throw cancelError()
+    if (isDevtoolsSimulator()) {
+      return wifiRequest(method, `${simBaseUrl()}${requestPath(url)}`, options)
+    }
     // 请求串行执行，开始前还留在队列里的值只可能属于上一次已中断的读取。
     this.received.length = 0
     const body = options.body || new ArrayBuffer(0)
@@ -562,8 +613,20 @@ function watchFrames(onFound) {
     }
   }
   const ready = (async () => {
+    if (isDevtoolsSimulator()) {
+      const response = await wifiRequest("GET", `${simBaseUrl()}/ota/status`, { timeout: 2500 }).catch(() => {
+        throw new Error("未检测到本地仿真服务，请先运行 node app/miniprogram/scripts/frame-sim.js")
+      })
+      if (response.status !== 200) throw new Error(`本地仿真服务返回 HTTP ${response.status}`)
+      let id = ""
+      try {
+        id = JSON.parse(decodeText(response.body)).id || ""
+      } catch {}
+      deliver([{ name: "LumenFolio (本地仿真)", deviceId: bluetoothIdFromBaseMac(id) }])
+      return
+    }
     console.log("[ble] scan")
-    await promisify("openBluetoothAdapter", { mode: "central" })
+    await openBluetoothCentral()
     for (const service of [SERVICE, SERVICE.toLowerCase()]) {
       const found = await promisify("getConnectedBluetoothDevices", { services: [service] }).catch(() => ({ devices: [] }))
       deliver(found.devices)
