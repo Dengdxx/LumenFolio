@@ -121,6 +121,9 @@ void ble_power_test_request()
 void ble_power_test_boot()
 {
     using namespace lumenfolio::board;
+    esp_pm_sleep_cbs_register_config_t callbacks = {};
+    callbacks.exit_cb = record_sleep;
+    ESP_ERROR_CHECK(esp_pm_light_sleep_register_cbs(&callbacks));
     const auto reason = esp_reset_reason();
     if (reason == ESP_RST_POWERON) s_marker = 0;
     const bool keys = reason == ESP_RST_POWERON && !gpio_get_level(kKey1) && !gpio_get_level(kKey2);
@@ -130,9 +133,6 @@ void ble_power_test_boot()
     s_valid = false;
     s_ble = {};
     s_idle = {};
-    esp_pm_sleep_cbs_register_config_t callbacks = {};
-    callbacks.exit_cb = record_sleep;
-    ESP_ERROR_CHECK(esp_pm_light_sleep_register_cbs(&callbacks));
     esp_pm_config_t config = {};
     config.max_freq_mhz = 160;
     config.min_freq_mhz = 40;
@@ -187,4 +187,12 @@ void ble_power_test_report(char *buf, size_t size)
              s_slow.elapsed_us, s_slow.sleep_us, s_slow.cycles,
              s_idle.elapsed_us, s_idle.sleep_us, s_idle.cycles,
              s_ble.elapsed_us, s_ble.sleep_us, s_ble.cycles, s_valid);
+}
+
+void ble_power_live_report(char *buf, size_t size)
+{
+    // 运行中的任务会阻止双核同时进入浅睡，此处读累计值不会与退出回调并发。
+    const auto elapsed = esp_timer_get_time();
+    snprintf(buf, size, "elapsed_us=%" PRId64 " sleep_us=%" PRId64 " cycles=%u\n",
+             elapsed, s_total.sleep_us, s_total.cycles);
 }

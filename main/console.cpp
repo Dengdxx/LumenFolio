@@ -98,6 +98,8 @@ void console_execute(const char *line, char *buf, size_t size)
     } else if (same(cmd, "status")) {
         app_describe(buf, size);
 #ifdef LUMEN_BLE_POWER_TEST
+    } else if (same(cmd, "powerstats")) {
+        ble_power_live_report(buf, size);
     } else if (same(cmd, "bleresult")) {
         ble_power_test_report(buf, size);
 #endif

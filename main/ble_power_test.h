@@ -8,3 +8,5 @@ void ble_power_test_request();
 void ble_power_test_boot();
 /** @brief 输出最近一次测试的 RTC 统计，断电后失效。 */
 void ble_power_test_report(char *buf, size_t size);
+/** @brief 测试镜像下读取本次正常业务启动以来的累计浅睡时长与次数。 */
+void ble_power_live_report(char *buf, size_t size);
