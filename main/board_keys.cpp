@@ -1,5 +1,6 @@
 #include "board_keys.h"
 
+#include "app.h"
 #include "board_ble.h"
 #include "board_pins.h"
 #include "driver/gpio.h"
@@ -59,6 +60,8 @@ void post_event(board_key_t key)
     const board_key_event_t event = {key};
     if (xQueueSend(s_queue, &event, 0) != pdTRUE) {
         ESP_LOGW(kTag, "按键队列已满，丢弃 KEY%d", static_cast<int>(key) + 1);
+    } else {
+        app_wake_display();
     }
 }
 

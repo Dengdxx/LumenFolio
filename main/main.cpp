@@ -45,6 +45,7 @@
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "status.h"
 #include "wifi_config.h"
 #ifdef LUMEN_EPD_SELF_TEST
@@ -524,6 +525,9 @@ display_cmd cmd_for_key(board_key_t key)
 }
 
 QueueHandle_t s_cmds;
+// 信号可以合并，实际命令始终由两条队列保存，显示任务初始化前投递也有效。
+StaticSemaphore_t s_display_signal_storage;
+SemaphoreHandle_t s_display_signal;
 
 // 投递入口 app_post_display() 在文件末尾实现，控制台和按键都走它。
 
@@ -540,7 +544,7 @@ void serial_cmd_task(void *)
 
     for (;;) {
         uint8_t ch = 0;
-        if (usb_serial_jtag_read_bytes(&ch, 1, pdMS_TO_TICKS(500)) != 1) {
+        if (usb_serial_jtag_read_bytes(&ch, 1, portMAX_DELAY) != 1) {
             continue;
         }
 
@@ -682,7 +686,8 @@ void display_task(void *)
     display_request current_pick = {};
 
     for (;;) {
-        // 不建 queue set：两个队列各自取，省掉一种能把显示任务弄死的失败路径。
+        // 最早轮播、换日或维护截止时重查。已到期但业务忙时按 1 秒重试。
+        xSemaphoreTake(s_display_signal, pdMS_TO_TICKS(playlist_sleep_seconds() * 1000));
         // 刷新期间翻页键被锁定；HTTP/串口命令在这里合并成一个净步数，只刷一次。
         int step = 0;
         bool woke = false;
@@ -704,7 +709,7 @@ void display_task(void *)
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
-        while (xQueueReceive(s_cmds, &request, pdMS_TO_TICKS(woke ? 20 : 100)) == pdTRUE) {
+        while (xQueueReceive(s_cmds, &request, pdMS_TO_TICKS(woke ? 20 : 0)) == pdTRUE) {
             woke = true;
             if (request.cmd != display_cmd::refresh || !s_wake.timer) {
                 s_interactive_wake.store(true);
@@ -836,7 +841,9 @@ static esp_err_t post_display(display_cmd cmd, const char *sd_name, uint32_t tra
         }
         strcpy(request.sd_name, sd_name);
     }
-    return xQueueSend(s_cmds, &request, 0) == pdTRUE ? ESP_OK : ESP_ERR_NO_MEM;
+    if (xQueueSend(s_cmds, &request, 0) != pdTRUE) return ESP_ERR_NO_MEM;
+    app_wake_display();
+    return ESP_OK;
 }
 
 esp_err_t app_post_display(display_cmd cmd, const char *sd_name)
@@ -898,6 +905,11 @@ void app_request_sleep()
 void app_hold_awake()
 {
     s_sleep_hold = true;
+}
+
+void app_wake_display()
+{
+    if (s_display_signal) xSemaphoreGive(s_display_signal);
 }
 
 void app_wake_guard()
@@ -1054,6 +1066,7 @@ extern "C" void app_main(void)
     }
     ESP_ERROR_CHECK(ret);
 
+    s_display_signal = xSemaphoreCreateBinaryStatic(&s_display_signal_storage);
     // KEY3 独立判定长按，启动时尽早接管唤醒键，免得 SD 和 Wi-Fi 初始化吞掉长按。
     if (board_keys_init(s_wake.key && s_wake.which == BOARD_KEY_AUX) != ESP_OK) {
         ESP_LOGE(kTag, "按键不可用");

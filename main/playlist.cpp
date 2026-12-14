@@ -284,6 +284,7 @@ esp_err_t save_rule(cJSON *body)
     if (board_sd_save_system("playlist.json", data.get(), strlen(data.get())) != ESP_OK) return ESP_FAIL;
     config.swap(next);
     if (!order && (!id || is_weather_id || is_weather_file || !strcasecmp(id->valuestring, current))) schedule(true);
+    app_wake_display();
     return ESP_OK;
 }
 

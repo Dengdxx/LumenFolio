@@ -16,7 +16,6 @@ namespace {
 constexpr const char *kTag = "led_fsm";
 
 // 灯效时序与亮度由本模块统一控制，下列数值仍待实机标定。
-constexpr uint32_t kTickMs = 50;
 constexpr uint32_t kFadeStepMs = 20;      // 50 Hz 渐变步进，避免肉眼可见阶跃
 constexpr uint32_t kFastHalfMs = 160;     // 快呼吸：渐亮 160 ms，渐灭 160 ms
 constexpr uint32_t kSlowHalfMs = 600;     // 慢呼吸：渐亮 600 ms，渐灭 600 ms
@@ -262,7 +261,8 @@ void beat(led_state_t state)
         if (!fade_to(state_color(state), kSteadyFadeMs, true, true, state)) {
             return;
         }
-        vTaskDelay(pdMS_TO_TICKS(kTickMs));
+        // WS2812 锁存颜色，下一次状态变化或事件投递才需要运行。
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         return;
     }
     const uint32_t half = state_half_ms(state);
@@ -291,7 +291,7 @@ void fsm_task(void *)
             beat(state);
         } else {
             if (fade_to(kOff, kSteadyFadeMs, true, false)) {
-                xQueuePeek(s_queue, &item, pdMS_TO_TICKS(100));
+                ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             }
         }
     }
@@ -335,7 +335,9 @@ esp_err_t led_event_post(led_event_t event, uint8_t percent)
         return ESP_ERR_INVALID_STATE;
     }
     const event_item item = { event, percent };
-    return xQueueSend(s_queue, &item, 0) == pdTRUE ? ESP_OK : ESP_ERR_NO_MEM;
+    if (!s_task || xQueueSend(s_queue, &item, 0) != pdTRUE) return ESP_ERR_NO_MEM;
+    xTaskNotifyGive(s_task);
+    return ESP_OK;
 }
 
 esp_err_t led_state_set(led_state_t state, bool on)
@@ -343,6 +345,6 @@ esp_err_t led_state_set(led_state_t state, bool on)
     if (s_queue == nullptr || state >= LED_STATE_COUNT) {
         return ESP_ERR_INVALID_STATE;
     }
-    s_state_on[state] = on;
+    if (s_state_on[state].exchange(on) != on && s_task) xTaskNotifyGive(s_task);
     return ESP_OK;
 }
