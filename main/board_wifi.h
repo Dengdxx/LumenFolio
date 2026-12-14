@@ -67,6 +67,8 @@ void board_wifi_release_weather();
 void board_wifi_touch();
 /** @brief Wi-Fi STA 已启动且尚未空闲停止。 */
 bool board_wifi_active();
+/** @brief 读取当前 Wi-Fi RSSI、信道与 modem 省电模式（0=NONE, 1=MIN, 2=MAX），未连上返回 false。 */
+bool board_wifi_rf_info(int *rssi, int *channel, int *ps);
 /** @brief 电池待机模式：0=关闭（2分钟深睡），1=间歇（1s广播+浅睡），2=持续（高频广播常醒）。 */
 uint8_t board_wifi_standby_mode();
 /** @brief 持久化电池待机模式（0/1/2）并刷新 BLE 广播间隔。 */

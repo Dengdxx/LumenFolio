@@ -1109,6 +1109,11 @@ void app_describe(char *buf, size_t size)
         append(buf, size, &used, "env=%.1fC %.1f%%RH\n", env.temperature_c, env.humidity_percent);
     }
     append(buf, size, &used, "sd=%s\n", board_sd_mounted() ? "mounted" : "none");
+    int rssi = 0, ch = 0, ps = -1;
+    if (board_wifi_rf_info(&rssi, &ch, &ps)) {
+        append(buf, size, &used, "wifi rssi=%ddBm ch=%d ps=%d ble=%d\n",
+               rssi, ch, ps, board_ble_active() ? 1 : 0);
+    }
     append(buf, size, &used, "heap=%u/%u psram=%u\n",
            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
            static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),

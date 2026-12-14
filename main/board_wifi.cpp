@@ -285,6 +285,19 @@ bool board_wifi_active()
     return started.load();
 }
 
+bool board_wifi_rf_info(int *rssi, int *channel, int *ps)
+{
+    if (!connected.load()) return false;
+    wifi_ap_record_t ap = {};
+    if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return false;
+    wifi_ps_type_t mode = WIFI_PS_NONE;
+    esp_wifi_get_ps(&mode);
+    if (rssi) *rssi = ap.rssi;
+    if (channel) *channel = ap.primary;
+    if (ps) *ps = static_cast<int>(mode);
+    return true;
+}
+
 esp_err_t board_wifi_start_sta(bool for_weather)
 {
     std::lock_guard lock(operation_mutex);
