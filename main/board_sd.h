@@ -196,3 +196,19 @@ int board_sd_scan_frames(char (*names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_fram
 
 /** @brief 读出组件单文件尾部，调用者提供 kWidgetLimit + 1 字节，失败返回零。 */
 size_t board_sd_widget(const char *name, uint8_t *data);
+
+inline constexpr size_t kBoardSdThumbHeaderBytes = 260;
+inline constexpr size_t kBoardSdThumbFooterBytes = 8;
+inline constexpr size_t kBoardSdThumbMaxBytes = 480u * 1024u;
+
+/** @brief 静态画面支持在 .bin 尾部内嵌 LTH2 缩略图；动态组件和天气仍走实时绘制。 */
+bool board_sd_can_embed_thumb(const char *name);
+
+/** @brief 校验 .bin 主帧之后的尾部块是否为合法 LTH2 + LTHF 结构。 */
+bool board_sd_valid_thumb_trailer(const uint8_t *trailer, size_t trailer_bytes, size_t *out_lth_bytes = nullptr);
+
+/** @brief 从 .bin 尾部读取已内嵌的 LTH2 缩略图，不存在或不匹配返回 ESP_ERR_NOT_FOUND。 */
+esp_err_t board_sd_read_thumb(const char *name, uint8_t *out, size_t max_bytes, size_t *out_bytes);
+
+/** @brief 将生成好的 LTH2 缩略图安全追加写入静态画面 .bin 尾部，断电不破坏主帧。 */
+esp_err_t board_sd_append_thumb(const char *name, const uint8_t *lth2, size_t lth2_bytes);

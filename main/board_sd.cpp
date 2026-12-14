@@ -575,6 +575,148 @@ esp_err_t board_sd_decode_frame(const char *name, uint8_t *pixels, uint8_t *comp
     return err;
 }
 
+bool board_sd_can_embed_thumb(const char *name)
+{
+    return name != nullptr && strcasecmp(name, "weather.bin") != 0 && strncasecmp(name, "LF-", 3) != 0;
+}
+
+static uint32_t read_u32_le(const uint8_t *p)
+{
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+static void write_u32_le(uint8_t *p, uint32_t v)
+{
+    p[0] = static_cast<uint8_t>(v & 0xff);
+    p[1] = static_cast<uint8_t>((v >> 8) & 0xff);
+    p[2] = static_cast<uint8_t>((v >> 16) & 0xff);
+    p[3] = static_cast<uint8_t>((v >> 24) & 0xff);
+}
+
+static bool valid_lth2_header(const uint8_t *hdr)
+{
+    const uint16_t w = static_cast<uint16_t>(hdr[4] | (hdr[5] << 8));
+    const uint16_t h = static_cast<uint16_t>(hdr[6] | (hdr[7] << 8));
+    return memcmp(hdr, "LTH2", 4) == 0 && w == EPD_FRAME_WIDTH / 2 && h == EPD_FRAME_HEIGHT / 2;
+}
+
+bool board_sd_valid_thumb_trailer(const uint8_t *trailer, size_t trailer_bytes, size_t *out_lth_bytes)
+{
+    if (trailer == nullptr || trailer_bytes < kBoardSdThumbHeaderBytes + 6 + kBoardSdThumbFooterBytes ||
+        trailer_bytes > kBoardSdThumbMaxBytes + kBoardSdThumbFooterBytes) {
+        return false;
+    }
+    const uint8_t *footer = trailer + trailer_bytes - kBoardSdThumbFooterBytes;
+    if (memcmp(footer + 4, "LTHF", 4) != 0) return false;
+    const size_t lth_bytes = read_u32_le(footer);
+    if (lth_bytes + kBoardSdThumbFooterBytes != trailer_bytes || !valid_lth2_header(trailer)) return false;
+    if (out_lth_bytes != nullptr) *out_lth_bytes = lth_bytes;
+    return true;
+}
+
+esp_err_t board_sd_read_thumb(const char *name, uint8_t *out, size_t max_bytes, size_t *out_bytes)
+{
+    if (!is_frame_name(name) || !board_sd_can_embed_thumb(name) || out == nullptr || out_bytes == nullptr) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    std::lock_guard lock(s_sd_mutex);
+    if (s_card == nullptr) return ESP_ERR_NOT_FOUND;
+
+    char path[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
+    snprintf(path, sizeof(path), "%s/%s", BOARD_SD_MOUNT_POINT, name);
+    struct stat stat_info = {};
+    if (stat(path, &stat_info) != 0 || !S_ISREG(stat_info.st_mode)) return ESP_ERR_NOT_FOUND;
+
+    FILE *file = fopen(path, "rb");
+    if (file == nullptr) return ESP_ERR_NOT_FOUND;
+
+    uint8_t header[EPD_FRAME_ZLIB_HEADER_BYTES] = {};
+    epd_frame_info_t info = {};
+    uint8_t footer[kBoardSdThumbFooterBytes] = {};
+    esp_err_t err = ESP_ERR_NOT_FOUND;
+    if (stat_info.st_size >= static_cast<off_t>(EPD_FRAME_ZLIB_HEADER_BYTES) &&
+        fread(header, 1, sizeof(header), file) == sizeof(header) &&
+        epd_frame_parse_header(header, sizeof(header), &info) == ESP_OK) {
+        const size_t total_bytes = static_cast<size_t>(stat_info.st_size);
+        if (total_bytes >= info.frame_bytes + kBoardSdThumbHeaderBytes + 6 + kBoardSdThumbFooterBytes) {
+            if (fseek(file, static_cast<long>(total_bytes - kBoardSdThumbFooterBytes), SEEK_SET) == 0 &&
+                fread(footer, 1, sizeof(footer), file) == sizeof(footer) &&
+                memcmp(footer + 4, "LTHF", 4) == 0) {
+                const size_t lth_bytes = read_u32_le(footer);
+                if (info.frame_bytes + lth_bytes + kBoardSdThumbFooterBytes == total_bytes &&
+                    lth_bytes <= max_bytes &&
+                    fseek(file, static_cast<long>(info.frame_bytes), SEEK_SET) == 0 &&
+                    fread(out, 1, lth_bytes, file) == lth_bytes &&
+                    valid_lth2_header(out)) {
+                    *out_bytes = lth_bytes;
+                    err = ESP_OK;
+                }
+            }
+        }
+    }
+    fclose(file);
+    return err;
+}
+
+esp_err_t board_sd_append_thumb(const char *name, const uint8_t *lth2, size_t lth2_bytes)
+{
+    if (!is_frame_name(name) || !board_sd_can_embed_thumb(name) || lth2 == nullptr ||
+        lth2_bytes < kBoardSdThumbHeaderBytes + 6 || lth2_bytes > kBoardSdThumbMaxBytes || !valid_lth2_header(lth2)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    std::lock_guard lock(s_sd_mutex);
+    if (s_card == nullptr) return ESP_ERR_INVALID_STATE;
+
+    char path[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
+    snprintf(path, sizeof(path), "%s/%s", BOARD_SD_MOUNT_POINT, name);
+    struct stat stat_info = {};
+    if (stat(path, &stat_info) != 0 || !S_ISREG(stat_info.st_mode)) return ESP_ERR_NOT_FOUND;
+
+    FILE *file = fopen(path, "r+b");
+    if (file == nullptr) return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+
+    uint8_t header[EPD_FRAME_ZLIB_HEADER_BYTES] = {};
+    epd_frame_info_t info = {};
+    esp_err_t err = ESP_OK;
+    if (fread(header, 1, sizeof(header), file) != sizeof(header) ||
+        epd_frame_parse_header(header, sizeof(header), &info) != ESP_OK ||
+        static_cast<size_t>(stat_info.st_size) < info.frame_bytes) {
+        fclose(file);
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    const size_t total_bytes = static_cast<size_t>(stat_info.st_size);
+    if (total_bytes >= info.frame_bytes + kBoardSdThumbHeaderBytes + 6 + kBoardSdThumbFooterBytes) {
+        uint8_t footer[kBoardSdThumbFooterBytes] = {};
+        if (fseek(file, static_cast<long>(total_bytes - kBoardSdThumbFooterBytes), SEEK_SET) == 0 &&
+            fread(footer, 1, sizeof(footer), file) == sizeof(footer) &&
+            memcmp(footer + 4, "LTHF", 4) == 0 &&
+            info.frame_bytes + read_u32_le(footer) + kBoardSdThumbFooterBytes == total_bytes) {
+            fclose(file);
+            return ESP_OK;
+        }
+    }
+    if (total_bytes != info.frame_bytes &&
+        ftruncate(fileno(file), static_cast<off_t>(info.frame_bytes)) != 0) {
+        fclose(file);
+        return ESP_FAIL;
+    }
+    uint8_t footer[kBoardSdThumbFooterBytes] = {};
+    write_u32_le(footer, static_cast<uint32_t>(lth2_bytes));
+    memcpy(footer + 4, "LTHF", 4);
+    if (fseek(file, static_cast<long>(info.frame_bytes), SEEK_SET) != 0 ||
+        fwrite(lth2, 1, lth2_bytes, file) != lth2_bytes ||
+        fwrite(footer, 1, sizeof(footer), file) != sizeof(footer) ||
+        fflush(file) != 0) {
+        err = errno == ENOSPC ? ESP_ERR_NO_MEM : ESP_FAIL;
+        ftruncate(fileno(file), static_cast<off_t>(info.frame_bytes));
+    } else {
+        ESP_LOGI(kTag, "%s 尾部写入 LTH2 缩略图 (%zu B)", name, lth2_bytes);
+    }
+    fclose(file);
+    return err;
+}
+
 size_t board_sd_widget(const char *name, uint8_t *data)
 {
     if (!is_frame_name(name)) return 0;

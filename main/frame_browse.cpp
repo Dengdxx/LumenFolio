@@ -448,7 +448,7 @@ esp_err_t save_sd_upload(httpd_req_t *request, const char *name, const uint8_t *
         uint8_t *pixels = frame + info.header_bytes;
         err = ESP_OK;
         if (info.compressed) {
-            pixels = frame + info.frame_bytes;
+            pixels = frame + bytes;
             err = epd_frame_decode(read_uploaded_frame, frame, info.frame_bytes, pixels,
                                    pixels + EPD_FRAME_PIXEL_BYTES);
         }
@@ -462,10 +462,16 @@ esp_err_t save_sd_upload(httpd_req_t *request, const char *name, const uint8_t *
             }
         }
         if (err == ESP_OK) {
-            const bool widget = bytes > info.frame_bytes;
-            if (widget && !widget_valid(name, frame + info.frame_bytes, bytes - info.frame_bytes)) {
+            const bool widget = bytes > info.frame_bytes && !board_sd_can_embed_thumb(name);
+            if (widget) {
+                if (!widget_valid(name, frame + info.frame_bytes, bytes - info.frame_bytes)) {
+                    err = ESP_ERR_INVALID_RESPONSE;
+                }
+            } else if (bytes > info.frame_bytes &&
+                       !board_sd_valid_thumb_trailer(frame + info.frame_bytes, bytes - info.frame_bytes)) {
                 err = ESP_ERR_INVALID_RESPONSE;
-            } else {
+            }
+            if (err == ESP_OK) {
                 err = board_sd_save_frame(name, frame, bytes, widget);
             }
             if (err == ESP_ERR_NO_MEM) err = ESP_ERR_INVALID_SIZE;  // 卡容量，不是 PSRAM。
@@ -495,8 +501,10 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = 
             return send_text(request, "400 Bad Request", "multipart 上传缺少有效帧长度\n");
         }
     }
-    if (frame_bytes < EPD_FRAME_ZLIB_HEADER_BYTES || frame_bytes > EPD_FRAME_MAX_BYTES + (widget ? kWidgetLimit : 0)) {
-        return send_text(request, "413 Content Too Large", "帧长度必须在 16 到 960012 字节之间\n");
+    constexpr size_t kPhotoExtraLimit = kBoardSdThumbMaxBytes + kBoardSdThumbFooterBytes;
+    if (frame_bytes < EPD_FRAME_ZLIB_HEADER_BYTES ||
+        frame_bytes > EPD_FRAME_MAX_BYTES + (widget ? kWidgetLimit : kPhotoExtraLimit)) {
+        return send_text(request, "413 Content Too Large", "帧长度超出允许范围\n");
     }
     if (!board_sd_mounted()) {
         return send_text(request, "503 Service Unavailable", "SD 卡未挂载\n");
@@ -527,7 +535,11 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = 
         prefetched_bytes = EPD_FRAME_ZLIB_HEADER_BYTES;
     }
     if (epd_frame_parse_header(prefetched, EPD_FRAME_ZLIB_HEADER_BYTES, &info) != ESP_OK ||
-        (widget ? (info.compressed || frame_bytes <= info.frame_bytes) : info.frame_bytes != frame_bytes)) {
+        (widget ? (info.compressed || frame_bytes <= info.frame_bytes)
+                : (frame_bytes < info.frame_bytes ||
+                   (frame_bytes > info.frame_bytes &&
+                    (!board_sd_can_embed_thumb(sd_name) ||
+                     frame_bytes - info.frame_bytes > kBoardSdThumbMaxBytes + kBoardSdThumbFooterBytes))))) {
         return send_text(request, "422 Unprocessable Content", "帧头或帧长度无效\n");
     }
     const esp_err_t err = save_sd_upload(request, sd_name, prefetched, prefetched_bytes, info, frame_bytes);
@@ -793,6 +805,36 @@ void send_thumbnail(const thumbnail_request &job)
     const FrameTransfer transfer;
     const TransferLight transfer_light(job.light);
     const int64_t t0 = esp_timer_get_time();
+
+    if (job.scale == 2 && job.format == thumb_format::lth2 && board_sd_can_embed_thumb(job.id)) {
+        auto *cached = static_cast<uint8_t *>(heap_caps_malloc(kBoardSdThumbMaxBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (cached != nullptr) {
+            size_t cached_bytes = 0;
+            const esp_err_t hit = board_sd_read_thumb(job.id, cached, kBoardSdThumbMaxBytes, &cached_bytes);
+            if (hit == ESP_OK) {
+                const int64_t t1 = esp_timer_get_time();
+                httpd_resp_set_type(job.http, "application/octet-stream");
+                httpd_resp_set_hdr(job.http, "Cache-Control", "no-store");
+                const esp_err_t send_err = httpd_resp_send(job.http, reinterpret_cast<const char *>(cached), cached_bytes);
+                const int64_t t2 = esp_timer_get_time();
+                if (send_err != ESP_OK) {
+                    ESP_LOGW("thumb", "%s 缓存发送失败(%s) bytes=%zu heap=%u", job.id, esp_err_to_name(send_err),
+                             cached_bytes,
+                             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+                    httpd_sess_trigger_close(job.http->handle, httpd_req_to_sockfd(job.http));
+                } else {
+                    ESP_LOGI("thumb", "%s fmt=2 hit=1 bytes=%zu read=%lldms send=%lldms heap=%u",
+                             job.id, cached_bytes, static_cast<long long>((t1 - t0) / 1000),
+                             static_cast<long long>((t2 - t1) / 1000),
+                             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+                }
+                heap_caps_free(cached);
+                return;
+            }
+            heap_caps_free(cached);
+        }
+    }
+
     auto *pixels = static_cast<uint8_t *>(heap_caps_malloc(2 * EPD_FRAME_PIXEL_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (pixels == nullptr) {
         httpd_resp_set_status(job.http, "503 Service Unavailable");
@@ -833,10 +875,15 @@ void send_thumbnail(const thumbnail_request &job)
                      static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
             httpd_sess_trigger_close(job.http->handle, httpd_req_to_sockfd(job.http));
         } else {
-            ESP_LOGI("thumb", "%s fmt=%u bytes=%zu decode=%lldms pack=%lldms send=%lldms heap=%u",
+            ESP_LOGI("thumb", "%s fmt=%u hit=0 bytes=%zu decode=%lldms pack=%lldms send=%lldms heap=%u",
                      job.id, static_cast<unsigned>(job.format), bytes, static_cast<long long>((t1 - t0) / 1000),
                      static_cast<long long>((t2 - t1) / 1000), static_cast<long long>((t3 - t2) / 1000),
                      static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+            if (job.scale == 2 && job.format == thumb_format::lth2 &&
+                bytes >= kBoardSdThumbHeaderBytes + 6 && memcmp(scratch, "LTH2", 4) == 0 &&
+                board_sd_can_embed_thumb(job.id)) {
+                board_sd_append_thumb(job.id, scratch, bytes);
+            }
         }
     }
     heap_caps_free(pixels);
