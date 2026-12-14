@@ -492,7 +492,7 @@ void serial_cmd_task(void *)
             if (strcmp(line, "!blepower") == 0) {
                 otaStatus_t ota = {};
                 otaUpdateGetStatus(&ota);
-                if (s_display_state != display_state::idle || weather_busy() || s_frame_transfer_busy ||
+                if (s_display_state != display_state::idle || weather_busy() || s_frame_transfer_count.load() > 0 ||
                     ota.phase != otaIdle || otaServicePendingVerification()) {
                     ESP_LOGW(kTag, "blepower busy");
                     length = 0;
