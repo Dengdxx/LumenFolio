@@ -142,13 +142,13 @@ class FrameSession {
     return json(response.body)
   }
 
-  /** 优先复用仍连通的局域网缓存；否则直接发 action=wake 唤醒 STA 并轮询拿 IP。 */
+  /** 优先复用仍连通的局域网缓存；否则直接发 action=wake 唤醒 STA 并按合理节奏轮询拿 IP。 */
   async prepareWifi() {
     this.setWifiWarmState("warming", this.lanAddress)
     try {
       if (this.lanSession) {
         try {
-          const status = await this.lanSession.status(1500)
+          const status = await this.lanSession.status(800)
           if (this.identity && status.identity === this.identity) {
             this.recordStatus(status)
             this.setWifiWarmState("ready", this.lanSession.link.host)
@@ -158,13 +158,19 @@ class FrameSession {
         this.lanSession = null
       }
       let wifi = await this.wireless("action=wake", 3500)
-      for (let i = 0; !wifi.connected && i < 18; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 400))
-        wifi = await this.wifiStatus(3000)
+      if (!wifi.connected || !wifi.ip) {
+        // ESP32-S3 启动 STA + 关联 + DHCP 通常需要 1.5–2.5 s，先等过握手前期再低频轮询蓝牙。
+        await new Promise((resolve) => setTimeout(resolve, 900))
+        for (let i = 0; (!wifi.connected || !wifi.ip) && i < 12; i++) {
+          if (this.closed || this.link.closed) break
+          wifi = await this.wifiStatus(3000)
+          if (wifi.connected && wifi.ip) break
+          await new Promise((resolve) => setTimeout(resolve, 700))
+        }
       }
       if (!wifi.connected || !wifi.ip || this.closed || this.link.closed) throw new Error("相框 Wi-Fi 未就绪")
       const next = FrameSession.wifi(wifi.ip)
-      const status = await next.status(3000)
+      const status = await next.status(2500)
       if (!this.identity || this.identity !== status.identity) throw new Error("局域网设备与蓝牙相框不一致")
       if (this.closed || this.link.closed) throw new Error("连接已关闭")
       this.lanSession = next

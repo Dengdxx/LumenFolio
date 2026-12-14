@@ -42,6 +42,9 @@ bool from_loopback(httpd_req_t *request)
     // 某些 lwIP 配置会把本机回环连接呈现为设备自己的 STA 地址。
     lumenfolio::board_wifi::status_t status = {};
     board_wifi_get_status(&status);
+    if (status.connected) {
+        board_wifi_touch();
+    }
     char peer_ip[16] = {};
     inet_ntoa_r(peer.sin_addr, peer_ip, sizeof(peer_ip));
     if (status.ip[0] != '\0' && strcmp(peer_ip, status.ip) == 0) {
@@ -151,6 +154,9 @@ esp_err_t handle_status(httpd_req_t *request)
     }
     lumenfolio::board_wifi::status_t status = {};
     board_wifi_get_status(&status);
+    if (status.connected) {
+        board_wifi_touch();
+    }
     char escaped[256];
     char json[512];
     escape_json(escaped, sizeof(escaped), status.ssid);
@@ -193,6 +199,7 @@ esp_err_t handle_update(httpd_req_t *request)
     // 复用加密 BLE 配网入口，唤醒高速通道与修改热点互不覆盖。
     if (strcmp(body, "action=wake") == 0) {
         if (board_wifi_start_sta() != ESP_OK) return send_text(request, "503 Service Unavailable", "Wi-Fi 启动失败");
+        board_wifi_touch();
         app_wake_guard();
         return handle_status(request);
     }

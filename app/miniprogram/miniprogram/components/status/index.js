@@ -104,6 +104,8 @@ Component({
         this.syncFromSession()
         return
       }
+      // 蓝牙预唤醒 Wi-Fi 期间跳过后台定时状态轮询，避免和 /wifi 抢占同一条串行 GATT 队列。
+      if (!manual && session.link.kind === "bluetooth" && (session.prewarming || session.preparing)) return
       if (this.polling && !manual) return
 
       this.polling = true

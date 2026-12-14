@@ -2,6 +2,14 @@ const { durationLabel, chooseDuration } = require("../../frame/duration")
 const { bmpFromThumb, writeThumbnail, removeFile } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
 
+function wifiPrewarmLabel(session) {
+  if (!session || session.link.kind !== "bluetooth") return ""
+  if (session.wifiWarmState === "ready") return "Wi-Fi 预览就绪"
+  if (session.wifiWarmState === "warming") return "Wi-Fi 预唤醒中…"
+  if (session.wifiWarmState === "unavailable") return "重试 Wi-Fi 唤醒"
+  return "准备 Wi-Fi…"
+}
+
 Page({
   data: {
     connected: false,
@@ -9,6 +17,7 @@ Page({
     pictures: [],
     next: "",
     sd: "",
+    wifiPrewarmLabel: "",
     rule: null,
     selected: "",
     preview: "",
@@ -24,12 +33,18 @@ Page({
   onShow() {
     this.pageHidden = false
     this.resetDragState()
+    if (!this.unsubscribe) {
+      this.unsubscribe = workspace.subscribe(() => {
+        if (!this.pageHidden) this.syncWifiPrewarm()
+      })
+    }
     const session = workspace.current()
     if (!session) {
       this.setData({
         connected: false,
         pictures: [],
         next: "",
+        wifiPrewarmLabel: "",
         selected: "",
         preview: "",
         previewLoading: false,
@@ -41,20 +56,36 @@ Page({
       })
       return
     }
-    this.setData({ connected: true, selected: "", preview: "" })
+    this.setData({ connected: true, selected: "", preview: "", wifiPrewarmLabel: wifiPrewarmLabel(session) })
     this.refresh()
+  },
+
+  syncWifiPrewarm() {
+    const label = wifiPrewarmLabel(workspace.current())
+    if (label !== this.data.wifiPrewarmLabel) {
+      this.setData({ wifiPrewarmLabel: label })
+    }
+  },
+
+  retryPrewarm() {
+    const session = workspace.current()
+    if (!session || session.link.kind !== "bluetooth" || session.wifiWarmState === "warming") return
+    this.prewarm(true)
+    this.syncWifiPrewarm()
   },
 
   onTabItemTap(event) {
     const pagePath = String(event && event.pagePath || "").replace(/^\//, "")
     if (pagePath && pagePath !== "pages/gallery/index") return
-    this.prewarm()
+    // 仅在图库页已停留且空闲时由重复点击触发；首次切换由 onShow -> refresh 串行完成后启动预热。
+    if (!this.pageHidden && !this.data.busy) this.prewarm(true)
   },
 
-  /** 每次点图库 Tab 或进入图库都重新触发一次后台 Wi-Fi 预唤醒。 */
-  prewarm() {
+  /** 进入图库或主动重触发后台 Wi-Fi 预唤醒；已缓存连通的局域网通道不重复探测。 */
+  prewarm(force = false) {
     const session = workspace.current()
     if (!session || this.pageHidden || session.link.kind !== "bluetooth") return
+    if (!force && session.wifiWarmState === "ready" && session.lanSession) return
     session.prewarmWifi()
   },
 
@@ -68,9 +99,17 @@ Page({
 
   onHide() {
     this.pageHidden = true
+    if (this.unsubscribe) {
+      this.unsubscribe()
+      this.unsubscribe = null
+    }
   },
 
   onUnload() {
+    if (this.unsubscribe) {
+      this.unsubscribe()
+      this.unsubscribe = null
+    }
     this.resetDragState()
     removeFile(this.thumbPath)
     this.thumbPath = ""
