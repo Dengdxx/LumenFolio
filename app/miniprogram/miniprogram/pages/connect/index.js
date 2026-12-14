@@ -71,11 +71,13 @@ Page({
           next = create()
           const status = await next.status(3500)
           if (saved.identity && status.identity !== saved.identity) throw new Error("设备不匹配")
-          if (this.hidden) {
+          // 冷启动时用户可能已经切到图库，允许同一台相框完成后台重连。
+          if (workspace.current() !== current) {
             if (next !== current) await next.close()
             return
           }
           workspace.open(next)
+          if (this.hidden) return
           this.setData({ connected: true, currentKind: next.link.kind, currentLabel: next.label(), step: "", message: "" })
           if (next.link.kind === "bluetooth") this.loadDeviceWifi()
           wx.showToast({ title: "相框已连接" })

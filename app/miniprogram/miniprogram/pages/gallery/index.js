@@ -38,14 +38,22 @@ Page({
 
   onShow() {
     this.pageHidden = false
+    this.previewRequest = (this.previewRequest || 0) + 1
     this.resetDragState()
     if (!this.unsubscribe) {
-      this.unsubscribe = workspace.subscribe(() => {
-        if (!this.pageHidden) this.syncWifiPrewarm()
+      this.unsubscribe = workspace.subscribe((session) => {
+        if (this.pageHidden) return
+        if (session !== this.cachedSession) this.showSession(session)
+        else this.syncWifiPrewarm()
       })
     }
-    const session = workspace.current()
+    this.showSession(workspace.current())
+  },
+
+  showSession(session) {
     if (this.cachedSession !== session) {
+      this.previewRequest += 1
+      this.setData({ pictures: [], sd: "", next: "" })
       this.clearThumbCache()
       this.cachedSession = session
     }
@@ -66,8 +74,8 @@ Page({
       })
       return
     }
-    this.setData({ connected: true, selected: "", preview: "", wifiPrewarmLabel: wifiPrewarmLabel(session) })
-    this.refresh()
+    this.setData({ connected: true, selected: "", preview: "", previewLoading: false, previewError: "", wifiPrewarmLabel: wifiPrewarmLabel(session) })
+    if (this.loadingSession !== session) this.refresh()
   },
 
   syncWifiPrewarm() {
@@ -112,41 +120,64 @@ Page({
     })
   },
 
+  /** 前台点击和后台预取共用一个下载槽，避免冷启动时挤满相框的缩略图队列。 */
+  async loadThumb(session, item) {
+    const key = thumbCacheKey(item.id, item)
+    const current = () => !this.pageHidden && session === workspace.current() &&
+      this.data.pictures.some((picture) => thumbCacheKey(picture.id, picture) === key)
+    const start = Date.now()
+    let thumb
+    try {
+      thumb = await session.thumbnail(this.data.source, item.id, 2, "lth2")
+    } catch (error) {
+      if (error.status !== 429 || !current()) throw error
+      await new Promise((resolve) => setTimeout(resolve, 180))
+      if (!current()) return
+      thumb = await session.thumbnail(this.data.source, item.id, 2, "lth2")
+    }
+    if (!current()) return
+    const received = Date.now()
+    const bmp = bmpFromThumb(thumb.data, thumb.width, thumb.height)
+    const decoded = Date.now()
+    const path = await writeThumbnail(bmp)
+    if (!current()) {
+      removeFile(path)
+      return
+    }
+    console.log("[thumb]", item.id, {
+      bytes: thumb.data.byteLength, netMs: received - start, bmpMs: decoded - received,
+      writeMs: Date.now() - decoded, totalMs: Date.now() - start,
+    })
+    this.saveThumbCache(key, path)
+    return path
+  },
+
+  async fetchThumb(session, item) {
+    const task = this.loadThumb(session, item)
+    this.thumbInFlight = task
+    try {
+      return await task
+    } finally {
+      if (this.thumbInFlight === task) this.thumbInFlight = null
+    }
+  },
+
   async prefetchThumbs() {
     const session = workspace.current()
-    if (this.prefetchRunning || this.prefetchPaused || !session || this.pageHidden) return
+    if (this.prefetchRunning || !session || this.pageHidden || this.data.previewLoading || this.data.busy) return
     if (session.link.kind !== "wifi" && !session.lanSession) return
-    const candidates = this.data.pictures || []
-    if (!candidates.length) return
     this.prefetchRunning = true
     try {
-      for (const item of candidates) {
-        if (this.pageHidden || this.prefetchPaused || this.data.previewLoading || this.data.busy || session !== workspace.current()) break
+      for (const item of this.data.pictures) {
+        if (this.thumbInFlight) await this.thumbInFlight.catch(() => {})
+        if (this.pageHidden || this.data.previewLoading || this.data.busy || session !== workspace.current()) break
         const key = thumbCacheKey(item.id, item)
         if (this.thumbCache && this.thumbCache.has(key)) continue
-        this.prefetchTargetId = item.id
-        const task = (async () => {
-          const thumb = await session.thumbnail(this.data.source, item.id, 2, "lth2")
-          if (this.pageHidden || session !== workspace.current()) return false
-          const path = await writeThumbnail(bmpFromThumb(thumb.data, thumb.width, thumb.height))
-          if (this.pageHidden || session !== workspace.current()) {
-            removeFile(path)
-            return false
-          }
-          this.saveThumbCache(key, path)
-          return true
-        })()
-        this.prefetchInFlight = task
         try {
-          const ok = await task
-          if (!ok) break
-        } catch {
-          break
-        } finally {
-          if (this.prefetchInFlight === task) {
-            this.prefetchInFlight = null
-            this.prefetchTargetId = ""
-          }
+          await this.fetchThumb(session, item)
+        } catch (error) {
+          console.warn("[thumb] prefetch", item.id, error.message)
+          if (!error.status || error.status >= 500) break
         }
       }
     } finally {
@@ -164,6 +195,7 @@ Page({
 
   onHide() {
     this.pageHidden = true
+    this.previewRequest += 1
     if (this.unsubscribe) {
       this.unsubscribe()
       this.unsubscribe = null
@@ -171,10 +203,7 @@ Page({
   },
 
   onUnload() {
-    if (this.unsubscribe) {
-      this.unsubscribe()
-      this.unsubscribe = null
-    }
+    this.onHide()
     this.resetDragState()
     this.clearThumbCache()
   },
@@ -357,13 +386,14 @@ Page({
 
   async refresh(retrying = false) {
     const session = workspace.current()
+    this.loadingSession = session
     this.listFailed = false
     this.setData({ busy: true, error: "" })
     try {
       if (session.link.kind === "bluetooth") {
         if (session.lanSession) {
           try {
-            await this.refreshWifi(session.lanSession)
+            await this.refreshWifi(session.lanSession, session)
             session.setWifiWarmState("ready", session.lanSession.link.host)
             return
           } catch {
@@ -376,19 +406,24 @@ Page({
         await this.refreshWifi(session)
       }
     } catch (error) {
+      if (this.loadingSession !== session) return
       this.listFailed = true
       this.setData({ error: error.message })
     } finally {
-      this.setData({ busy: false })
-      if (!this.listFailed || !retrying) this.prewarm()
+      if (this.loadingSession === session) {
+        this.loadingSession = null
+        this.setData({ busy: false })
+        if (!this.listFailed || !retrying) this.prewarm()
+      }
     }
   },
 
-  async refreshWifi(session) {
+  async refreshWifi(session, owner = session) {
     const [storage, page] = await Promise.all([
       session.storage(),
       session.pictures(this.data.source),
     ])
+    if (owner !== workspace.current()) return
     const pictures = page.pictures.map((picture) => present(picture, this.data.source))
     if (!pictures.length) this.clearThumbCache()
     const current = pictures.find((item) => item.id === this.data.selected)
@@ -408,6 +443,7 @@ Page({
    */
   async refreshBluetooth(session) {
     const page = await session.pictures(this.data.source)
+    if (session !== workspace.current()) return
     const pictures = page.pictures.map((picture) => present(picture, this.data.source))
     if (!pictures.length) this.clearThumbCache()
     const current = pictures.find((item) => item.id === this.data.selected)
@@ -419,7 +455,7 @@ Page({
     })
     try {
       const storage = await session.storage()
-      this.setData({ sd: storage.sd })
+      if (session === workspace.current()) this.setData({ sd: storage.sd })
     } catch (error) {
       this.setData({ error: error.message })
     }
@@ -443,78 +479,33 @@ Page({
 
   async openPicture(event) {
     const session = workspace.current()
-    if (this.savingRule || this.dragActive || this.data.orderBusy) return
+    if (!session || this.savingRule || this.dragActive || this.data.orderBusy) return
     const id = event.currentTarget.dataset.id
-    if (this.data.selected === id) {
-      this.previewRequest = (this.previewRequest || 0) + 1
-      this.setData({ selected: "", preview: "", previewLoading: false, previewError: "", rule: null, error: "" })
-      return
-    }
     const picture = this.data.pictures.find((item) => item.id === id)
-    const cacheKey = thumbCacheKey(id, picture)
-    const cached = this.thumbCache && this.thumbCache.get(cacheKey)
-    if (cached) {
-      this.previewRequest = (this.previewRequest || 0) + 1
-      this.thumbCache.delete(cacheKey)
-      this.thumbCache.set(cacheKey, cached)
-      this.thumbPath = cached
-      this.setData({ selected: id, rule: picture && picture.rule, preview: cached, previewLoading: false, previewError: "", error: "" })
+    if (!picture) return
+    const request = ++this.previewRequest
+    if (this.data.selected === id) {
+      this.setData({ selected: "", preview: "", previewLoading: false, previewError: "", rule: null, error: "" })
+      this.prefetchThumbs()
       return
     }
-    this.setData({ rule: picture && picture.rule })
-    const request = (this.previewRequest || 0) + 1
-    this.previewRequest = request
-    this.prefetchPaused = true
-    this.setData({ selected: id, preview: "", previewLoading: true, previewError: "", error: "" })
+    const key = thumbCacheKey(id, picture)
+    const current = () => this.previewRequest === request && !this.pageHidden && session === workspace.current()
+    const cached = () => this.thumbCache && this.thumbCache.get(key)
+    this.setData({ selected: id, rule: picture.rule, preview: cached() || "", previewLoading: !cached(), previewError: "", error: "" })
     try {
-      if (this.prefetchTargetId === id && this.prefetchInFlight) {
-        await this.prefetchInFlight.catch(() => {})
-        if (this.previewRequest !== request) return
-        const hit = this.thumbCache && this.thumbCache.get(cacheKey)
-        if (hit) {
-          this.thumbPath = hit
-          this.setData({ preview: hit, previewLoading: false, previewError: "" })
-          return
-        }
-      }
-      const t0 = Date.now()
-      const scale = 2
-      let thumb
-      try {
-        thumb = await session.thumbnail(this.data.source, id, scale, "lth2")
-      } catch (err) {
-        if (!err || err.status !== 429) throw err
-        await new Promise((r) => setTimeout(r, 150))
-        thumb = await session.thumbnail(this.data.source, id, scale, "lth2")
-      }
-      const tNet = Date.now()
-      const bmpBuf = bmpFromThumb(thumb.data, thumb.width, thumb.height)
-      const tBmp = Date.now()
-      const path = await writeThumbnail(bmpBuf)
-      const tWrite = Date.now()
-      console.log("[thumb]", id, {
-        bytes: thumb.data.byteLength,
-        netMs: tNet - t0,
-        bmpMs: tBmp - tNet,
-        writeMs: tWrite - tBmp,
-        totalMs: tWrite - t0,
-      })
-      if (this.previewRequest !== request) {
-        removeFile(path)
-        return
-      }
+      // 连续切图时只让最后选中的照片发起下一次下载。已在预取的照片直接复用结果。
+      if (!cached() && this.thumbInFlight) await this.thumbInFlight.catch(() => {})
+      if (!current()) return
+      const path = cached() || await this.fetchThumb(session, picture)
+      if (!current() || !path) return
       this.thumbPath = path
-      this.saveThumbCache(cacheKey, path)
-      this.setData({ preview: path, previewLoading: false, previewError: "" })
+      this.saveThumbCache(key, path)
+      this.setData({ preview: path, previewLoading: false })
     } catch (error) {
-      if (this.previewRequest === request) {
-        this.setData({ preview: "", previewLoading: false, previewError: error.message || "预览加载失败" })
-      }
+      if (current()) this.setData({ preview: "", previewLoading: false, previewError: error.message || "预览加载失败" })
     } finally {
-      if (this.previewRequest === request) {
-        this.prefetchPaused = false
-        this.prefetchThumbs()
-      }
+      if (current()) this.prefetchThumbs()
     }
   },
 
