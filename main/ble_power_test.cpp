@@ -18,6 +18,9 @@
 #include "nimble/nimble_port_freertos.h"
 #include "nvs_flash.h"
 
+#if CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION
+#error "USB Serial/JTAG prevents the light sleep test. Set CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=n"
+#endif
 #if !CONFIG_BT_CTRL_MODEM_SLEEP || !CONFIG_PM_LIGHT_SLEEP_CALLBACKS || !CONFIG_FREERTOS_USE_TICKLESS_IDLE
 #error "BLE power test requires sdkconfig.blepower.defaults"
 #endif
