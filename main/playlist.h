@@ -42,3 +42,6 @@ uint32_t playlist_sleep_seconds();
 bool playlist_next(char *name, size_t size);
 /** @brief 物理刷新结束后重新起算，失败时延迟重试。 */
 void playlist_shown(const char *name, bool success);
+
+/** @brief 以轮播 RTC 截止时间倒推下一个五分钟采样点，单位毫秒。 */
+uint32_t playlist_power_wait_ms();

@@ -88,3 +88,6 @@ void app_wake_display();
 
 /** @brief 天气请求结束后检查外部供电、OTA 和并发传输，按需提前释放无线。 */
 void app_weather_network_done();
+
+/** @brief 轮播重新计时后打断旧的电池等待，仅重新排期。 */
+void app_reschedule_power();

@@ -171,7 +171,8 @@ const char *charge_name(board_charge_t charge)
 
 constexpr uint32_t kPowerNotifyEdge = 1U << 0;
 constexpr uint32_t kPowerNotifyNow  = 1U << 1;
-constexpr uint32_t kPowerNotifyAll  = kPowerNotifyEdge | kPowerNotifyNow;
+constexpr uint32_t kPowerNotifySchedule = 1U << 2;
+constexpr uint32_t kPowerNotifyAll = kPowerNotifyEdge | kPowerNotifyNow | kPowerNotifySchedule;
 constexpr int kShutdownUnlockMv = 3700;
 
 extern const uint8_t s_shutdown_frame_start[] asm("_binary_shutdown_frame_bin_start");
@@ -235,30 +236,12 @@ bool quiet_for_power()
 board_charge_t s_last_charge = BOARD_CHARGE_UNKNOWN;
 int s_last_percent = -1;
 
-esp_err_t sample_power_sync(esp_pm_lock_handle_t pm_lock)
+// 由 s_sensor_mutex 串行保护。只复用最近一次空载样本，充电边沿始终重新采集。
+int64_t s_quiet_sample_us = 0;
+esp_pm_lock_handle_t s_sampling_lock = nullptr;
+
+void publish_power(const board_power_sample_t &sample)
 {
-    board_power_sample_t sample = {};
-    esp_err_t read_err = ESP_FAIL;
-    std::lock_guard lock(s_sensor_mutex);
-    if (s_going_to_sleep.load()) return ESP_ERR_INVALID_STATE;
-
-    if (pm_lock) esp_pm_lock_acquire(pm_lock);
-    const bool quiet = quiet_for_power();
-    read_err = read_power(sample);
-    if (pm_lock) esp_pm_lock_release(pm_lock);
-
-    // 刷屏、OTA 或传图压降期间沿用最近的空载电量，避免短暂负荷触发误关机；
-    // 浅睡被按键或蓝牙唤醒时屏幕处于空闲态，允许立即更新电量与保护/关机档位。
-    if (read_err == ESP_OK && sample.charge == BOARD_CHARGE_IDLE &&
-        (!quiet || !quiet_for_power())) {
-        board_power_sample_t previous = {};
-        if (deviceStatusPower(&previous)) sample.percent = previous.percent;
-    }
-    if (read_err != ESP_OK) {
-        ESP_LOGW(kTag, "电池采样失败");
-        return read_err;
-    }
-
     deviceStatusSetPower(sample);
 
     // 插着电就一直显示电量色；电量变化超过 5% 才重播一次，避免周期采样频闪。
@@ -282,32 +265,55 @@ esp_err_t sample_power_sync(esp_pm_lock_handle_t pm_lock)
 
     ESP_LOGI(kTag, "电池 %d mV（%u%%），%s", sample.millivolts,
              static_cast<unsigned>(sample.percent), charge_name(sample.charge));
+}
+
+esp_err_t sample_power_sync(bool force = false)
+{
+    std::lock_guard lock(s_sensor_mutex);
+    if (s_going_to_sleep.load()) return ESP_ERR_INVALID_STATE;
+    if (!force && s_quiet_sample_us && esp_timer_get_time() - s_quiet_sample_us < 2000000 &&
+        board_power_charge() == s_last_charge) return ESP_OK;
+
+    board_power_sample_t sample = {};
+    if (s_sampling_lock) esp_pm_lock_acquire(s_sampling_lock);
+    const bool quiet = quiet_for_power();
+    const esp_err_t result = read_power(sample);
+    if (s_sampling_lock) esp_pm_lock_release(s_sampling_lock);
+    if (result != ESP_OK) {
+        ESP_LOGW(kTag, "电池采样失败");
+        return result;
+    }
+    const bool valid = quiet && quiet_for_power();
+    s_quiet_sample_us = valid ? esp_timer_get_time() : 0;
+    if (!valid && sample.charge == BOARD_CHARGE_IDLE) {
+        board_power_sample_t previous = {};
+        if (deviceStatusPower(&previous)) sample.percent = previous.percent;
+    }
+    publish_power(sample);
     return ESP_OK;
 }
 
 void power_task(void *)
 {
     install_charge_edge_watch(xTaskGetCurrentTaskHandle());
-    esp_pm_lock_handle_t sampling = nullptr;
-#if CONFIG_PM_ENABLE
-    (void)esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "adc", &sampling);
-#endif
-
+    esp_err_t result = ESP_OK;
+    if (s_last_charge == BOARD_CHARGE_UNKNOWN || board_power_charge() != s_last_charge) {
+        result = sample_power_sync(true);
+    }
     for (;;) {
-        if (s_going_to_sleep.load()) {
-            vTaskDelay(pdMS_TO_TICKS(100));
-            continue;
+        const uint32_t wait_ms = (s_plugged || result != ESP_OK || board_wifi_active())
+            ? 30000 : playlist_power_wait_ms();
+        uint32_t bits = 0;
+        // 向上取整，避免在 RTC 截止时间前不足一个 tick 时反复零等待。
+        const TickType_t ticks = pdMS_TO_TICKS(wait_ms + portTICK_PERIOD_MS - 1);
+        const bool notified = xTaskNotifyWait(0, kPowerNotifyAll, &bits, ticks) == pdTRUE;
+        if (notified && !(bits & (kPowerNotifyEdge | kPowerNotifyNow))) continue;
+        const bool edge = (bits & kPowerNotifyEdge) != 0;
+        if (edge) {
+            vTaskDelay(pdMS_TO_TICKS(60));
+            (void)xTaskNotifyWait(0, kPowerNotifyAll, &bits, 0);
         }
-        const esp_err_t read_err = sample_power_sync(sampling);
-        const uint32_t poll_ms = (s_plugged || read_err != ESP_OK || board_wifi_active()) ? 30000 : 300000;
-        uint32_t notify_bits = 0;
-        if (xTaskNotifyWait(0, kPowerNotifyAll, &notify_bits, pdMS_TO_TICKS(poll_ms)) == pdTRUE) {
-            if ((notify_bits & kPowerNotifyEdge) != 0 && (notify_bits & kPowerNotifyNow) == 0) {
-                // 消抖并合并 TP4056 插入瞬间的 CHRG/STDBY 跳变，立即重采更新灯语。
-                vTaskDelay(pdMS_TO_TICKS(60));
-                (void)xTaskNotifyWait(0, kPowerNotifyAll, &notify_bits, 0);
-            }
-        }
+        result = sample_power_sync(edge);
     }
 }
 
@@ -565,7 +571,7 @@ void power_guard_task(void *)
                           status.phase != otaIdle || app_storage_transfer_pending();
         // 浅睡中可能错过充电边沿，守护任务醒来时用实际电平兜底。
         const bool charging = board_power_charge() != BOARD_CHARGE_IDLE;
-        if (charging != s_plugged && s_power_task) xTaskNotifyGive(s_power_task);
+        if (charging != s_plugged && s_power_task) xTaskNotify(s_power_task, kPowerNotifyEdge, eSetBits);
         const bool powered = charging || usb_serial_jtag_is_connected();
         const bool online = powered || board_ble_active() || board_wifi_active();
         if (online != was_online && s_env_task) xTaskNotifyGive(s_env_task);
@@ -589,7 +595,7 @@ void power_guard_task(void *)
                               !board_ble_needs_full_speed() && status.phase == otaIdle &&
                               s_frame_transfer_count.load() == 0;
         const bool standby = can_slow && !busy && keep_ble && standby_mode == 1;
-        if (was_standby && !standby && !powered) app_sample_power_now();
+        if (was_standby && !standby && !powered && display == display_state::idle) app_sample_power_now();
         was_standby = standby;
         const bool panel = can_slow && panel_lock && s_panel_wait;
         if (panel && !panel_locked) esp_pm_lock_acquire(panel_lock);
@@ -848,10 +854,14 @@ void display_task(void *)
             step = -1;
         }
 
-        // 刷屏前现采一次空载电压，防止 5 分钟采样间隔内跌落到关机线仍耗电刷屏。
-        if (!external_power()) {
-            (void)sample_power_sync(nullptr);
+        // 设置变更和维护超时也会叫醒显示任务，仅在确实准备刷屏时复核电量。
+        if (!woke) {
+            if (!playlist_due() || s_frame_transfer_count.load() > 0 || weather_busy()) continue;
+            otaStatus_t ota = {};
+            otaUpdateGetStatus(&ota);
+            if (ota.phase != otaIdle) continue;
         }
+        if (!external_power()) (void)sample_power_sync();
         // 手动指令和上传优先，只有空闲的显示任务可以启动自动刷新。
         bool automatic = false;
         if (power::current() == power::Level::shutdown || s_going_to_sleep) {
@@ -866,10 +876,6 @@ void display_task(void *)
             continue;
         }
         if (!woke) {
-            if (!playlist_due() || s_frame_transfer_count.load() > 0 || weather_busy()) continue;
-            otaStatus_t ota = {};
-            otaUpdateGetStatus(&ota);
-            if (ota.phase != otaIdle) continue;
             s_display_state = display_state::busy;
             if (!playlist_next(picked.sd_name, sizeof(picked.sd_name))) {
                 s_display_state = display_state::idle;
@@ -1034,6 +1040,11 @@ void app_wake_guard()
     if (s_guard_task != nullptr) {
         xTaskNotifyGive(s_guard_task);
     }
+}
+
+void app_reschedule_power()
+{
+    if (s_power_task && !s_going_to_sleep) xTaskNotify(s_power_task, kPowerNotifySchedule, eSetBits);
 }
 
 void app_sample_power_now()
@@ -1204,7 +1215,10 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(otaServiceInit());
     // 身份在任何网络初始化之前定下来；状态里再带上电池与温湿度。
     deviceStatusInit();
-    if (sampled) deviceStatusSetPower(initial);
+    if (sampled) {
+        publish_power(initial);
+        s_quiet_sample_us = esp_timer_get_time();
+    }
     otaServiceSetStatusExtra(deviceStatusJson);
     esp_err_t ret = nvs_flash_init();
     if ((ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) &&
@@ -1228,11 +1242,6 @@ extern "C" void app_main(void)
         }
     }
 
-    if (board_power_init() == ESP_OK) {
-        if (xTaskCreate(power_task, "power", 3072, nullptr, 3, &s_power_task) != pdPASS) {
-            ESP_LOGE(kTag, "电池采样任务创建失败");
-        }
-    }
 
     // TF 卡：插着就挂上并把根目录打出来，没卡不影响开机自检。
     if (board_sd_mount() == ESP_OK) {
@@ -1245,6 +1254,14 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     ESP_ERROR_CHECK(otaServiceStart());
     ESP_ERROR_CHECK(playlist_init());
+    if (board_power_init() == ESP_OK) {
+#if CONFIG_PM_ENABLE
+        (void)esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "adc", &s_sampling_lock);
+#endif
+        if (xTaskCreate(power_task, "power", 3072, nullptr, 3, &s_power_task) != pdPASS) {
+            ESP_LOGE(kTag, "电池采样任务创建失败");
+        }
+    }
     register_console_route();
     const esp_err_t browse = app_register_frame_browse();
     if (browse != ESP_OK) {

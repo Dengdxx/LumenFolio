@@ -165,7 +165,10 @@ void schedule(bool success)
     deadline = 0;
     const bool photos = cJSON_IsTrue(field(config.get(), "enabled"));
     const auto weather = weather_options();
-    if (!photos && !weather.enabled) return;
+    if (!photos && !weather.enabled) {
+        app_reschedule_power();
+        return;
+    }
     const int global_minutes = field(config.get(), "minutes")->valueint;
     const int minutes = rule_for(current).minutes;
     int duration = minutes ? minutes : global_minutes;
@@ -173,6 +176,7 @@ void schedule(bool success)
         duration = weather.minutes ? weather.minutes : global_minutes;
     }
     deadline = esp_rtc_get_time_us() + kSecond * (success ? duration * 60 : 60);
+    app_reschedule_power();
 }
 
 bool set_photo_rule(cJSON *photos_obj, const char *name, bool enabled, int minutes)
@@ -410,6 +414,7 @@ void playlist_reset()
     std::lock_guard lock(config_lock);
     config.reset(cJSON_Parse(R"({"enabled":false,"minutes":60,"photos":{}})"));
     deadline = 0;
+    app_reschedule_power();
     displayed_day = 0;
     midnight_refresh = false;
     current[0] = '\0';
@@ -535,6 +540,18 @@ bool playlist_due()
 {
     std::lock_guard lock(config_lock);
     return (deadline != 0 && esp_rtc_get_time_us() >= deadline) || date_changed();
+}
+
+uint32_t playlist_power_wait_ms()
+{
+    std::lock_guard lock(config_lock);
+    constexpr uint64_t period = 300 * kSecond;
+    const uint64_t now = esp_rtc_get_time_us();
+    if (deadline <= now) return period / 1000;
+    // 时间轴以本张上屏完成后的截止时刻为准，临时唤醒、旧版非整五分钟配置都不改变终点。
+    const uint64_t remaining = deadline - now;
+    const uint64_t offset = (remaining - 1) % period + 1;
+    return (offset + 999) / 1000;
 }
 
 uint32_t playlist_sleep_seconds()
