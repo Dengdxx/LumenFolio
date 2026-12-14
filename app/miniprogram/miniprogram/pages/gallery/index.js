@@ -3,7 +3,6 @@ const { bmpFromThumb, writeThumbnail, removeFile } = require("../../frame/thumb"
 const workspace = require("../../frame/workspace")
 
 const MAX_THUMB_CACHE = 16
-const MAX_PREFETCH = 6
 
 function thumbCacheKey(id, picture) {
   return `${id}:${picture && picture.revision ? picture.revision : ""}`
@@ -92,50 +91,12 @@ Page({
     if (!this.pageHidden && !this.data.busy) this.prewarm(true)
   },
 
-  /** 进入图库或主动重触发后台 Wi-Fi 预唤醒；已缓存连通的局域网通道直接启动后台预取。 */
+  /** 进入图库或主动重触发后台 Wi-Fi 预唤醒；已缓存连通的局域网通道不重复探测。 */
   prewarm(force = false) {
     const session = workspace.current()
-    if (!session || this.pageHidden) return
-    if (session.link.kind === "wifi") {
-      this.prefetchThumbs()
-      return
-    }
-    if (!force && session.wifiWarmState === "ready" && session.lanSession) {
-      this.prefetchThumbs()
-      return
-    }
-    const task = session.prewarmWifi()
-    if (task) task.then((lan) => { if (lan) this.prefetchThumbs() })
-  },
-
-  async prefetchThumbs() {
-    const session = workspace.current()
-    if (this.prefetchRunning || !session || this.pageHidden) return
-    if (session.link.kind !== "wifi" && !session.lanSession) return
-    const candidates = (this.data.pictures || []).slice(0, MAX_PREFETCH)
-    if (!candidates.length) return
-    this.prefetchRunning = true
-    try {
-      for (const item of candidates) {
-        if (this.pageHidden || this.prefetchPaused || this.data.previewLoading || this.data.busy || session !== workspace.current()) break
-        const key = thumbCacheKey(item.id, item)
-        if (this.thumbCache && this.thumbCache.has(key)) continue
-        try {
-          const thumb = await session.thumbnail(this.data.source, item.id, 2, "lth2")
-          if (this.pageHidden || session !== workspace.current()) break
-          const path = await writeThumbnail(bmpFromThumb(thumb.data, thumb.width, thumb.height))
-          if (this.pageHidden || session !== workspace.current()) {
-            removeFile(path)
-            break
-          }
-          this.saveThumbCache(key, path)
-        } catch {
-          break
-        }
-      }
-    } finally {
-      this.prefetchRunning = false
-    }
+    if (!session || this.pageHidden || session.link.kind !== "bluetooth") return
+    if (!force && session.wifiWarmState === "ready" && session.lanSession) return
+    session.prewarmWifi()
   },
 
   goConnect() {
@@ -445,19 +406,11 @@ Page({
     this.setData({ rule: picture && picture.rule })
     const request = (this.previewRequest || 0) + 1
     this.previewRequest = request
-    this.prefetchPaused = true
     this.setData({ selected: id, preview: "", previewLoading: true, previewError: "", error: "" })
     try {
       const t0 = Date.now()
       const scale = 2
-      let thumb
-      try {
-        thumb = await session.thumbnail(this.data.source, id, scale, "lth2")
-      } catch (err) {
-        if (!err || err.status !== 429) throw err
-        await new Promise((r) => setTimeout(r, 250))
-        thumb = await session.thumbnail(this.data.source, id, scale, "lth2")
-      }
+      const thumb = await session.thumbnail(this.data.source, id, scale, "lth2")
       const tNet = Date.now()
       const bmpBuf = bmpFromThumb(thumb.data, thumb.width, thumb.height)
       const tBmp = Date.now()
@@ -481,8 +434,6 @@ Page({
       if (this.previewRequest === request) {
         this.setData({ preview: "", previewLoading: false, previewError: error.message || "预览加载失败" })
       }
-    } finally {
-      if (this.previewRequest === request) this.prefetchPaused = false
     }
   },
 
