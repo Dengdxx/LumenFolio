@@ -1,5 +1,7 @@
 #include "board_wifi.h"
 #include "board_ble.h"
+#include "power_policy.h"
+#include "app.h"
 
 #include <atomic>
 #include <cstdio>
@@ -32,6 +34,12 @@ constexpr char kPasswordKey[] = "password";
 
 std::atomic<bool> started{false};
 std::atomic<uint32_t> last_use;
+std::atomic<bool> weather_owned;
+
+uint32_t now_ms()
+{
+    return static_cast<uint32_t>(esp_timer_get_time() / 1000);
+}
 std::atomic<uint8_t> standby_mode{0};
 bool initialized;
 
@@ -223,9 +231,9 @@ void on_got_ip(void *, esp_event_base_t base, int32_t id, void *data)
     }
     ESP_LOGI(kTag, "已连上 %s，IP " IPSTR "，网关 " IPSTR "，OTA 端口 8080",
              ssid, IP2STR(&event->ip_info.ip), IP2STR(&event->ip_info.gw));
-    // 关联完成后再次关闭 modem sleep，防止省电模式拖慢局域网传图与预览；同时从拿到 IP 起重新计算 30 s 空闲期。
+    // 关联完成后再次关闭 modem sleep，防止省电模式拖慢局域网传图与预览；从拿到 IP 起重算空闲期。
     esp_wifi_set_ps(WIFI_PS_NONE);
-    board_wifi_touch();
+    last_use.store(now_ms());
     // 日期组件独立于天气，DHCP 成功即启动一次网络校时。
     static bool syncing;
     if (!syncing) {
@@ -237,10 +245,14 @@ void on_got_ip(void *, esp_event_base_t base, int32_t id, void *data)
 
 }  // namespace
 
+void board_wifi_load_config()
+{
+    load_config();
+}
+
 static esp_err_t init_sta()
 {
     if (initialized) return ESP_OK;
-    load_config();
     auto *sta_netif = esp_netif_create_default_wifi_sta();
     if (!sta_netif) return ESP_ERR_NO_MEM;
 
@@ -264,7 +276,8 @@ static esp_err_t init_sta()
 
 void board_wifi_touch()
 {
-    last_use.store(static_cast<uint32_t>(esp_timer_get_time() / 1000000));
+    weather_owned.store(false);
+    last_use.store(now_ms());
 }
 
 bool board_wifi_active()
@@ -272,10 +285,10 @@ bool board_wifi_active()
     return started.load();
 }
 
-esp_err_t board_wifi_start_sta()
+esp_err_t board_wifi_start_sta(bool for_weather)
 {
     std::lock_guard lock(operation_mutex);
-    board_wifi_touch();
+    if (!for_weather) board_wifi_touch();
     if (started.load()) return ESP_OK;
     ESP_RETURN_ON_ERROR(init_sta(), kTag, "初始化 STA");
     stopping.store(false);
@@ -294,7 +307,10 @@ esp_err_t board_wifi_start_sta()
     // OTA 传输不需要省电，关掉 modem sleep，射频保持唤醒。
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_set_ps(WIFI_PS_NONE));
 
+    weather_owned.store(for_weather);
+    last_use.store(now_ms());
     started.store(true);
+    app_wake_guard();
 
     if (kScanOnBoot) {
         scan_once();
@@ -370,10 +386,9 @@ void board_wifi_get_status(lumenfolio::board_wifi::status_t *out)
     snprintf(out->ip, sizeof(out->ip), "%s", current_ip);
 }
 
-void board_wifi_stop(bool idle_only)
+/** @brief 调用者持有 operation_mutex，检查归属和关停之间禁止重启 STA。 */
+static void stop_sta_locked()
 {
-    std::lock_guard lock(operation_mutex);
-    if (idle_only && static_cast<uint32_t>(esp_timer_get_time() / 1000000) - last_use.load() < 30) return;
     stopping.store(true);
     if (!started.load()) {
         return;
@@ -384,6 +399,25 @@ void board_wifi_stop(bool idle_only)
     started.store(false);
     std::lock_guard state_lock(state_mutex);
     current_ip[0] = 0;
+}
+
+void board_wifi_stop(bool idle_only)
+{
+    std::lock_guard lock(operation_mutex);
+    if (!started.load()) return;
+    if (idle_only) {
+        // 关联和 DHCP 尚未完成时保留重试窗口，连接成功后才应用短空闲期。
+        const bool protect = lumenfolio::power::current() == lumenfolio::power::Level::protect;
+        const uint32_t timeout = connected.load() ? (protect ? 3000 : 10000) : 30000;
+        if (now_ms() - last_use.load() < timeout) return;
+    }
+    stop_sta_locked();
+}
+
+void board_wifi_release_weather()
+{
+    std::lock_guard lock(operation_mutex);
+    if (weather_owned.exchange(false)) stop_sta_locked();
 }
 
 uint8_t board_wifi_standby_mode()
@@ -403,6 +437,7 @@ esp_err_t board_wifi_set_standby_mode(uint8_t mode)
     if (err == ESP_OK) {
         standby_mode.store(mode);
         board_ble_refresh_advertising();
+        app_wake_guard();
     }
     return err;
 }

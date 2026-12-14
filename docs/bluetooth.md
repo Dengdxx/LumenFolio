@@ -21,7 +21,7 @@ Windows、Android 和微信小程序都可通过低功耗蓝牙直连相框。�
 - 密码只写不读，状态接口只返回 SSID、IP、连接状态和错误码。
 - 修改 Wi-Fi 的 HTTP 接口只接受 BLE 回环（127.0.0.1 或设备自身 STA 地址），同一局域网的其他设备不能改配置。
 
-手机与相框在同一局域网时，小程序通过 BLE 请求 `POST /wifi`，表单 `action=wake` 唤起 STA，核对 `/ota/status` 的 `id` 后临时借用局域网传输。`GET /wifi` 返回 `configured`（NVS 是否保存过配网）、`connected`、`active`（STA 射频是否运行）、`ssid`、`ip` 和 `reason`；已配网但空闲 30 秒停止 STA 时 `active=false`，小程序首页显示「已配网 · 休眠」，不会误报成未连接。首页配网条只显示「已配网 · 已连接」等结论，SSID、IP 和错误原因放在点开的配网详情中，详情面板可滚动查看。`standby_mode`（及兼容布尔值 `standby`）表示用户保存的随时蓝牙开关档位（保护期间临时降频）：`0` 为关闭、`1` 为间歇（1000 ms 广播 + 自动浅睡）、`2` 为持续（100 ms 广播且不休眠），表单 `standby=0|1|2` 写入 NVS。上述接口仅允许 BLE 回环。
+手机与相框在同一局域网时，小程序通过 BLE 请求 `POST /wifi`，表单 `action=wake` 唤起 STA，核对 `/ota/status` 的 `id` 后临时借用局域网传输。`GET /wifi` 返回 `configured`（NVS 是否保存过配网）、`connected`、`active`（STA 射频是否运行）、`ssid`、`ip` 和 `reason`；已配网但空闲停止 STA（正常 10 秒、保护 3 秒） 时 `active=false`，小程序首页显示「已配网 · 休眠」，不会误报成未连接。首页配网条只显示「已配网 · 已连接」等结论，SSID、IP 和错误原因放在点开的配网详情中，详情面板可滚动查看。`standby_mode`（及兼容布尔值 `standby`）表示用户保存的随时蓝牙开关档位（保护期间临时降频）：`0` 为关闭、`1` 为间歇（1000 ms 广播 + 自动浅睡）、`2` 为持续（100 ms 广播且不休眠），表单 `standby=0|1|2` 写入 NVS。上述接口仅允许 BLE 回环。
 
 ## 传输边界
 

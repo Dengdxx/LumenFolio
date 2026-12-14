@@ -9,6 +9,7 @@
 #include <ctime>
 #include <memory>
 
+#include "app.h"
 #include "board_sd.h"
 #include "board_wifi.h"
 #include "bulletin.h"
@@ -149,7 +150,7 @@ bool authorization(const Credentials &c, char *out, size_t size)
 
 bool connect_and_sync()
 {
-    if (board_wifi_start_sta() != ESP_OK) return false;
+    if (board_wifi_start_sta(true) != ESP_OK) return false;
     lumenfolio::board_wifi::status_t wifi = {};
     for (int attempt = 0; attempt < 40; ++attempt) {
         board_wifi_get_status(&wifi);
@@ -405,7 +406,9 @@ bool weather_prepare(const WeatherOptions &w, bool force)
         cache.version = kCacheVersion;
         b.latitude = w.latitude;
         b.longitude = w.longitude;
-        if (connect_and_sync() && fetch(c, w, b)) {
+        const bool fetched = connect_and_sync() && fetch(c, w, b);
+        app_weather_network_done();
+        if (fetched) {
             cache.updated = time(nullptr);
             cache.crc = cache_checksum(cache);
             board_sd_save_system("weather.cache", &cache, sizeof(cache));

@@ -39,7 +39,7 @@ bool app_storage_transfer_pending();
 /**
  * @brief 请求立即进入深度睡眠。
  *
- * @note 只置标志，真正的睡眠由电源守护任务在 1 s 内执行。显式请求不看充电器、
+ * @note 只置标志，真正的睡眠由电源守护任务下次空闲检查时执行。显式请求不看充电器、
  *       USB 枚举和 OTA 状态，也不受显示任务是否还活着影响。
  */
 void app_request_sleep(void);
@@ -82,3 +82,6 @@ esp_err_t app_register_frame_browse(void);
 
 /** @brief 按键、命令入队或轮播截止时间变化后，通知显示任务重查队列与时钟。 */
 void app_wake_display();
+
+/** @brief 天气请求结束后检查外部供电、OTA 和并发传输，按需提前释放无线。 */
+void app_weather_network_done();

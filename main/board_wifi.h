@@ -33,6 +33,9 @@ struct status_t {
 
 }  // namespace lumenfolio::board_wifi
 
+/** @brief NVS 就绪后读取配网和待机设置，无需启动射频。 */
+void board_wifi_load_config();
+
 /**
  * @brief 拉起 STA 并开始连接。
  *
@@ -43,7 +46,7 @@ struct status_t {
  * @note 调用方先初始化 esp_netif 与默认事件循环，BLE 的回环服务也使用同一套网络栈。
  * @note 失败时调用方应继续运行：屏幕仍要能显示，不能因为连不上就停机。
  */
-esp_err_t board_wifi_start_sta();
+esp_err_t board_wifi_start_sta(bool for_weather = false);
 
 /**
  * @brief 保存新热点并立即重连。
@@ -58,7 +61,9 @@ void board_wifi_get_status(lumenfolio::board_wifi::status_t *out);
 
 /** @brief 深睡前停用 Wi-Fi 射频与重连逻辑，安全可重入。 */
 void board_wifi_stop(bool idle_only = false);
-/** @brief 刷新高速通道的 30 秒空闲截止时间。 */
+/** @brief 仅回收本次天气独占启动的 STA，其他会话接管后保留空闲期。 */
+void board_wifi_release_weather();
+/** @brief 高速通道使用时刷新空闲截止时间并接管天气网络。 */
 void board_wifi_touch();
 /** @brief Wi-Fi STA 已启动且尚未空闲停止。 */
 bool board_wifi_active();

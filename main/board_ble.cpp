@@ -59,6 +59,7 @@ std::atomic<bool> s_bonded;
 bool s_public;
 uint16_t s_adv_interval;
 std::atomic<uint32_t> s_awake_until_s;
+std::atomic<uint32_t> s_fast_until_ms;
 RTC_NOINIT_ATTR uint32_t s_resume_marker;
 
 // 除初始化外，以下状态由 NimBLE 任务独占。每条 GATT 链路同一时刻只拥有一个本地连接。
@@ -95,11 +96,12 @@ uint8_t *ensure_burst_buf()
 
 void keep_awake()
 {
-    const uint32_t now = static_cast<uint32_t>(esp_timer_get_time() / 1000000);
-    const uint32_t prev = s_awake_until_s.exchange(now + kWindowMs / 1000 + 1);
-    if (prev == 0 || static_cast<int32_t>(prev - now) <= 0) {
-        app_wake_guard();
-    }
+    const int64_t now = esp_timer_get_time();
+    s_awake_until_s.store(static_cast<uint32_t>(now / 1000000) + kWindowMs / 1000 + 1);
+    const uint32_t ms = static_cast<uint32_t>(now / 1000);
+    const bool protect = lumenfolio::power::current() == lumenfolio::power::Level::protect;
+    const uint32_t previous = s_fast_until_ms.exchange(ms + (protect ? 1000 : 2000));
+    if (static_cast<int32_t>(previous - ms) <= 0) app_wake_guard();
 }
 
 void close_socket(uint8_t result = kEnd)
@@ -481,6 +483,12 @@ void board_ble_resume_update(bool pending)
     std::lock_guard lock(s_init_mutex);
     if (!s_started) s_started = start_host();
     if (resume) keep_awake();
+}
+
+bool board_ble_needs_full_speed()
+{
+    const uint32_t now = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+    return board_ble_active() && static_cast<int32_t>(s_fast_until_ms.load() - now) > 0;
 }
 
 bool board_ble_active()

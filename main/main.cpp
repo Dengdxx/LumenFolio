@@ -59,12 +59,6 @@ namespace {
 
 constexpr const char *kTag = "LumenFolio";
 
-// 温湿度采样周期。上板验证用 5 s，方便对着传感器确认响应。
-constexpr uint32_t kEnvPollMs = 5000;
-
-// 电池采样周期。电压是慢变量，30 s 一次足够，也避免频繁开合分压开关。
-constexpr uint32_t kPowerPollMs = 30000;
-
 // 空闲多久进深睡：取 2 分钟，既足够蓝牙/Wi-Fi 交互，也严格短于 5 分钟轮播周期，避免轮播永远抢在睡眠前重置计时。
 // 定时唤醒且仅执行自动轮播/防残影补刷、未发生人工操作时，刷完后宽限 15 秒即回睡。
 constexpr uint32_t kIdleSleepMs = 2 * 60 * 1000;
@@ -102,16 +96,21 @@ void update_transfer(uint32_t id, transfer_stage stage, const char *message)
     }
 }
 
+// 仅在 DRF 波形等待阶段允许降频。引脚保持和面板供电仍需维持到 POF 完成。
+std::atomic<bool> s_panel_wait;
+
 /** @brief 驱动已发出 DRF，此时面板波形仍在运行，上传结果可先交付。 */
 void transfer_refresh_started(void *context)
 {
     update_transfer(*static_cast<const uint32_t *>(context), transfer_stage::done, "画面已送达面板");
+    s_panel_wait = true;
+    app_wake_guard();
 }
 
 // 最近一次显示到第几张。放进 RTC 内存，深睡唤醒后接着上一张，不会跳回第一张。
 RTC_DATA_ATTR int s_frame_index;
 
-// 是否接着充电器。power_task 每 30 s 写一次，display_task 读，单字节不加锁。
+// TP4056 边沿和周期采样共同更新外部供电状态。
 std::atomic<bool> s_plugged;
 namespace power = lumenfolio::power;
 std::atomic<power::Level> s_level{power::Level::normal};
@@ -220,7 +219,7 @@ bool quiet_for_power()
     otaStatus_t ota = {};
     otaUpdateGetStatus(&ota);
     return ota.phase == otaIdle &&
-           !weather_busy() && !board_wifi_active() && !board_ble_active() &&
+           !weather_busy() && !board_wifi_active() && !board_ble_needs_full_speed() &&
            s_frame_transfer_count.load() == 0 && !app_storage_transfer_pending();
 }
 
@@ -283,7 +282,9 @@ void power_task(void *)
         } else {
             ESP_LOGW(kTag, "电池采样失败");
         }
-        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(kPowerPollMs)) != 0) {
+        const uint32_t poll_ms = (s_plugged || read_err != ESP_OK || board_wifi_active()) ? 30000 :
+            (power::current() == power::Level::protect ? 60000 : 120000);
+        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(poll_ms)) != 0) {
             // 消抖并合并 TP4056 插入瞬间的 CHRG/STDBY 跳变，立即重采更新灯语。
             vTaskDelay(pdMS_TO_TICKS(60));
             (void)ulTaskNotifyTake(pdTRUE, 0);
@@ -291,28 +292,27 @@ void power_task(void *)
     }
 }
 
+void sample_environment()
+{
+    if (!s_env_task || s_going_to_sleep) return;
+    std::lock_guard lock(s_sensor_mutex);
+    if (s_going_to_sleep) return;
+    shtc3_sample_t sample = {};
+    if (shtc3_read(&sample) == ESP_OK) {
+        deviceStatusSetEnv(sample);
+    } else {
+        ESP_LOGW(kTag, "温湿度读取失败");
+    }
+}
+
 void env_task(void *)
 {
     for (;;) {
-        if (s_going_to_sleep.load()) {
-            vTaskDelay(pdMS_TO_TICKS(100));
-            continue;
-        }
-        shtc3_sample_t sample = {};
-        esp_err_t read_err = ESP_FAIL;
-        {
-            std::lock_guard lock(s_sensor_mutex);
-            if (!s_going_to_sleep.load()) {
-                read_err = shtc3_read(&sample);
-            }
-        }
-        if (read_err == ESP_OK) {
-            deviceStatusSetEnv(sample);
-            ESP_LOGI(kTag, "温湿度 %.1f °C / %.1f %%RH", sample.temperature_c, sample.humidity_percent);
-        } else {
-            ESP_LOGW(kTag, "温湿度读取失败");
-        }
-        vTaskDelay(pdMS_TO_TICKS(kEnvPollMs));
+        sample_environment();
+        const bool online = s_plugged || board_ble_active() || board_wifi_active();
+        const bool protect = power::current() == power::Level::protect;
+        const uint32_t poll_ms = online ? 5000 : (protect ? 300000 : 60000);
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(poll_ms));
     }
 }
 
@@ -326,15 +326,25 @@ public:
 /** @brief 刷新期间锁住翻页键，避免抖动或面板干扰在下一轮多翻一张。 */
 class DisplayKeyLock {
 public:
-    DisplayKeyLock() { board_keys_set_locked(true); }
-    ~DisplayKeyLock() { board_keys_set_locked(false); }
+    DisplayKeyLock()
+    {
+        board_keys_set_locked(true);
+        app_wake_guard();
+    }
+    ~DisplayKeyLock()
+    {
+        board_keys_set_locked(false);
+        app_wake_guard();
+    }
 };
 
 /** @brief 把 back buffer 刷上屏；刷屏灯语由 display_task 统一管理。 */
 bool present_back(const char *what, uint32_t transfer_id = 0)
 {
     update_transfer(transfer_id, transfer_stage::spi, "正在向面板发送画面");
-    const esp_err_t err = epd_fb_present(transfer_id != 0 ? transfer_refresh_started : nullptr, &transfer_id);
+    const esp_err_t err = epd_fb_present(transfer_refresh_started, &transfer_id);
+    s_panel_wait = false;
+    app_wake_guard();
     if (err != ESP_OK) {
         ESP_LOGE(kTag, "刷屏失败：%s", esp_err_to_name(err));
         led_event_post(LED_EV_ANOMALY, 0);
@@ -354,6 +364,7 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id)
         if (!weather_busy() && !weather_begin()) {
             return ESP_FAIL;
         }
+        sample_environment();
         if (!weather_prepare(playlist_weather(), true)) {
             weather_finish(nullptr);
             playlist_shown(kWeatherFile, false);
@@ -452,10 +463,15 @@ uint32_t active_idle_timeout_ms()
  */
 void power_guard_task(void *)
 {
-    bool was_powered = true;
+    bool was_powered = board_wifi_active();
+    bool was_online = false;
+    TickType_t wait_ticks = 0;
 #if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
     esp_pm_lock_handle_t awake = nullptr;
-    bool sleeping = false;
+    bool speed_released = false;
+    esp_pm_lock_handle_t panel_lock = nullptr;
+    bool panel_locked = false;
+    (void)esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "panel", &panel_lock);
     if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "frame", &awake) == ESP_OK) {
         esp_pm_lock_acquire(awake);
         esp_pm_config_t config = {};
@@ -470,7 +486,8 @@ void power_guard_task(void *)
     }
 #endif
     for (;;) {
-        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+        (void)ulTaskNotifyTake(pdTRUE, wait_ticks);
+        wait_ticks = pdMS_TO_TICKS(1000);
 
         otaStatus_t status = {};
         otaUpdateGetStatus(&status);
@@ -478,25 +495,41 @@ void power_guard_task(void *)
         const bool busy = weather_busy() || s_frame_transfer_count.load() > 0 ||
                           display == display_state::starting || display == display_state::busy ||
                           status.phase != otaIdle || app_storage_transfer_pending();
-        const bool powered = s_plugged || usb_serial_jtag_is_connected();
+        // 浅睡中可能错过充电边沿，守护任务醒来时用实际电平兜底。
+        const bool charging = board_power_charge() != BOARD_CHARGE_IDLE;
+        if (charging != s_plugged && s_power_task) xTaskNotifyGive(s_power_task);
+        const bool powered = charging || usb_serial_jtag_is_connected();
+        const bool online = powered || board_ble_active() || board_wifi_active();
+        if (online != was_online && s_env_task) xTaskNotifyGive(s_env_task);
+        was_online = online;
         if (powered && !was_powered) board_wifi_start_sta();
         was_powered = powered;
-        if (!powered && !busy) board_wifi_stop(true);
+        if (!powered && !busy && board_wifi_active()) board_wifi_stop(true);
         const auto level = power::current();
         if (level == power::Level::shutdown && !busy && !external_power()) enter_deep_sleep(true);
         if (s_sleep_requested && !busy) enter_deep_sleep();
         const uint8_t standby_mode = power::effective_mode(board_wifi_standby_mode(), level);
         const bool keep_ble = board_ble_has_bonds() && standby_mode != 0;
 #if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
-        // 仅「间歇」模式在被动广播且未拉起 Wi-Fi 期间释放锁进入自动浅睡；一旦唤醒 BLE 或 Wi-Fi 立即恢复全速。
-        const bool standby = awake && !powered && !busy && !s_sleep_hold &&
-                             keep_ble && standby_mode == 1 && !board_ble_active() && !board_wifi_active();
-        if (sleeping != standby) {
-            if (standby) esp_pm_lock_release(awake);
+        // 波形期只释放满频锁，另持禁浅睡锁，避免自动浅睡改变面板控制脚。
+        const bool can_slow = awake && !powered && !s_sleep_hold && !board_wifi_active() &&
+                              !board_ble_needs_full_speed() && status.phase == otaIdle &&
+                              s_frame_transfer_count.load() == 0;
+        const bool standby = can_slow && !busy && keep_ble && standby_mode == 1;
+        const bool panel = can_slow && panel_lock && s_panel_wait;
+        if (panel && !panel_locked) esp_pm_lock_acquire(panel_lock);
+        const bool release = standby || panel;
+        if (speed_released != release) {
+            if (release) esp_pm_lock_release(awake);
             else esp_pm_lock_acquire(awake);
-            sleeping = standby;
+            speed_released = release;
         }
-        if (standby) continue;
+        if (!panel && panel_locked) esp_pm_lock_release(panel_lock);
+        panel_locked = panel;
+        if (standby) {
+            wait_ticks = pdMS_TO_TICKS(5000);
+            continue;
+        }
 #endif
         if (board_ble_active()) {
             s_interactive_wake.store(true);
@@ -905,6 +938,7 @@ void app_request_sleep()
 void app_hold_awake()
 {
     s_sleep_hold = true;
+    app_wake_guard();
 }
 
 void app_wake_display()
@@ -916,6 +950,15 @@ void app_wake_guard()
 {
     if (s_guard_task != nullptr) {
         xTaskNotifyGive(s_guard_task);
+    }
+}
+
+void app_weather_network_done()
+{
+    otaStatus_t ota = {};
+    otaUpdateGetStatus(&ota);
+    if (!external_power() && ota.phase == otaIdle && s_frame_transfer_count.load() == 0) {
+        board_wifi_release_weather();
     }
 }
 
@@ -931,6 +974,7 @@ void app_frame_transfer_end()
     s_idle_since_us = esp_timer_get_time();
     board_wifi_touch();
     s_frame_transfer_count.fetch_sub(1);
+    app_wake_guard();
 }
 
 void app_describe(char *buf, size_t size)
@@ -1066,6 +1110,7 @@ extern "C" void app_main(void)
     }
     ESP_ERROR_CHECK(ret);
 
+    board_wifi_load_config();
     s_display_signal = xSemaphoreCreateBinaryStatic(&s_display_signal_storage);
     // KEY3 独立判定长按，启动时尽早接管唤醒键，免得 SD 和 Wi-Fi 初始化吞掉长按。
     if (board_keys_init(s_wake.key && s_wake.which == BOARD_KEY_AUX) != ESP_OK) {
@@ -1107,9 +1152,10 @@ extern "C" void app_main(void)
     }
     board_ble_resume_update(otaServicePendingVerification());
 
-    const esp_err_t wifi = board_wifi_start_sta();
-    if (wifi != ESP_OK) {
-        ESP_LOGW(kTag, "Wi-Fi 未启动：%s", esp_err_to_name(wifi));
+    // 普通定时轮播复用 RTC 时间，只有天气等联网业务按需拉起 STA。
+    if (!s_wake.timer || plugged || otaServicePendingVerification()) {
+        const esp_err_t wifi = board_wifi_start_sta();
+        if (wifi != ESP_OK) ESP_LOGW(kTag, "Wi-Fi 未启动：%s", esp_err_to_name(wifi));
     }
 
     ESP_LOGI(kTag, "board ready");
