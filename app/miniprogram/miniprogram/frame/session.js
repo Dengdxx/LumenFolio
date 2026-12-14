@@ -267,6 +267,17 @@ class FrameSession {
     }
   }
 
+  async formatStorage() {
+    const response = await this.link.request("POST", "/frames/format", { timeout: 60000 })
+    if (response.status === 404) throw new Error("请升级相框固件以支持格式化 SD 卡")
+    if (response.status !== 200) throw fail(response.status, response.body, "SD 卡格式化失败")
+    const usage = json(response.body)
+    return {
+      sd: formatUsage(usage.sd),
+      sdMounted: Number(usage.sd && usage.sd.total_bytes) > 0,
+    }
+  }
+
   async pictures(source, after = "") {
     const query = { source }
     if (source === "sd") {

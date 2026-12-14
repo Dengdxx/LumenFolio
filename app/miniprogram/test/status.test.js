@@ -93,6 +93,33 @@ async function testSessionStatusSync() {
   workspace.close()
 }
 
-testSessionStatusSync().then(() => {
+async function testFormatStorage() {
+  const session = new FrameSession({
+    kind: "wifi",
+    host: "192.168.1.20",
+    port: 8080,
+    name: "192.168.1.20",
+    async request(method, path) {
+      assert.equal(method, "POST")
+      assert.equal(path, "/frames/format")
+      return {
+        status: 200,
+        body: Buffer.from(JSON.stringify({ sd: { used_bytes: 16384, total_bytes: 16000000000 } })),
+      }
+    },
+    async close() {},
+  })
+  const formatted = await session.formatStorage()
+  assert.equal(formatted.sdMounted, true)
+  assert.equal(formatted.sd, "16 KB/16000 MB（0.0%）")
+
+  session.link.request = async () => ({ status: 409, body: Buffer.from("SD 卡有画面正在等待送屏\n") })
+  await assert.rejects(() => session.formatStorage(), /正在等待送屏/)
+
+  session.link.request = async () => ({ status: 404, body: Buffer.from("") })
+  await assert.rejects(() => session.formatStorage(), /升级相框固件/)
+}
+
+Promise.all([testSessionStatusSync(), testFormatStorage()]).then(() => {
   console.log("status ok")
 })

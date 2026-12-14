@@ -372,6 +372,7 @@ Page({
       session.pictures(this.data.source),
     ])
     const pictures = page.pictures.map((picture) => present(picture, this.data.source))
+    if (!pictures.length) this.clearThumbCache()
     const current = pictures.find((item) => item.id === this.data.selected)
     this.setData({
       sd: storage.sd,
@@ -390,6 +391,7 @@ Page({
   async refreshBluetooth(session) {
     const page = await session.pictures(this.data.source)
     const pictures = page.pictures.map((picture) => present(picture, this.data.source))
+    if (!pictures.length) this.clearThumbCache()
     const current = pictures.find((item) => item.id === this.data.selected)
     this.setData({
       pictures,

@@ -28,6 +28,12 @@ Page({
     progress: "",
     error: "",
     cloud: "",
+    sd: "",
+    sdMounted: false,
+    sdLoading: false,
+    sdBusy: false,
+    sdError: "",
+    sdMessage: "",
     busy: false,
     openSection: "",
     footerText: "Rev 0.3.0 Designed by HankW & Dengdxx",
@@ -39,11 +45,15 @@ Page({
     const connectionKind = session ? session.link.kind : ""
     this.setData({ connected: Boolean(session), connectionKind, connectionLabel: session ? session.label() : "" })
     if (!session) {
-      this.applyWifi(null, { error: "", wifiSummary: "", wifiError: "", wifiMessage: "" })
+      this.applyWifi(null, {
+        error: "", wifiSummary: "", wifiError: "", wifiMessage: "",
+        sd: "", sdMounted: false, sdLoading: false, sdBusy: false, sdError: "", sdMessage: "",
+      })
       return
     }
-    this.setData({ playlist: null, playlistError: "" })
+    this.setData({ playlist: null, playlistError: "", sdMessage: "", sdError: "" })
     this.syncPlaylist()
+    this.loadStorage()
     this.loadCloud()
     if (connectionKind === "bluetooth") this.loadWifi()
     else this.applyWifi(null, { wifiSummary: "", wifiError: "", wifiMessage: "" })
@@ -53,6 +63,7 @@ Page({
     this.pageSession = null
     this.playlistTicket = (this.playlistTicket || 0) + 1
     this.wifiToken = (this.wifiToken || 0) + 1
+    this.sdToken = (this.sdToken || 0) + 1
   },
 
   goConnect() {
@@ -61,7 +72,9 @@ Page({
 
   toggleSection(event) {
     const section = event.currentTarget.dataset.section
-    this.setData({ openSection: this.data.openSection === section ? "" : section })
+    const next = this.data.openSection === section ? "" : section
+    this.setData({ openSection: next })
+    if (next === "sd" && workspace.current() && !this.data.sdBusy) this.loadStorage()
   },
 
   applyWifi(wifi, extra = {}) {
@@ -253,6 +266,61 @@ Page({
       confirmText: "开始升级",
       success: (result) => { if (result.confirm) this.upgrade() },
     })
+  },
+
+  async loadStorage() {
+    const session = workspace.current()
+    if (!session || this.data.sdBusy) return
+    const token = (this.sdToken = (this.sdToken || 0) + 1)
+    this.setData({ sdLoading: true, sdError: "" })
+    try {
+      const storage = await session.storage()
+      if (session !== workspace.current() || token !== this.sdToken) return
+      this.setData({ sd: storage.sd, sdMounted: storage.sdMounted, sdError: "" })
+    } catch (error) {
+      if (session === workspace.current() && token === this.sdToken) {
+        this.setData({ sd: "", sdMounted: false, sdError: error.message || "读取 SD 卡状态失败" })
+      }
+    } finally {
+      if (token === this.sdToken) this.setData({ sdLoading: false })
+    }
+  },
+
+  confirmFormatSd() {
+    const session = workspace.current()
+    if (!session || !this.data.sdMounted || this.data.sdBusy || this.data.busy || this.data.wifiBusy) return
+    wx.showModal({
+      title: "格式化 SD 卡",
+      content: "将永久删除 SD 卡内的全部照片、小组件、轮播顺序与天气配置缓存，且无法恢复，确定继续吗？",
+      confirmText: "确认格式化",
+      confirmColor: "#D94F3D",
+      success: (result) => { if (result.confirm) this.formatSd() },
+    })
+  },
+
+  async formatSd() {
+    const session = workspace.current()
+    if (!session || this.data.sdBusy || this.data.busy || this.data.wifiBusy) return
+    const token = (this.sdToken = (this.sdToken || 0) + 1)
+    this.setData({ sdBusy: true, sdError: "", sdMessage: "" })
+    try {
+      const storage = await session.formatStorage()
+      if (session !== workspace.current() || token !== this.sdToken) return
+      this.setData({
+        sd: storage.sd,
+        sdMounted: storage.sdMounted,
+        sdError: "",
+        sdMessage: "SD 卡已格式化并清空",
+      })
+      this.syncPlaylist()
+      wx.showToast({ title: "SD 卡已格式化", icon: "none" })
+    } catch (error) {
+      if (session === workspace.current() && token === this.sdToken) {
+        this.setData({ sdError: error.message || "SD 卡格式化失败" })
+      }
+    } finally {
+      if (token === this.sdToken) this.setData({ sdBusy: false })
+    }
   },
 
   async upgrade() {
