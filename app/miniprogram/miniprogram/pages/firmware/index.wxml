@@ -125,7 +125,7 @@
             </view>
             <view class="task-content">
               <view class="task-title">间歇（推荐）</view>
-              <view class="task-meta">1 秒低频广播与自动浅睡，兼顾续航和唤醒</view>
+              <view class="task-meta">自动浅睡，平时每 1 秒广播，电量 6%～20% 时每 5 秒广播</view>
             </view>
             <view class="task-pill">{{standbyMode === 1 ? '已选' : '切换'}}</view>
           </view>
@@ -142,7 +142,7 @@
             </view>
             <view class="task-content">
               <view class="task-title">持续</view>
-              <view class="task-meta">100 ms 高频广播不休眠，手机极速连接（费电）</view>
+              <view class="task-meta">每 100 ms 广播，电量 6%～20% 时自动转为 5 秒广播与浅睡</view>
             </view>
             <view class="task-pill">{{standbyMode === 2 ? '已选' : '切换'}}</view>
           </view>
@@ -159,6 +159,7 @@
         <view class="muted">蓝牙连接相框后，可在这里选择关闭、间歇（推荐）或持续。</view>
       </view>
       <view wx:elif="{{!wifi}}" class="muted">正在读取蓝牙待机设置…</view>
+      <view class="muted">电池供电时，电量 ≤5% 自动关机。按键红闪后回睡，插电后约 1 分钟内恢复。</view>
       <view class="error-banner" wx:if="{{wifiError}}">{{wifiError}}</view>
     </view>
   </view>

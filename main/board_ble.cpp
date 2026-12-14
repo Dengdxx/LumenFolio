@@ -1,4 +1,5 @@
 #include "board_ble.h"
+#include "power_policy.h"
 #include "board_wifi.h"
 #include "app.h"
 
@@ -303,7 +304,9 @@ void update_advertising()
         return;
     }
     const bool pairing = esp_timer_get_time() < s_window_until_us;
-    const uint16_t interval = (pairing || board_wifi_standby_mode() == 2) ? 160 : 1600; // 单位 0.625 ms
+    const auto level = lumenfolio::power::current();
+    if (level == lumenfolio::power::Level::shutdown) return;
+    const uint16_t interval = lumenfolio::power::interval(board_wifi_standby_mode(), level, pairing);
     if (ble_gap_adv_active()) {
         if (s_public == pairing && s_adv_interval == interval) return;
         if (ble_gap_adv_stop() != 0) return;
@@ -338,7 +341,7 @@ void update_advertising()
     if (result == 0) result = ble_gap_adv_start(s_addr_type, nullptr, BLE_HS_FOREVER, &params, on_gap_event, nullptr);
     if (result == 0) {
         led_state_set(LED_STATE_PAIR_WAIT, pairing);
-        ESP_LOGI(kTag, "BLE %s (%d)", pairing ? "pair" : "bonded", count);
+        ESP_LOGI(kTag, "BLE %s (%d) interval=%dms", pairing ? "pair" : "bonded", count, interval * 5 / 8);
     } else {
         ESP_LOGW(kTag, "启动 BLE 广播失败：%d", result);
     }

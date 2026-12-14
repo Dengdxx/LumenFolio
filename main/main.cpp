@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <utility>
 
 #include "app.h"
 #include "console.h"
@@ -16,6 +17,7 @@
 #include "board_keys.h"
 #include "board_pins.h"
 #include "board_power.h"
+#include "power_policy.h"
 #include "board_sd.h"
 #include "playlist.h"
 #include "weather.h"
@@ -110,7 +112,9 @@ RTC_DATA_ATTR int s_frame_index;
 
 // 是否接着充电器。power_task 每 30 s 写一次，display_task 读，单字节不加锁。
 std::atomic<bool> s_plugged;
-std::atomic<bool> s_low_battery;
+namespace power = lumenfolio::power;
+std::atomic<power::Level> s_level{power::Level::normal};
+RTC_DATA_ATTR bool s_shutdown_latched;
 
 /** @brief 显示任务发布的状态，供电源守护与命令入口读取。 */
 enum class display_state { starting, idle, busy, dead };
@@ -186,9 +190,46 @@ void install_charge_edge_watch(TaskHandle_t target)
     }
 }
 
+bool external_power()
+{
+    return board_power_charge() != BOARD_CHARGE_IDLE || usb_serial_jtag_is_connected();
+}
+
+/** @brief 关机、保护边界附近复测，三组中位数抑制短时跌落。 */
+esp_err_t read_power(board_power_sample_t &sample)
+{
+    esp_err_t result = board_power_read(&sample);
+    if (result != ESP_OK || sample.charge != BOARD_CHARGE_IDLE || sample.percent > 21) return result;
+    board_power_sample_t second = {}, third = {};
+    result = board_power_read(&second);
+    if (result != ESP_OK) return result;
+    result = board_power_read(&third);
+    if (result != ESP_OK) return result;
+    if (sample.millivolts > second.millivolts) std::swap(sample, second);
+    if (second.millivolts > third.millivolts) std::swap(second, third);
+    if (sample.millivolts < second.millivolts) sample = second;
+    sample.charge = board_power_charge();
+    return ESP_OK;
+}
+
+bool quiet_for_power()
+{
+    const auto display = s_display_state.load();
+    if (display != display_state::idle && display != display_state::dead) return false;
+    otaStatus_t ota = {};
+    otaUpdateGetStatus(&ota);
+    return ota.phase == otaIdle &&
+           !weather_busy() && !board_wifi_active() && !board_ble_active() &&
+           s_frame_transfer_count.load() == 0 && !app_storage_transfer_pending();
+}
+
 void power_task(void *)
 {
     install_charge_edge_watch(xTaskGetCurrentTaskHandle());
+    esp_pm_lock_handle_t sampling = nullptr;
+#if CONFIG_PM_ENABLE
+    (void)esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "adc", &sampling);
+#endif
     board_charge_t last_charge = BOARD_CHARGE_UNKNOWN;
     int last_percent = -1;
 
@@ -202,7 +243,16 @@ void power_task(void *)
         {
             std::lock_guard lock(s_sensor_mutex);
             if (!s_going_to_sleep.load()) {
-                read_err = board_power_read(&sample);
+                if (sampling) esp_pm_lock_acquire(sampling);
+                const bool quiet = quiet_for_power();
+                read_err = read_power(sample);
+                if (sampling) esp_pm_lock_release(sampling);
+                // 负载期间仍响应充电边沿，沿用最近的空载电量，避免刷屏压降触发关机。
+                if (read_err == ESP_OK && sample.charge == BOARD_CHARGE_IDLE &&
+                    (!quiet || !quiet_for_power())) {
+                    board_power_sample_t previous = {};
+                    if (deviceStatusPower(&previous)) sample.percent = previous.percent;
+                }
             }
         }
         if (read_err == ESP_OK) {
@@ -220,10 +270,12 @@ void power_task(void *)
                 last_percent = sample.percent;
             }
             led_state_set(LED_STATE_CHARGING, plugged);
-            s_low_battery = sample.percent <= 10;
+            const auto level = power::classify(sample.percent, plugged || usb_serial_jtag_is_connected(), false);
+            const bool level_changed = s_level.exchange(level) != level;
+            if (level_changed && level != power::Level::shutdown) board_ble_refresh_advertising();
             const bool changed = s_plugged.exchange(plugged) != plugged;
             last_charge = sample.charge;
-            if (changed) app_wake_guard();
+            if (changed || level_changed) app_wake_guard();
 
             ESP_LOGI(kTag, "电池 %d mV（%u%%），%s", sample.millivolts,
                      static_cast<unsigned>(sample.percent), charge_name(sample.charge));
@@ -360,7 +412,7 @@ esp_err_t show_picked_frame(const display_request &request)
  * 顺序不能换：先停止 BLE 回调，再熄灯、卸载文件系统、释放面板控制脚，最后断 3V3_EXT 并睡。
  * 面板断电时控制脚若还拉着高电平，会经 ESD 二极管倒灌进已经关断的电源轨。
  */
-[[noreturn]] void enter_deep_sleep()
+[[noreturn]] void enter_deep_sleep(bool shutdown = false)
 {
     s_going_to_sleep.store(true);
     {
@@ -381,7 +433,8 @@ esp_err_t show_picked_frame(const display_request &request)
     board_sd_unmount();  // 让 FAT 落盘、卡退出传输态
     epdParkBus();
     board_power_rail_off();
-    lumenfolio::board_sleep::enter(playlist_sleep_seconds());
+    s_shutdown_latched = shutdown;
+    lumenfolio::board_sleep::enter(shutdown ? power::kChargeCheckSeconds : playlist_sleep_seconds());
 }
 
 uint32_t active_idle_timeout_ms()
@@ -407,7 +460,11 @@ void power_guard_task(void *)
         config.max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
         config.min_freq_mhz = 40;
         config.light_sleep_enable = true;
-        if (esp_pm_configure(&config) != ESP_OK) awake = nullptr;
+        if (esp_pm_configure(&config) != ESP_OK) {
+            esp_pm_lock_release(awake);
+            esp_pm_lock_delete(awake);
+            awake = nullptr;
+        }
     }
 #endif
     for (;;) {
@@ -415,15 +472,19 @@ void power_guard_task(void *)
 
         otaStatus_t status = {};
         otaUpdateGetStatus(&status);
-        const bool busy = weather_busy() || s_frame_transfer_count.load() > 0 || s_display_state != display_state::idle ||
+        const auto display = s_display_state.load();
+        const bool busy = weather_busy() || s_frame_transfer_count.load() > 0 ||
+                          display == display_state::starting || display == display_state::busy ||
                           status.phase != otaIdle || app_storage_transfer_pending();
         const bool powered = s_plugged || usb_serial_jtag_is_connected();
         if (powered && !was_powered) board_wifi_start_sta();
         was_powered = powered;
         if (!powered && !busy) board_wifi_stop(true);
+        const auto level = power::current();
+        if (level == power::Level::shutdown && !busy && !external_power()) enter_deep_sleep(true);
         if (s_sleep_requested && !busy) enter_deep_sleep();
-        const uint8_t standby_mode = board_wifi_standby_mode();
-        const bool keep_ble = !s_low_battery && board_ble_has_bonds() && standby_mode != 0;
+        const uint8_t standby_mode = power::effective_mode(board_wifi_standby_mode(), level);
+        const bool keep_ble = board_ble_has_bonds() && standby_mode != 0;
 #if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
         // 仅「间歇」模式在被动广播且未拉起 Wi-Fi 期间释放锁进入自动浅睡；一旦唤醒 BLE 或 Wi-Fi 立即恢复全速。
         const bool standby = awake && !powered && !busy && !s_sleep_hold &&
@@ -675,6 +736,13 @@ void display_task(void *)
 
         // 手动指令和上传优先，只有空闲的显示任务可以启动自动刷新。
         bool automatic = false;
+        if (power::current() == power::Level::shutdown || s_going_to_sleep) {
+            update_transfer(picked.transfer_id, transfer_stage::failed, "低电关机");
+            if (picked.cmd == display_cmd::pick_sd && strcmp(picked.sd_name, kWeatherFile) == 0) {
+                weather_finish("低电关机");
+            }
+            continue;
+        }
         if (!woke) {
             if (!playlist_due() || s_frame_transfer_count.load() > 0 || weather_busy()) continue;
             otaStatus_t ota = {};
@@ -747,10 +815,16 @@ void display_task(void *)
 
 }  // namespace
 
+lumenfolio::power::Level lumenfolio::power::current()
+{
+    return s_level.load();
+}
+
 static esp_err_t post_display(display_cmd cmd, const char *sd_name, uint32_t transfer_id)
 {
     const auto state = s_display_state.load();
-    if (s_cmds == nullptr || state == display_state::dead ||
+    if (s_going_to_sleep || power::current() == power::Level::shutdown ||
+        s_cmds == nullptr || state == display_state::dead ||
         (transfer_id != 0 && state == display_state::starting)) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -876,8 +950,12 @@ void app_describe(char *buf, size_t size)
 
     board_power_sample_t power = {};
     if (deviceStatusPower(&power)) {
-        append(buf, size, &used, "battery=%dmV %u%% %s\n", power.millivolts,
-               static_cast<unsigned>(power.percent), charge_name(power.charge));
+        const auto level = lumenfolio::power::current();
+        const char *name = level == lumenfolio::power::Level::normal ? "normal"
+                         : level == lumenfolio::power::Level::protect ? "protect" : "shutdown";
+        append(buf, size, &used, "battery=%dmV %u%% %s level=%s standby=%u\n", power.millivolts,
+               static_cast<unsigned>(power.percent), charge_name(power.charge), name,
+               static_cast<unsigned>(lumenfolio::power::effective_mode(board_wifi_standby_mode(), level)));
     }
     shtc3_sample_t env = {};
     if (deviceStatusEnv(&env)) {
@@ -917,12 +995,29 @@ extern "C" void app_main(void)
     s_wake = lumenfolio::board_sleep::wakeup();
     s_interactive_wake.store(!s_wake.timer);
     bool refresh_on_start = false;
+    // 关机只轮询 TP4056。USB 驱动启动时默认已连接，不能用它解除关机锁存。
+    if (s_shutdown_latched && board_power_charge() != BOARD_CHARGE_IDLE) {
+        vTaskDelay(pdMS_TO_TICKS(60));
+        s_shutdown_latched = board_power_charge() == BOARD_CHARGE_IDLE;
+    }
+    // 无线和面板尚未上电，先拦截低电冷启动、按键翻页和定时轮播。
+    board_power_sample_t initial = {};
+    const bool sampled = !s_shutdown_latched && board_power_init() == ESP_OK && read_power(initial) == ESP_OK;
+    const bool plugged = !s_shutdown_latched && external_power();
+    if (sampled || s_shutdown_latched) {
+        s_level.store(power::classify(initial.percent, plugged, s_shutdown_latched));
+    }
+    if (power::current() == power::Level::shutdown) {
+        s_shutdown_latched = true;
+        if (s_wake.key && led_fsm_init() == ESP_OK) {
+            led_event_post(LED_EV_TIMEOUT, 0);
+            vTaskDelay(pdMS_TO_TICKS(700));
+            led_fsm_suspend();
+        }
+        lumenfolio::board_sleep::enter(power::kChargeCheckSeconds);
+    }
     if (s_wake.timer) {
         // 到期轮播优先于维护补刷，其余唤醒只检查供电。
-        board_power_sample_t sample = {};
-        const bool sampled = board_power_init() == ESP_OK && board_power_read(&sample) == ESP_OK;
-        const bool plugged = sampled && (sample.charge == BOARD_CHARGE_CHARGING ||
-                                         sample.charge == BOARD_CHARGE_FULL);
         if (plugged) {
             ESP_LOGI(kTag, "定时唤醒：检测到充电器，按正常开机处理");
             s_interactive_wake.store(true);
@@ -948,6 +1043,7 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(otaServiceInit());
     // 身份在任何网络初始化之前定下来；状态里再带上电池与温湿度。
     deviceStatusInit();
+    if (sampled) deviceStatusSetPower(initial);
     otaServiceSetStatusExtra(deviceStatusJson);
     esp_err_t ret = nvs_flash_init();
     if ((ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) &&

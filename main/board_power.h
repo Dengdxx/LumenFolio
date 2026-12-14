@@ -51,3 +51,6 @@ esp_err_t board_power_init();
  * @note 非线程安全，只在同一个任务里调用。
  */
 esp_err_t board_power_read(board_power_sample_t *out);
+
+/** @brief 只检查 TP4056 两路状态，供关机轮询使用，跳过 ADC 和分压。 */
+board_charge_t board_power_charge();

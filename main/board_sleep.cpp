@@ -49,11 +49,9 @@ lumenfolio::board_sleep::wake_info lumenfolio::board_sleep::wakeup()
     const uint32_t causes = esp_sleep_get_wakeup_causes();
     if ((causes & (1U << ESP_SLEEP_WAKEUP_TIMER)) != 0) {
         info.timer = true;
-        return info;
+    } else {
+        s_timer_wakes = 0;
     }
-
-    // 冷启动或按键唤醒都说明画面刚被彻底换过，重新计 24 h。
-    s_timer_wakes = 0;
 
     if ((causes & (1U << ESP_SLEEP_WAKEUP_EXT1)) == 0) {
         return info;

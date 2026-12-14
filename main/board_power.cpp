@@ -143,10 +143,14 @@ esp_err_t board_power_read(board_power_sample_t *out)
                       static_cast<int>(lumenfolio::board::kBatteryDividerDen);
     out->percent = voltage_to_percent(out->millivolts);
 
+    out->charge = board_power_charge();
+    return ESP_OK;
+}
+
+board_charge_t board_power_charge()
+{
     const bool charging = gpio_get_level(lumenfolio::board::kPowerChgStat) == lumenfolio::board::kChargeActiveLevel;
     const bool full     = gpio_get_level(lumenfolio::board::kPowerFullStat) == lumenfolio::board::kChargeActiveLevel;
-    out->charge = charging ? BOARD_CHARGE_CHARGING
-                : full     ? BOARD_CHARGE_FULL
-                           : BOARD_CHARGE_IDLE;
-    return ESP_OK;
+    if (charging) return BOARD_CHARGE_CHARGING;
+    return full ? BOARD_CHARGE_FULL : BOARD_CHARGE_IDLE;
 }

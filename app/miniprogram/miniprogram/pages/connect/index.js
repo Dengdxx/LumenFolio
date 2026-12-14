@@ -264,7 +264,8 @@ Page({
       await watch.ready
       await new Promise((resolve) => {
         this.finishWatch = resolve
-        this.watchTimer = setTimeout(resolve, 8000)
+        // 保护档每 5 秒广播一次，至少留出两个完整广播周期。
+        this.watchTimer = setTimeout(resolve, 12000)
       })
       if (this.watch === watch && !this.data.devices.length) {
         this.setData({ message: "唤醒相框后重新查找。首次配对请长按重刷键两秒。" })
