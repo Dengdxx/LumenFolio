@@ -2,6 +2,12 @@ const { durationLabel, chooseDuration } = require("../../frame/duration")
 const { bmpFromThumb, writeThumbnail, removeFile } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
 
+const MAX_THUMB_CACHE = 16
+
+function thumbCacheKey(id, picture) {
+  return `${id}:${picture && picture.revision ? picture.revision : ""}`
+}
+
 function wifiPrewarmLabel(session) {
   if (!session || session.link.kind !== "bluetooth") return ""
   if (session.wifiWarmState === "ready") return "Wi-Fi 预览就绪"
@@ -39,6 +45,10 @@ Page({
       })
     }
     const session = workspace.current()
+    if (this.cachedSession !== session) {
+      this.clearThumbCache()
+      this.cachedSession = session
+    }
     if (!session) {
       this.setData({
         connected: false,
@@ -111,8 +121,29 @@ Page({
       this.unsubscribe = null
     }
     this.resetDragState()
-    removeFile(this.thumbPath)
+    this.clearThumbCache()
+  },
+
+  clearThumbCache() {
+    if (this.thumbCache) {
+      for (const path of this.thumbCache.values()) removeFile(path)
+      this.thumbCache.clear()
+    }
     this.thumbPath = ""
+  },
+
+  saveThumbCache(key, path) {
+    if (!this.thumbCache) this.thumbCache = new Map()
+    const previous = this.thumbCache.get(key)
+    if (previous && previous !== path) removeFile(previous)
+    this.thumbCache.delete(key)
+    this.thumbCache.set(key, path)
+    while (this.thumbCache.size > MAX_THUMB_CACHE) {
+      const oldestKey = this.thumbCache.keys().next().value
+      const oldestPath = this.thumbCache.get(oldestKey)
+      this.thumbCache.delete(oldestKey)
+      if (oldestPath && oldestPath !== this.thumbPath) removeFile(oldestPath)
+    }
   },
 
   noop() {},
@@ -255,6 +286,10 @@ Page({
     this.setData({ dragPressedIndex: -1, draggingIndex: -1, pictures: next, orderBusy: true, error: "" })
 
     const session = workspace.current()
+    if (this.cachedSession !== session) {
+      this.clearThumbCache()
+      this.cachedSession = session
+    }
     if (!session) {
       this.setData({ orderBusy: false })
       return
@@ -360,22 +395,31 @@ Page({
       return
     }
     const picture = this.data.pictures.find((item) => item.id === id)
+    const cacheKey = thumbCacheKey(id, picture)
+    const cached = this.thumbCache && this.thumbCache.get(cacheKey)
+    if (cached) {
+      this.previewRequest = (this.previewRequest || 0) + 1
+      this.thumbCache.delete(cacheKey)
+      this.thumbCache.set(cacheKey, cached)
+      this.thumbPath = cached
+      this.setData({ selected: id, rule: picture && picture.rule, preview: cached, previewLoading: false, previewError: "", error: "" })
+      return
+    }
     this.setData({ rule: picture && picture.rule })
     const request = (this.previewRequest || 0) + 1
     this.previewRequest = request
     this.setData({ selected: id, preview: "", previewLoading: true, previewError: "", error: "" })
     try {
       const scale = 2
-      const thumb = await session.thumbnail(this.data.source, id, scale, "rle")
+      const thumb = await session.thumbnail(this.data.source, id, scale, "lth2")
       const path = await writeThumbnail(bmpFromThumb(thumb.data, thumb.width, thumb.height))
       if (this.previewRequest !== request) {
         removeFile(path)
         return
       }
-      const previous = this.thumbPath
       this.thumbPath = path
+      this.saveThumbCache(cacheKey, path)
       this.setData({ preview: path, previewLoading: false, previewError: "" })
-      if (previous && previous !== path) removeFile(previous)
     } catch (error) {
       if (this.previewRequest === request) {
         this.setData({ preview: "", previewLoading: false, previewError: error.message || "预览加载失败" })
@@ -442,7 +486,18 @@ Page({
     this.previewRequest = (this.previewRequest || 0) + 1
     this.setData({ busy: true, error: "" })
     try {
-      await session.remove(this.data.source, this.data.selected)
+      const removedId = this.data.selected
+      await session.remove(this.data.source, removedId)
+      if (this.thumbCache) {
+        const prefix = `${removedId}:`
+        for (const [key, path] of this.thumbCache.entries()) {
+          if (key.startsWith(prefix)) {
+            this.thumbCache.delete(key)
+            removeFile(path)
+          }
+        }
+      }
+      this.thumbPath = ""
       this.setData({ selected: "", preview: "", previewLoading: false })
       await this.refresh()
     } catch (error) {

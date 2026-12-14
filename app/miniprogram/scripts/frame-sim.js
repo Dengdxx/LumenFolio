@@ -6,6 +6,7 @@
 
 const http = require("node:http")
 const { URL } = require("node:url")
+const zlib = require("node:zlib")
 
 function parseArgs(argv) {
   const options = { port: 8080, host: "127.0.0.1", proxy: "", wakeMs: 1200, mv: 3990, charge: "idle" }
@@ -56,6 +57,25 @@ function makeThumbRgb565(width, height, seed = 1) {
     }
   }
   return buf
+}
+
+function makeThumbLth2(width, height, seed = 1) {
+  const palette = [0x0000, 0xffff, 0xffe0, 0xf800, 0x001f, 0x07e0]
+  const indices = Buffer.allocUnsafe(width * height)
+  for (let y = 0; y < height; y += 1) {
+    const band = Math.floor((y / height) * 6 + seed) % palette.length
+    for (let x = 0; x < width; x += 1) {
+      indices[y * width + x] = ((Math.floor(x / 48) + Math.floor(y / 48)) % 7 === 0) ? 1 : band
+    }
+  }
+  const compressed = zlib.deflateSync(indices)
+  const out = Buffer.alloc(260 + compressed.length)
+  out.write("LTH2", 0, "ascii")
+  out.writeUInt16LE(width, 4)
+  out.writeUInt16LE(height, 6)
+  for (let i = 0; i < palette.length; i += 1) out.writeUInt16LE(palette[i], 8 + i * 2)
+  compressed.copy(out, 260)
+  return out
 }
 
 function createSimulator(options = {}) {
@@ -268,8 +288,13 @@ function createSimulator(options = {}) {
     if (req.method === "GET" && path === "/frame/thumb") {
       const scale = Math.max(1, Number(url.searchParams.get("scale") || 2))
       const id = url.searchParams.get("id") || ""
+      const format = url.searchParams.get("format") || ""
+      const width = Math.floor(1200 / scale)
+      const height = Math.floor(1600 / scale)
       const seed = Math.max(1, state.frames.findIndex((item) => item.id === id) + 1)
-      const buf = makeThumbRgb565(Math.floor(1200 / scale), Math.floor(1600 / scale), seed)
+      const buf = format === "lth2" && scale === 2
+        ? makeThumbLth2(width, height, seed)
+        : makeThumbRgb565(width, height, seed)
       res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": buf.length })
       return res.end(buf)
     }

@@ -22,6 +22,7 @@ class FrameSession {
   constructor(link) {
     this.link = link
     this.lanSession = null
+    this.lastLanOkAt = 0
     this.borrowingWifi = 0
     this.onTransferState = null
     this.lastStatus = null
@@ -174,6 +175,7 @@ class FrameSession {
       if (!this.identity || this.identity !== status.identity) throw new Error("局域网设备与蓝牙相框不一致")
       if (this.closed || this.link.closed) throw new Error("连接已关闭")
       this.lanSession = next
+      this.lastLanOkAt = Date.now()
       this.recordStatus(status)
       this.setWifiWarmState("ready", wifi.ip)
       rememberAddress(wifi.ip)
@@ -196,8 +198,14 @@ class FrameSession {
   /** 只在发送前降级，已发送的请求由回执判定结果，禁止跨通道重复提交。 */
   async transport(preview = false) {
     if (this.link.kind === "wifi") {
-      await this.status(3500)
+      if (!preview || Date.now() - this.lastLanOkAt >= 4000) {
+        await this.status(3500)
+        this.lastLanOkAt = Date.now()
+      }
       return this
+    }
+    if (preview && this.lanSession && Date.now() - this.lastLanOkAt < 4000) {
+      return this.lanSession
     }
     if (!this.preparing) this.preparing = this.prepareWifi().finally(() => { this.preparing = null })
     try {
@@ -275,8 +283,19 @@ class FrameSession {
     const query = { source, id }
     if (scale !== 10) query.scale = String(scale)
     if (format) query.format = format
-    const transport = await this.transport(true)
-    const response = await transport.link.request("GET", "/frame/thumb", { query, timeout: 60000 })
+    let transport = await this.transport(true)
+    let response
+    try {
+      response = await transport.link.request("GET", "/frame/thumb", { query, timeout: 60000 })
+    } catch (error) {
+      if (transport !== this.lanSession) throw error
+      this.lanSession = null
+      this.lastLanOkAt = 0
+      this.setWifiWarmState("idle")
+      transport = await this.transport(true)
+      response = await transport.link.request("GET", "/frame/thumb", { query, timeout: 60000 })
+    }
+    this.lastLanOkAt = Date.now()
     if (response.status !== 200) throw fail(response.status, response.body, "这张图片暂时没有缩略图")
     return {
       data: response.body,
