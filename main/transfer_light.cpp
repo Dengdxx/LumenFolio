@@ -3,6 +3,7 @@
 #include <cstring>
 #include <mutex>
 
+#include "esp_coexist.h"
 #include "led_fsm.h"
 #include "lwip/sockets.h"
 
@@ -55,7 +56,11 @@ void set_transfer(transfer_light_t channel, bool begin)
     auto &active = transfers[channel];
     if (begin) ++active;
     else if (active) --active;
-    led_state_set(channel == TRANSFER_LIGHT_WIFI ? LED_STATE_WIFI_XFER : LED_STATE_BLE_XFER, active != 0);
+    const bool on = active != 0;
+    if (channel == TRANSFER_LIGHT_WIFI) {
+        esp_coex_preference_set(on ? ESP_COEX_PREFER_WIFI : ESP_COEX_PREFER_BALANCE);
+    }
+    led_state_set(channel == TRANSFER_LIGHT_WIFI ? LED_STATE_WIFI_XFER : LED_STATE_BLE_XFER, on);
 }
 }  // namespace
 
