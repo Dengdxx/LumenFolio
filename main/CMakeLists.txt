@@ -2,7 +2,7 @@ idf_component_register(SRCS "board_ble.cpp" "main.cpp" "playlist.cpp" "widget.cp
                     INCLUDE_DIRS "."
                     REQUIRES epd709 epd_fb esp_driver_rmt esp_driver_i2c esp_driver_usb_serial_jtag esp_adc fatfs esp_driver_sdmmc sdmmc ota esp_http_server esp_wifi esp_netif esp_event nvs_flash esp_timer epd_frame shtc3
                     PRIV_REQUIRES esp_pm bt lwip esp_hw_support esp_http_client mbedtls esp_rom
-                    EMBED_FILES "bulletin_font.bin")
+                    EMBED_FILES "bulletin_font.bin" "shutdown_frame.bin")
 
 option(LUMEN_EPD_SELF_TEST "上电只运行 EPD 硬件自检" OFF)
 if(LUMEN_EPD_SELF_TEST)

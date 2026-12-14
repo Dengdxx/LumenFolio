@@ -57,6 +57,7 @@ bool press_allowed(TickType_t now)
 
 void post_event(board_key_t key)
 {
+    app_sample_power_now();
     const board_key_event_t event = {key};
     if (xQueueSend(s_queue, &event, 0) != pdTRUE) {
         ESP_LOGW(kTag, "按键队列已满，丢弃 KEY%d", static_cast<int>(key) + 1);
@@ -108,6 +109,7 @@ void wait_for_press()
     for (const auto &route : kRoutes) gpio_intr_enable(route.pin);
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     for (const auto &route : kRoutes) gpio_intr_disable(route.pin);
+    app_sample_power_now();
 }
 
 /**
@@ -184,6 +186,7 @@ void key_task(void *)
                 now - pressed_at[i] >= long_ticks) {
                 long_fired[i] = true;
                 ESP_LOGI(kTag, "%s 长按，打开蓝牙窗口", kRoutes[i].name);
+                app_sample_power_now();
                 board_ble_open_window();
             }
         }

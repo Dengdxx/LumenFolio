@@ -101,7 +101,10 @@ void keep_awake()
     const uint32_t ms = static_cast<uint32_t>(now / 1000);
     const bool protect = lumenfolio::power::current() == lumenfolio::power::Level::protect;
     const uint32_t previous = s_fast_until_ms.exchange(ms + (protect ? 1000 : 2000));
-    if (static_cast<int32_t>(previous - ms) <= 0) app_wake_guard();
+    if (static_cast<int32_t>(previous - ms) <= 0) {
+        app_wake_guard();
+        app_sample_power_now();
+    }
 }
 
 void close_socket(uint8_t result = kEnd)
@@ -357,6 +360,7 @@ int on_gap_event(ble_gap_event *event, void *)
         if (event->connect.status == 0) {
             s_conn = event->connect.conn_handle;
             keep_awake();
+            app_sample_power_now();
             // 手机端会自行发起连接参数更新。这里再请求一次会让两条 update
             // 流程重叠，ESP32-S3 的控制器可能断言重启。
             const int result = ble_gap_security_initiate(s_conn);
@@ -470,6 +474,7 @@ bool start_host()
 void board_ble_open_window()
 {
     keep_awake();
+    app_sample_power_now();
     std::lock_guard lock(s_init_mutex);
     if (s_stopping) return;
     if (!s_started) s_started = start_host();
