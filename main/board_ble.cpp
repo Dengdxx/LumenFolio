@@ -100,10 +100,9 @@ void keep_awake()
     s_awake_until_s.store(static_cast<uint32_t>(now / 1000000) + kWindowMs / 1000 + 1);
     const uint32_t ms = static_cast<uint32_t>(now / 1000);
     const bool protect = lumenfolio::power::current() == lumenfolio::power::Level::protect;
-    const uint32_t previous = s_fast_until_ms.exchange(ms + (protect ? 1000 : 2000));
+    const uint32_t previous = s_fast_until_ms.exchange(ms + (protect ? 1200 : 3000));
     if (static_cast<int32_t>(previous - ms) <= 0) {
         app_wake_guard();
-        app_sample_power_now();
     }
 }
 
@@ -311,7 +310,8 @@ void update_advertising()
     const bool pairing = esp_timer_get_time() < s_window_until_us;
     const auto level = lumenfolio::power::current();
     if (level == lumenfolio::power::Level::shutdown) return;
-    const uint16_t interval = lumenfolio::power::interval(board_wifi_standby_mode(), level, pairing);
+    const uint16_t interval = lumenfolio::power::interval(
+        board_wifi_standby_mode(), level, pairing, app_external_power());
     if (ble_gap_adv_active()) {
         if (s_public == pairing && s_adv_interval == interval) return;
         if (ble_gap_adv_stop() != 0) return;

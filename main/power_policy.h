@@ -28,10 +28,10 @@ constexpr uint8_t effective_mode(uint8_t configured, Level level)
     return configured;
 }
 
-/** @brief 配对窗口保持快速可发现，后台白名单广播按电量调整。单位为 0.625 ms。 */
-constexpr uint16_t interval(uint8_t configured, Level level, bool pairing)
+/** @brief 配对窗口与外部供电保持快速可发现，电池后台白名单广播按电量调整。单位为 0.625 ms。 */
+constexpr uint16_t interval(uint8_t configured, Level level, bool pairing, bool powered = false)
 {
-    if (pairing || effective_mode(configured, level) == 2) return 160;
+    if (pairing || powered || effective_mode(configured, level) == 2) return 160;
     return level == Level::protect ? 8000 : 1600;
 }
 

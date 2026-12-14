@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "board_power.h"
 #include "shtc3.h"
@@ -26,6 +27,9 @@ void deviceStatusSetPower(const board_power_sample_t &sample);
 
 /** @brief 记录最近一次温湿度采样。 */
 void deviceStatusSetEnv(const shtc3_sample_t &sample);
+
+/** @brief 记录当前电源档位对应的 Wi-Fi 空闲关停毫秒数；0 表示外供不断开。 */
+void deviceStatusSetWifiIdleMs(uint32_t ms);
 
 /**
  * @brief 取最近一次电池采样。

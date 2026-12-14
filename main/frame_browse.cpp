@@ -662,17 +662,24 @@ void escape_json(char *out, const char *value)
     *out = '\0';
 }
 
-esp_err_t send_list_item(httpd_req_t *request, const char *id, const char *name, bool first, const char *revision = nullptr)
+int format_list_item(char *out, size_t cap, const char *id, const char *name, bool first, const char *revision = nullptr)
 {
     constexpr size_t kEscapedBytes = (BOARD_SD_FRAME_NAME_BYTES - 1) * 6 + 1;
     char escaped_id[kEscapedBytes], escaped_name[kEscapedBytes];
     escape_json(escaped_id, id);
     escape_json(escaped_name, name);
-    char json[kEscapedBytes * 2 + 192];
     const auto rule = playlist_rule(id);
-    snprintf(json, sizeof(json), "%s{\"id\":\"%s\",\"name\":\"%s\",\"revision\":\"%s\",\"enabled\":%s,\"minutes\":%d}",
-             first ? "" : ",", escaped_id, escaped_name, revision ? revision : "",
-             rule.enabled ? "true" : "false", rule.minutes);
+    return snprintf(out, cap, "%s{\"id\":\"%s\",\"name\":\"%s\",\"revision\":\"%s\",\"enabled\":%s,\"minutes\":%d}",
+                    first ? "" : ",", escaped_id, escaped_name, revision ? revision : "",
+                    rule.enabled ? "true" : "false", rule.minutes);
+}
+
+esp_err_t send_list_item(httpd_req_t *request, const char *id, const char *name, bool first, const char *revision = nullptr)
+{
+    constexpr size_t kEscapedBytes = (BOARD_SD_FRAME_NAME_BYTES - 1) * 6 + 1;
+    char json[kEscapedBytes * 2 + 192];
+    const int n = format_list_item(json, sizeof(json), id, name, first, revision);
+    if (n < 0 || static_cast<size_t>(n) >= sizeof(json)) return ESP_FAIL;
     return httpd_resp_sendstr_chunk(request, json);
 }
 
@@ -700,8 +707,56 @@ esp_err_t handle_frame_list(httpd_req_t *request)
 
     httpd_resp_set_type(request, "application/json");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
-    if (httpd_resp_sendstr_chunk(request, available ? "{\"available\":true,\"frames\":["
-                                                   : "{\"available\":false,\"frames\":[") != ESP_OK) {
+    const char *head = available ? "{\"available\":true,\"frames\":[" : "{\"available\":false,\"frames\":[";
+
+    // 优先在 PSRAM 整包拼完后走定长发送，消除逐条 chunked 在蓝牙回环和局域网下的往返等待。
+    constexpr size_t kListBufCap = 65536;
+    auto *buf = static_cast<char *>(heap_caps_malloc(kListBufCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (buf != nullptr) {
+        size_t used = 0;
+        bool fits = true;
+        const int head_len = snprintf(buf, kListBufCap, "%s", head);
+        if (head_len < 0 || static_cast<size_t>(head_len) >= kListBufCap) fits = false;
+        else used = static_cast<size_t>(head_len);
+
+        for (int i = 0; fits && i < count; ++i) {
+            const char *name = s_sd_page.names[i];
+            char revision[64];
+            if (page.limit != 0) {
+                const auto &file = s_sd_page.revisions[i];
+                snprintf(revision, sizeof(revision), "%" PRIx32 ":%" PRIx32 ":%zu:%" PRId64,
+                         s_sd_page.card_manufacturer, s_sd_page.card_serial, file.bytes, file.modified);
+            }
+            const int n = format_list_item(buf + used, kListBufCap - used, name, name, i == 0,
+                                           page.limit != 0 ? revision : nullptr);
+            if (n < 0 || static_cast<size_t>(n) >= kListBufCap - used) {
+                fits = false;
+                break;
+            }
+            used += static_cast<size_t>(n);
+        }
+        if (fits) {
+            if (page.limit != 0) {
+                char escaped[BOARD_SD_FRAME_NAME_BYTES * 6] = {};
+                if (s_sd_page.more) escape_json(escaped, s_sd_page.names[count - 1]);
+                const int n = snprintf(buf + used, kListBufCap - used, "],\"next\":\"%s\"}", escaped);
+                if (n < 0 || static_cast<size_t>(n) >= kListBufCap - used) fits = false;
+                else used += static_cast<size_t>(n);
+            } else {
+                const int n = snprintf(buf + used, kListBufCap - used, "]}");
+                if (n < 0 || static_cast<size_t>(n) >= kListBufCap - used) fits = false;
+                else used += static_cast<size_t>(n);
+            }
+        }
+        if (fits) {
+            const esp_err_t send_err = httpd_resp_send(request, buf, static_cast<ssize_t>(used));
+            heap_caps_free(buf);
+            return send_err;
+        }
+        heap_caps_free(buf);
+    }
+
+    if (httpd_resp_sendstr_chunk(request, head) != ESP_OK) {
         return ESP_FAIL;
     }
     for (int i = 0; i < count; ++i) {

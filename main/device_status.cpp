@@ -27,6 +27,8 @@ struct snapshot {
     bool env_valid;
     float temperature_c;
     float humidity_percent;
+    bool wifi_idle_valid;
+    uint32_t wifi_idle_ms;
 };
 
 // 写方是两个采样任务，读方是 httpd 任务；临界区只保护结构体拷贝，不包住格式化。
@@ -64,6 +66,14 @@ void deviceStatusSetEnv(const shtc3_sample_t &sample)
     s_state.env_valid         = true;
     s_state.temperature_c     = sample.temperature_c;
     s_state.humidity_percent  = sample.humidity_percent;
+    taskEXIT_CRITICAL(&s_lock);
+}
+
+void deviceStatusSetWifiIdleMs(uint32_t ms)
+{
+    taskENTER_CRITICAL(&s_lock);
+    s_state.wifi_idle_valid = true;
+    s_state.wifi_idle_ms    = ms;
     taskEXIT_CRITICAL(&s_lock);
 }
 
@@ -114,6 +124,7 @@ int deviceStatusJson(char *buf, size_t size)
     char identity[40] = {};
     char battery[128] = {};
     char env[96] = {};
+    char wifi_idle[32] = {};
     int identity_len = 0;
     if (s_identity[0] != '\0') {
         identity_len = snprintf(identity, sizeof(identity), "\"id\":\"%s\"", s_identity);
@@ -123,6 +134,7 @@ int deviceStatusJson(char *buf, size_t size)
     }
     int battery_len = 0;
     int env_len = 0;
+    int wifi_idle_len = 0;
 
     if (state.battery_valid) {
         battery_len = snprintf(battery, sizeof(battery),
@@ -140,8 +152,15 @@ int deviceStatusJson(char *buf, size_t size)
             env_len = 0;
         }
     }
+    if (state.wifi_idle_valid) {
+        wifi_idle_len = snprintf(wifi_idle, sizeof(wifi_idle), "\"wifi_idle_ms\":%u",
+                                 static_cast<unsigned>(state.wifi_idle_ms));
+        if (wifi_idle_len < 0 || static_cast<size_t>(wifi_idle_len) >= sizeof(wifi_idle)) {
+            wifi_idle_len = 0;
+        }
+    }
 
-    const int lengths[] = {identity_len, battery_len, env_len};
+    const int lengths[] = {identity_len, battery_len, env_len, wifi_idle_len};
     size_t total = 0;
     int parts = 0;
     for (const int length : lengths) {
@@ -157,9 +176,9 @@ int deviceStatusJson(char *buf, size_t size)
         return 0;
     }
 
-    const char *segments[] = {identity, battery, env};
+    const char *segments[] = {identity, battery, env, wifi_idle};
     size_t at = 0;
-    for (size_t index = 0; index < 3; index++) {
+    for (size_t index = 0; index < 4; index++) {
         if (lengths[index] <= 0) {
             continue;
         }

@@ -256,10 +256,12 @@ void publish_power(const board_power_sample_t &sample)
         s_last_percent = sample.percent;
     }
     led_state_set(LED_STATE_CHARGING, plugged);
-    const auto level = power::classify(sample.percent, plugged || usb_serial_jtag_is_connected(), false);
+    const bool ext = plugged || usb_serial_jtag_is_connected();
+    const auto level = power::classify(sample.percent, ext, false);
     const bool level_changed = s_level.exchange(level) != level;
-    if (level_changed && level != power::Level::shutdown) board_ble_refresh_advertising();
+    deviceStatusSetWifiIdleMs(ext ? 0 : (level == power::Level::protect ? 3000 : 10000));
     const bool changed = s_plugged.exchange(plugged) != plugged;
+    if ((level_changed || changed) && level != power::Level::shutdown) board_ble_refresh_advertising();
     s_last_charge = sample.charge;
     if (changed || level_changed || level == power::Level::shutdown) app_wake_guard();
 
@@ -576,10 +578,14 @@ void power_guard_task(void *)
         const bool online = powered || board_ble_active() || board_wifi_active();
         if (online != was_online && s_env_task) xTaskNotifyGive(s_env_task);
         was_online = online;
-        if (powered && !was_powered) board_wifi_start_sta();
+        if (powered != was_powered) {
+            if (powered) board_wifi_start_sta();
+            if (power::current() != power::Level::shutdown) board_ble_refresh_advertising();
+        }
         was_powered = powered;
         if (!powered && !busy && board_wifi_active()) board_wifi_stop(true);
         const auto level = power::current();
+        deviceStatusSetWifiIdleMs(powered ? 0 : (level == power::Level::protect ? 3000 : 10000));
         if (level == power::Level::shutdown && !busy && !external_power()) {
 #if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
             if (speed_released && awake) esp_pm_lock_acquire(awake);
@@ -615,7 +621,7 @@ void power_guard_task(void *)
         if (board_ble_active()) {
             s_interactive_wake.store(true);
         }
-        if (s_sleep_hold || powered || busy || (keep_ble && standby_mode == 2) ||
+        if (s_sleep_hold || powered || busy || keep_ble ||
             board_ble_active() || !gpio_get_level(lumenfolio::board::kKey3)) {
             continue;
         }
@@ -1052,6 +1058,11 @@ void app_sample_power_now()
     if (s_power_task != nullptr && !s_going_to_sleep.load()) {
         xTaskNotify(s_power_task, kPowerNotifyNow, eSetBits);
     }
+}
+
+bool app_external_power()
+{
+    return external_power();
 }
 
 void app_weather_network_done()
