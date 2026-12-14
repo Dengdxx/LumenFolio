@@ -34,6 +34,16 @@ class FrameSession {
     this.wifiWarmState = link.kind === "wifi" ? "ready" : "idle"
     this.lanAddress = link.kind === "wifi" ? link.host : ""
     this.closed = false
+    if (this.link && typeof this.link === "object") {
+      this.link.onConnectionChange = (connected) => {
+        if (this.closed) return
+        const nextError = !connected
+        if (this.statusError !== nextError) {
+          this.statusError = nextError
+          this.notifyState()
+        }
+      }
+    }
   }
 
   notifyState() {
@@ -175,7 +185,14 @@ class FrameSession {
       }
       if (!wifi.connected || !wifi.ip || this.closed || this.link.closed) throw new Error("相框 Wi-Fi 未就绪")
       const next = FrameSession.wifi(wifi.ip)
-      const status = await next.status(2500)
+      // STA 刚拿到 DHCP 地址时首包 ARP/TCP 可能轻微抖动，给一次快速重试避免丢弃已连上的 Wi-Fi。
+      let status
+      try {
+        status = await next.status(2500)
+      } catch {
+        if (this.closed || this.link.closed) throw new Error("连接已关闭")
+        status = await next.status(2500)
+      }
       if (!this.identity || this.identity !== status.identity) throw new Error("局域网设备与蓝牙相框不一致")
       if (this.closed || this.link.closed) throw new Error("连接已关闭")
       this.lanSession = next

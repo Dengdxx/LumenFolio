@@ -69,7 +69,8 @@ Page({
         let next
         try {
           next = create()
-          const status = await next.status(3500)
+          // 电池浅睡下蓝牙建连加首包读取常超过 3.5 秒；仅局域网探活保持 3.5 秒快失败。
+          const status = await next.status(next.link.kind === "bluetooth" ? 8000 : 3500)
           if (saved.identity && status.identity !== saved.identity) throw new Error("设备不匹配")
           // 冷启动时用户可能已经切到图库，允许同一台相框完成后台重连。
           if (workspace.current() !== current) {

@@ -6,12 +6,55 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from bleak import BleakClient, BleakScanner
+from bleak.backends.device import BLEDevice
+
+try:
+    from winrt.windows.devices.bluetooth import BluetoothConnectionStatus, BluetoothLEDevice
+    from winrt.windows.devices.enumeration import DeviceInformation
+except ImportError:
+    BluetoothConnectionStatus = None
+    BluetoothLEDevice = None
+    DeviceInformation = None
 
 SERVICE = '9fa16700-7e6b-4d75-89c4-5c79b25eac01'
 WRITE = '9fa16701-7e6b-4d75-89c4-5c79b25eac01'
 READ = '9fa16702-7e6b-4d75-89c4-5c79b25eac01'
 HOST = '127.0.0.1'
 PORT = 17863
+
+
+async def _find_os_connected(target_address=None):
+    """查询 Windows 系统已维持连接的相框句柄，避免已连接停止广播后扫不到设备。"""
+    if not BluetoothLEDevice or not BluetoothConnectionStatus:
+        return {}
+    found = {}
+    if target_address:
+        try:
+            addr_int = int(target_address.replace(':', ''), 16)
+            dev = await BluetoothLEDevice.from_bluetooth_address_async(addr_int)
+            try:
+                if dev and dev.connection_status == BluetoothConnectionStatus.CONNECTED:
+                    found[target_address] = BLEDevice(target_address, dev.name or 'LumenFolio', None)
+            finally:
+                if dev:
+                    dev.close()
+        except Exception:
+            pass
+        return found
+    if not DeviceInformation:
+        return found
+    try:
+        selector = BluetoothLEDevice.get_device_selector_from_connection_status(BluetoothConnectionStatus.CONNECTED)
+        infos = await DeviceInformation.find_all_async_aqs_filter(selector)
+        for info in infos:
+            if not (info.name or '').startswith('LumenFolio'):
+                continue
+            addr = info.id.rsplit('-', 1)[-1].lower()
+            if len(addr) == 17 and ':' in addr:
+                found[addr] = BLEDevice(addr, info.name, None)
+    except Exception:
+        pass
+    return found
 
 
 class FrameBridge:
@@ -22,9 +65,9 @@ class FrameBridge:
         self.last_use = 0
         self.devices = {}
 
-    async def scan(self, target_address=None):
+    async def scan(self, target_address=None, timeout=10.0, force=False):
         found = dict(self.devices)
-        if target_address and target_address in found:
+        if not force and target_address and target_address in found:
             return [{'deviceId': target_address, 'name': 'LumenFolio (Windows BLE)'}]
 
         discovered = {}
@@ -47,16 +90,18 @@ class FrameBridge:
         async with BleakScanner(detection_callback=on_detect):
             if target_address:
                 try:
-                    await asyncio.wait_for(target_seen.wait(), timeout=10.0)
+                    await asyncio.wait_for(target_seen.wait(), timeout=timeout)
                 except asyncio.TimeoutError:
                     pass
             else:
                 try:
-                    await asyncio.wait_for(first_seen.wait(), timeout=10.0)
+                    await asyncio.wait_for(first_seen.wait(), timeout=timeout)
                     await asyncio.sleep(0.45)
                 except asyncio.TimeoutError:
                     pass
 
+        if not discovered or (target_address and target_address not in discovered):
+            discovered.update(await _find_os_connected(target_address))
         self.devices = discovered
         addresses = set(self.devices)
         if self.client and self.client.is_connected:
@@ -74,21 +119,28 @@ class FrameBridge:
         if not self.client or not self.client.is_connected or self.client.address.lower() != address:
             await self.close()
             if address not in self.devices:
-                await self.scan(target_address=address)
-            device = self.devices.get(address)
-            if not device:
-                raise ValueError('未发现相框，请长按重刷键两秒再连接')
-            # 电池浅睡下先尝试非配对会白耗 9 秒超时；直接按配对会话建连更稳更快。
-            self.client = BleakClient(device, pair=True, timeout=15)
-            try:
-                await self.client.connect()
-                service = self.client.services.get_service(SERVICE)
-                if not service or not service.get_characteristic(WRITE) or not service.get_characteristic(READ):
-                    raise ValueError('相框 GATT 服务不完整')
-            except BaseException:
-                await self.close()
-                self.devices.clear()
-                raise
+                await self.scan(target_address=address, timeout=10.0)
+            # 电池 1 秒广播下 Windows WinRT 单次建连偶发卡满超时，用两次较短超时并重扫刷新句柄可显著提高首轮成功率。
+            for attempt, timeout_s in enumerate((8, 10)):
+                device = self.devices.get(address)
+                if not device:
+                    raise ValueError('未发现相框，请长按重刷键两秒再连接')
+                self.client = BleakClient(device, pair=True, timeout=timeout_s)
+                try:
+                    await self.client.connect()
+                    service = self.client.services.get_service(SERVICE)
+                    if not service:
+                        raise ValueError('相框蓝牙当前被系统占线或加密通道异常，请在系统蓝牙中断开或移除 LumenFolio 后重试')
+                    if not service.get_characteristic(WRITE) or not service.get_characteristic(READ):
+                        raise ValueError('相框 GATT 服务不完整')
+                    break
+                except BaseException as exc:
+                    await self.close()
+                    if isinstance(exc, (asyncio.CancelledError, ValueError)) or attempt == 1:
+                        self.devices.clear()
+                        raise
+                    self.devices.pop(address, None)
+                    await self.scan(target_address=address, timeout=6.0, force=True)
         self.session = secrets.token_hex(16)
         return {'session': self.session, 'mtu': self.client.mtu_size}
 
@@ -137,7 +189,7 @@ class Handler(BaseHTTPRequestHandler):
         future = asyncio.run_coroutine_threadsafe(
             bridge.request(self.path, self.headers.get('X-Lumen-Session'), data), loop)
         try:
-            result = future.result(timeout=32)
+            result = future.result(timeout=35)
             status = 200
         except Exception as exc:
             future.cancel()

@@ -41,10 +41,16 @@ function simBaseUrl() {
   return String(wx.getStorageSync && wx.getStorageSync("lumenfolio-sim-url") || "").replace(/\/+$/, "")
 }
 
-async function gattRequest(action, session = "", body, timeout = 35000) {
+async function gattRequest(action, session = "", body, timeout = 38000) {
   const result = await wifiRequest("POST", `http://127.0.0.1:17863/${action}`, {
     headers: { "X-Lumen-Gatt": "1", "X-Lumen-Session": session }, body, timeout,
-  }).catch(() => { throw new Error("蓝牙桥无响应，请检查电脑上的 frame-ble.py") })
+  }).catch((error) => {
+    const msg = String((error && error.message) || "")
+    if (/timeout/i.test(msg)) {
+      throw new Error(action === "read" ? "相框没有在时限内返回完整数据" : "蓝牙操作超时，请检查配对窗口")
+    }
+    throw new Error("蓝牙桥无响应，请检查电脑上的 frame-ble.py")
+  })
   if (result.status !== 200) throw new Error(JSON.parse(decodeText(result.body)).error || "蓝牙桥请求失败")
   return action === "read" ? new Uint8Array(result.body) : JSON.parse(decodeText(result.body))
 }
@@ -153,9 +159,17 @@ class FrameLink {
     /** onBLEConnectionStateChange 的回调。 */
     this.onState = null
     this.onMtu = null
+    this.onConnectionChange = null
     this.lastReadState = -1
     this.readCount = 0
     this.closed = false
+  }
+
+  markDisconnected() {
+    const changed = this.connected || Boolean(this.bridgeSession)
+    this.connected = false
+    this.bridgeSession = ""
+    if (changed && this.onConnectionChange) this.onConnectionChange(false)
   }
 
   base() {
@@ -221,6 +235,7 @@ class FrameLink {
         this.canBurst = true
         this.bridgeSession = info.session
         this.connected = true
+        if (this.onConnectionChange) this.onConnectionChange(true)
         return
       }
       await wifiRequest("GET", `${simBaseUrl()}/ota/status`, { timeout: 2500 }).catch(() => {
@@ -233,7 +248,7 @@ class FrameLink {
     await openBluetoothCentral()
     if (!this.onState) {
       this.onState = (result) => {
-        if (result.deviceId === this.deviceId && !result.connected) this.connected = false
+        if (result.deviceId === this.deviceId && !result.connected) this.markDisconnected()
       }
       wx.onBLEConnectionStateChange(this.onState)
     }
@@ -309,6 +324,7 @@ class FrameLink {
       console.log("[ble] ios mtu", mtu || 23)
     }
     this.connected = true
+    if (this.onConnectionChange) this.onConnectionChange(true)
     console.log("[ble] ready")
   }
 
@@ -332,14 +348,17 @@ class FrameLink {
     await this.write([OPEN])
     try {
       await this.writePayload(payload, options.onUpload, options.signal)
+      const response = await this.readResponse(options.timeout || 20000)
+      await this.write([CLOSE]).catch(() => { this.markDisconnected() })
+      console.log("[ble] response", response.status)
+      return response
     } catch (error) {
-      if (error && error.cancelled) await this.write([CLOSE]).catch(() => { this.connected = false })
+      if (this.connected) {
+        await this.write([CLOSE]).catch(() => { this.markDisconnected() })
+      }
+      if (error && /蓝牙通道中断/.test(error.message || "")) this.markDisconnected()
       throw error
     }
-    const response = await this.readResponse(options.timeout || 20000)
-    await this.write([CLOSE]).catch(() => { this.connected = false })
-    console.log("[ble] response", response.status)
-    return response
   }
 
   /** 小包直接走可靠 ATT Write；大载荷启用分窗 writeNoResponse + 长度核对确认，掉包时单窗回退重传。 */
@@ -419,7 +438,7 @@ class FrameLink {
       return gattRequest("write", this.bridgeSession, buffer).then((info) => {
         if (info.mtu >= 23) this.maxWrite = Math.min(512, info.mtu - 3)
       }).catch((error) => {
-        if (dropOnError) this.connected = false
+        if (dropOnError) this.markDisconnected()
         throw error
       })
     }
@@ -435,7 +454,7 @@ class FrameLink {
       "蓝牙写入超时，请靠近相框后重试",
     ).catch((error) => {
       if (dropOnError) {
-        this.connected = false
+        this.markDisconnected()
         promisify("closeBLEConnection", { deviceId: this.deviceId }).catch(() => {})
       }
       throw error
@@ -479,7 +498,9 @@ class FrameLink {
     if (this.closed) return Promise.reject(new Error("相框连接已关闭"))
     if (this.bridgeSession) {
       return gattRequest("read", this.bridgeSession, undefined, waitMs).catch((error) => {
-        this.connected = false
+        if (/蓝牙连接已断开|蓝牙桥无响应/.test((error && error.message) || "")) {
+          this.markDisconnected()
+        }
         throw error
       })
     }

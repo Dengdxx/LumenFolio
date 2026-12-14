@@ -149,12 +149,45 @@ async function burstWriteAndRecovery() {
   console.log("ble burst recovery ok")
 }
 
+async function bleTimeoutSendsCloseAndPropagatesDisconnect() {
+  const { FrameSession } = require("../miniprogram/frame/session")
+  const ops = []
+  const instance = link()
+  instance.write = async (bytes) => {
+    ops.push(bytes[0])
+  }
+  instance.readResponse = async () => {
+    throw new Error("相框没有在时限内返回完整数据")
+  }
+  const session = new FrameSession(instance)
+  await assert.rejects(() => instance.request("GET", "/ota/status", { timeout: 100 }), /返回完整数据/)
+  assert.equal(ops[0], 1)
+  assert.ok(ops.slice(1, -1).every((op) => op === 2))
+  assert.equal(ops[ops.length - 1], 3)
+  assert.equal(instance.connected, true)
+
+  // 模拟底层断连事件，session.statusError 应立即置位；重连后清空。
+  let notified = 0
+  session.onTransferState = () => { notified += 1 }
+  instance.markDisconnected()
+  assert.equal(instance.connected, false)
+  assert.equal(session.statusError, true)
+  assert.equal(notified, 1)
+
+  instance.connected = true
+  if (instance.onConnectionChange) instance.onConnectionChange(true)
+  assert.equal(session.statusError, false)
+  assert.equal(notified, 2)
+  console.log("ble read timeout cleanup ok")
+}
+
 async function main() {
   await completesByContentLength()
   await eventBeforeSuccess()
   chunkedComplete()
   await wifiUploadProgress()
   await burstWriteAndRecovery()
+  await bleTimeoutSendsCloseAndPropagatesDisconnect()
 }
 
 main().then(() => console.log("link read ok"))
