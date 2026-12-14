@@ -3,6 +3,7 @@ const zlib = require("node:zlib")
 const { deflateZlib, inflateZlib } = require("../miniprogram/frame/zlib")
 const { bmpFromThumb } = require("../miniprogram/frame/thumb")
 const { FrameSession } = require("../miniprogram/frame/session")
+const { encode, encodeThumbLth2, appendThumbTrailer, stripThumbTrailer, PANEL_WIDTH, PANEL_HEIGHT } = require("../miniprogram/frame/dither")
 
 function makePattern(size) {
   const out = Buffer.allocUnsafe(size)
@@ -18,25 +19,52 @@ function makePattern(size) {
   return out
 }
 
+function decodeBmpRgbPixels(bmpBuf) {
+  const buf = Buffer.from(bmpBuf)
+  assert.equal(buf.toString("ascii", 0, 2), "BM")
+  const offset = buf.readUInt32LE(10)
+  const w = buf.readInt32LE(18)
+  const h = buf.readInt32LE(22)
+  const bpp = buf.readUInt16LE(28)
+  const out = Buffer.allocUnsafe(w * h * 3)
+  if (bpp === 24) {
+    const stride = Math.ceil((w * 3) / 4) * 4
+    for (let y = 0; y < h; y += 1) {
+      const row = offset + (h - 1 - y) * stride
+      buf.copy(out, y * w * 3, row, row + w * 3)
+    }
+    return out
+  }
+  assert.equal(bpp, 8)
+  const stride = Math.ceil(w / 4) * 4
+  for (let y = 0; y < h; y += 1) {
+    const row = offset + (h - 1 - y) * stride
+    for (let x = 0; x < w; x += 1) {
+      const idx = buf[row + x]
+      const pal = 54 + idx * 4
+      const dst = (y * w + x) * 3
+      out[dst] = buf[pal]
+      out[dst + 1] = buf[pal + 1]
+      out[dst + 2] = buf[pal + 2]
+    }
+  }
+  return out
+}
+
 function testZlibInflateVariants() {
   const sample = makePattern(80000)
-  // 1. Node zlib 存储块 (level 0)
   const stored = zlib.deflateSync(sample, { level: 0 })
   assert.deepEqual(Buffer.from(inflateZlib(stored)), sample)
 
-  // 2. Node zlib 固定霍夫曼
   const fixed = zlib.deflateSync(sample, { strategy: zlib.constants.Z_FIXED })
   assert.deepEqual(Buffer.from(inflateZlib(fixed)), sample)
 
-  // 3. Node zlib 默认动态霍夫曼（与 ESP32 miniz 同类）
   const dynamic = zlib.deflateSync(sample)
   assert.deepEqual(Buffer.from(inflateZlib(dynamic, sample.length)), sample)
 
-  // 4. 自研 deflateZlib <-> inflateZlib 往返
   const selfDeflated = deflateZlib(sample)
   assert.deepEqual(Buffer.from(inflateZlib(selfDeflated)), sample)
 
-  // 5. 空数据与损坏校验异常
   assert.equal(inflateZlib(zlib.deflateSync(Buffer.alloc(0))).length, 0)
   const broken = Buffer.from(dynamic)
   broken[broken.length - 1] ^= 0xff
@@ -45,7 +73,7 @@ function testZlibInflateVariants() {
   console.log("zlib inflate variants ok")
 }
 
-function testLth2MatchesLth1AndRaw() {
+function testLth2MatchesLth1AndRawAs8BitBmp() {
   const w = 12
   const h = 8
   const total = w * h
@@ -60,7 +88,6 @@ function testLth2MatchesLth1AndRaw() {
     raw[i * 2 + 1] = rgb >> 8
   }
 
-  // Build LTH1 (using literal PackBits block)
   const lth1 = new Uint8Array(260 + 1 + total)
   lth1.set([0x4c, 0x54, 0x48, 0x31, w, 0, h, 0], 0)
   for (let i = 0; i < palette.length; i += 1) {
@@ -70,29 +97,68 @@ function testLth2MatchesLth1AndRaw() {
   lth1[260] = total - 1
   lth1.set(indices, 261)
 
-  // Build LTH2
   const compressed = zlib.deflateSync(indices)
   const lth2 = new Uint8Array(260 + compressed.length)
   lth2.set(lth1.subarray(0, 260), 0)
   lth2[3] = 0x32
   lth2.set(compressed, 260)
 
-  const bmpRaw = Buffer.from(bmpFromThumb(raw.buffer, w, h))
-  const bmp1 = Buffer.from(bmpFromThumb(lth1.buffer, w, h))
-  const bmp2 = Buffer.from(bmpFromThumb(lth2.buffer, w, h))
-  assert.deepEqual(bmp1, bmpRaw)
-  assert.deepEqual(bmp2, bmpRaw)
-  console.log("LTH2 matches LTH1 and raw ok")
+  const bmpRaw = bmpFromThumb(raw.buffer, w, h)
+  const bmp1 = bmpFromThumb(lth1.buffer, w, h)
+  const bmp2 = bmpFromThumb(lth2.buffer, w, h)
+  assert.equal(Buffer.from(bmp1).readUInt16LE(28), 8)
+  assert.equal(Buffer.from(bmp2).readUInt16LE(28), 8)
+  assert.deepEqual(Buffer.from(bmp1), Buffer.from(bmp2))
+  assert.deepEqual(decodeBmpRgbPixels(bmp1), decodeBmpRgbPixels(bmpRaw))
+  assert.deepEqual(decodeBmpRgbPixels(bmp2), decodeBmpRgbPixels(bmpRaw))
+  console.log("LTH2 8-bit BMP matches LTH1 and raw pixels ok")
+}
+
+function testBinEmbeddedTrailerRoundTrip() {
+  const full = new Uint8Array(PANEL_WIDTH * PANEL_HEIGHT)
+  for (let y = 0; y < PANEL_HEIGHT; y += 1) {
+    const color = Math.floor((y / PANEL_HEIGHT) * 6) % 6
+    full.fill(color, y * PANEL_WIDTH, (y + 1) * PANEL_WIDTH)
+  }
+  const baseBuf = encode(full, { compress: true })
+  const withThumb = encode(full, { compress: true, thumb: true })
+  const lth2 = encodeThumbLth2(full)
+  assert.equal(Buffer.from(withThumb).toString("ascii", withThumb.byteLength - 4), "LTHF")
+  const trailerLen = Buffer.from(withThumb).readUInt32LE(withThumb.byteLength - 8)
+  assert.equal(trailerLen, lth2.length)
+  assert.equal(withThumb.byteLength, baseBuf.byteLength + lth2.length + 8)
+  assert.deepEqual(Buffer.from(appendThumbTrailer(baseBuf, lth2)), Buffer.from(withThumb))
+
+  // 蓝牙上传剥离尾部应精确还原主帧
+  assert.deepEqual(Buffer.from(stripThumbTrailer(withThumb)), Buffer.from(baseBuf))
+  assert.deepEqual(Buffer.from(stripThumbTrailer(baseBuf)), Buffer.from(baseBuf))
+
+  // 验证内嵌的 LTH2 可被直接解码为 8-bit 600x800 BMP
+  const embeddedLth2 = new Uint8Array(withThumb, baseBuf.byteLength, lth2.length)
+  const bmp = bmpFromThumb(embeddedLth2, 600, 800)
+  assert.equal(bmp.byteLength, 1078 + 600 * 800)
+  console.log("bin embedded LTHF trailer round-trip ok")
 }
 
 async function testSessionLanFastPath() {
   let statusCalls = 0
   let thumbCalls = 0
+  let bleBodyLen = 0
   const bleLink = {
     kind: "bluetooth",
     closed: false,
     host: "",
-    async request() { throw new Error("unexpected ble") },
+    async request(method, path, opts) {
+      if (path === "/clock") return { status: 200, body: new Uint8Array() }
+      if (path === "/frame/transfer" && method === "POST") {
+        bleBodyLen = opts.body.byteLength
+        return { status: 202, body: Buffer.from('{"id":1}') }
+      }
+      if (path === "/frame/transfer" && method === "GET") {
+        return { status: 200, body: Buffer.from('{"stage":"done"}') }
+      }
+      throw new Error(`unexpected ble ${method} ${path}`)
+    },
   }
   const lanLink = {
     kind: "wifi",
@@ -116,12 +182,10 @@ async function testSessionLanFastPath() {
   bleSession.lanSession = lanSession
   bleSession.lastLanOkAt = Date.now()
 
-  // 4 秒内连续请求跳过 status 探测
   await bleSession.thumbnail("sd", "a.bin", 2, "lth2")
   assert.equal(statusCalls, 0)
   assert.equal(thumbCalls, 1)
 
-  // 若缓存通道报错，清掉 lanSession 并走 prepareWifi 重试一次
   let prepared = 0
   bleSession.prepareWifi = async () => {
     prepared += 1
@@ -132,12 +196,19 @@ async function testSessionLanFastPath() {
   await bleSession.thumbnail("sd", "b.bin", 2, "lth2")
   assert.equal(prepared, 1)
   assert.equal(thumbCalls, 3)
-  console.log("session LAN fast-path ok")
+
+  // 蓝牙 sendFrame 必须自动剥离 LTHF 尾部
+  const dummyFrame = Buffer.concat([Buffer.from("EPD2"), Buffer.alloc(12), Buffer.from("ABCD"), Buffer.from("LTH2\x58\x02\x20\x03"), Buffer.alloc(260), Buffer.from("\x0c\x01\x00\x00LTHF")])
+  dummyFrame.writeUInt32LE(4, 12)
+  await bleSession.sendFrame(dummyFrame.buffer.slice(dummyFrame.byteOffset, dummyFrame.byteOffset + dummyFrame.byteLength), "sd", "Film 1.bin", null, false, { exactName: true })
+  assert.equal(bleBodyLen, 20)
+  console.log("session LAN fast-path & BLE trailer strip ok")
 }
 
 async function main() {
   testZlibInflateVariants()
-  testLth2MatchesLth1AndRaw()
+  testLth2MatchesLth1AndRawAs8BitBmp()
+  testBinEmbeddedTrailerRoundTrip()
   await testSessionLanFastPath()
 }
 

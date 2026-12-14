@@ -189,8 +189,16 @@ function encodeRleTree(lengths, maxLen) {
 function adler32(data) {
   let s1 = 1
   let s2 = 0
-  for (let i = 0; i < data.length; ) {
-    const end = Math.min(data.length, i + 5552)
+  const n = data.length
+  for (let i = 0; i < n; ) {
+    const end = i + 5552 < n ? i + 5552 : n
+    while (i + 3 < end) {
+      s1 += data[i]; s2 += s1
+      s1 += data[i + 1]; s2 += s1
+      s1 += data[i + 2]; s2 += s1
+      s1 += data[i + 3]; s2 += s1
+      i += 4
+    }
     while (i < end) {
       s1 += data[i++]
       s2 += s1
@@ -346,7 +354,11 @@ function deflateZlib(src) {
   return bw.buf.subarray(0, bw.pos)
 }
 
-function buildDecodeTable(lengths, count) {
+const CL_TABLE_BUF = new Int32Array(128)
+const LIT_TABLE_BUF = new Int32Array(32768)
+const DIST_TABLE_BUF = new Int32Array(32768)
+
+function buildDecodeTable(lengths, count, targetBuf = null) {
   let maxBits = 0
   const blCount = new Uint16Array(16)
   for (let i = 0; i < count; i += 1) {
@@ -365,7 +377,7 @@ function buildDecodeTable(lengths, count) {
     nextCode[bits] = code
   }
   const size = 1 << maxBits
-  const table = new Int32Array(size)
+  const table = targetBuf || new Int32Array(size)
   for (let sym = 0; sym < count; sym += 1) {
     const len = lengths[sym]
     if (len === 0) continue
@@ -388,13 +400,15 @@ const FIXED_DIST_TABLE = buildDecodeTable(FIXED_DIST_LENGTHS, 32)
 
 /**
  * 将 RFC 1950 zlib 流解压为原始字节流，并校验 Adler-32。
+ * 热循环内联零闭包，降低移动端无 JIT 运行时的开销。
  * @param {Uint8Array} data
  * @param {number} [expectedSize=0] 已知解压大小时用于预分配，减少扩容拷贝
  * @returns {Uint8Array}
  */
 function inflateZlib(data, expectedSize = 0) {
   const src = data instanceof Uint8Array ? data : new Uint8Array(data)
-  if (src.length < 6) throw new Error("zlib 数据过短")
+  const srcLen = src.length
+  if (srcLen < 6) throw new Error("zlib 数据过短")
   const cmf = src[0]
   const flg = src[1]
   if ((cmf & 0x0f) !== 8 || (cmf >> 4) > 7 || ((cmf << 8) | flg) % 31 !== 0 || (flg & 0x20) !== 0) {
@@ -404,70 +418,43 @@ function inflateZlib(data, expectedSize = 0) {
   let pos = 2
   let bitBuf = 0
   let bitLen = 0
-  let out = new Uint8Array(expectedSize > 0 ? expectedSize : Math.max(256, src.length * 4))
+  let out = new Uint8Array(expectedSize > 0 ? expectedSize : Math.max(256, srcLen * 4))
+  let outLen = out.length
   let outPos = 0
-
-  const ensureOut = (need) => {
-    if (outPos + need <= out.length) return
-    const next = new Uint8Array(Math.max(out.length * 2, outPos + need + 4096))
-    next.set(out.subarray(0, outPos))
-    out = next
-  }
-
-  const fillBits = (need) => {
-    while (bitLen < need && pos < src.length) {
-      bitBuf |= src[pos++] << bitLen
-      bitLen += 8
-    }
-  }
-
-  const readBits = (need) => {
-    if (need === 0) return 0
-    fillBits(need)
-    if (bitLen < need) throw new Error("zlib 流意外结束")
-    const val = bitBuf & ((1 << need) - 1)
-    bitBuf >>>= need
-    bitLen -= need
-    return val
-  }
-
-  const alignByte = () => {
-    const drop = bitLen & 7
-    if (drop) {
-      bitBuf >>>= drop
-      bitLen -= drop
-    }
-    const unread = bitLen >> 3
-    pos -= unread
-    bitBuf = 0
-    bitLen = 0
-  }
-
-  const decodeSym = (tbl) => {
-    if (tbl.maxBits === 0) throw new Error("zlib 霍夫曼表为空")
-    fillBits(tbl.maxBits)
-    const entry = tbl.table[bitBuf & tbl.mask]
-    const len = entry & 31
-    if (len === 0 || len > bitLen) throw new Error("zlib 码字无效或流截断")
-    bitBuf >>>= len
-    bitLen -= len
-    return entry >>> 5
-  }
 
   let isFinal = 0
   while (!isFinal) {
-    isFinal = readBits(1)
-    const btype = readBits(2)
+    while (bitLen < 3 && pos < srcLen) {
+      bitBuf |= src[pos++] << bitLen
+      bitLen += 8
+    }
+    if (bitLen < 3) throw new Error("zlib 流意外结束")
+    isFinal = bitBuf & 1
+    const btype = (bitBuf >>> 1) & 3
+    bitBuf >>>= 3
+    bitLen -= 3
     if (btype === 3) throw new Error("zlib 块类型无效")
 
     if (btype === 0) {
-      alignByte()
-      if (pos + 4 > src.length) throw new Error("zlib 非压缩块截断")
+      const drop = bitLen & 7
+      if (drop) {
+        bitBuf >>>= drop
+        bitLen -= drop
+      }
+      pos -= bitLen >> 3
+      bitBuf = 0
+      bitLen = 0
+      if (pos + 4 > srcLen) throw new Error("zlib 非压缩块截断")
       const len = src[pos] | (src[pos + 1] << 8)
       const nlen = src[pos + 2] | (src[pos + 3] << 8)
       pos += 4
-      if ((len ^ 0xffff) !== nlen || pos + len > src.length) throw new Error("zlib 非压缩块校验失败")
-      ensureOut(len)
+      if ((len ^ 0xffff) !== nlen || pos + len > srcLen) throw new Error("zlib 非压缩块校验失败")
+      if (outPos + len > outLen) {
+        const next = new Uint8Array(Math.max(outLen * 2, outPos + len + 4096))
+        next.set(out.subarray(0, outPos))
+        out = next
+        outLen = out.length
+      }
       out.set(src.subarray(pos, pos + len), outPos)
       outPos += len
       pos += len
@@ -477,67 +464,183 @@ function inflateZlib(data, expectedSize = 0) {
     let litTable = FIXED_LIT_TABLE
     let distTable = FIXED_DIST_TABLE
     if (btype === 2) {
-      const hlit = readBits(5) + 257
-      const hdist = readBits(5) + 1
-      const hclen = readBits(4) + 4
+      while (bitLen < 14 && pos < srcLen) {
+        bitBuf |= src[pos++] << bitLen
+        bitLen += 8
+      }
+      if (bitLen < 14) throw new Error("zlib 流意外结束")
+      const hlit = (bitBuf & 31) + 257
+      const hdist = ((bitBuf >>> 5) & 31) + 1
+      const hclen = ((bitBuf >>> 10) & 15) + 4
+      bitBuf >>>= 14
+      bitLen -= 14
       if (hlit > 286 || hdist > 30) throw new Error("zlib 树大小越界")
       const clLengths = new Uint8Array(19)
-      for (let i = 0; i < hclen; i += 1) clLengths[CL_ORDER[i]] = readBits(3)
-      const clTable = buildDecodeTable(clLengths, 19)
+      for (let i = 0; i < hclen; i += 1) {
+        while (bitLen < 3 && pos < srcLen) {
+          bitBuf |= src[pos++] << bitLen
+          bitLen += 8
+        }
+        if (bitLen < 3) throw new Error("zlib 流意外结束")
+        clLengths[CL_ORDER[i]] = bitBuf & 7
+        bitBuf >>>= 3
+        bitLen -= 3
+      }
+      const clTable = buildDecodeTable(clLengths, 19, CL_TABLE_BUF)
+      const clTbl = clTable.table
+      const clMask = clTable.mask
+      const clMaxBits = clTable.maxBits
+      if (clMaxBits === 0) throw new Error("zlib 霍夫曼表为空")
       const total = hlit + hdist
       const lengths = new Uint8Array(total)
       let i = 0
       while (i < total) {
-        const sym = decodeSym(clTable)
+        while (bitLen < clMaxBits && pos < srcLen) {
+          bitBuf |= src[pos++] << bitLen
+          bitLen += 8
+        }
+        const entry = clTbl[bitBuf & clMask]
+        const cLen = entry & 31
+        if (cLen === 0 || cLen > bitLen) throw new Error("zlib 码字无效或流截断")
+        bitBuf >>>= cLen
+        bitLen -= cLen
+        const sym = entry >>> 5
         if (sym < 16) {
           lengths[i++] = sym
         } else {
           let repeat = 0
           let val = 0
+          let extraNeed = 0
+          let base = 0
           if (sym === 16) {
             if (i === 0) throw new Error("zlib 码长重复位置无效")
             val = lengths[i - 1]
-            repeat = 3 + readBits(2)
+            extraNeed = 2
+            base = 3
           } else if (sym === 17) {
-            repeat = 3 + readBits(3)
+            extraNeed = 3
+            base = 3
           } else {
-            repeat = 11 + readBits(7)
+            extraNeed = 7
+            base = 11
           }
+          while (bitLen < extraNeed && pos < srcLen) {
+            bitBuf |= src[pos++] << bitLen
+            bitLen += 8
+          }
+          if (bitLen < extraNeed) throw new Error("zlib 流意外结束")
+          repeat = base + (bitBuf & ((1 << extraNeed) - 1))
+          bitBuf >>>= extraNeed
+          bitLen -= extraNeed
           if (i + repeat > total) throw new Error("zlib 码长表越界")
           lengths.fill(val, i, i + repeat)
           i += repeat
         }
       }
-      litTable = buildDecodeTable(lengths.subarray(0, hlit), hlit)
-      distTable = buildDecodeTable(lengths.subarray(hlit, total), hdist)
+      litTable = buildDecodeTable(lengths.subarray(0, hlit), hlit, LIT_TABLE_BUF)
+      distTable = buildDecodeTable(lengths.subarray(hlit, total), hdist, DIST_TABLE_BUF)
     }
 
+    const litTbl = litTable.table
+    const litMask = litTable.mask
+    const litMaxBits = litTable.maxBits
+    if (litMaxBits === 0) throw new Error("zlib 霍夫曼表为空")
+    const distTbl = distTable.table
+    const distMask = distTable.mask
+    const distMaxBits = distTable.maxBits
+
     for (;;) {
-      const sym = decodeSym(litTable)
+      while (bitLen < litMaxBits && pos < srcLen) {
+        bitBuf |= src[pos++] << bitLen
+        bitLen += 8
+      }
+      const entry = litTbl[bitBuf & litMask]
+      const len = entry & 31
+      if (len === 0 || len > bitLen) throw new Error("zlib 码字无效或流截断")
+      bitBuf >>>= len
+      bitLen -= len
+      const sym = entry >>> 5
       if (sym < 256) {
-        ensureOut(1)
+        if (outPos >= outLen) {
+          const next = new Uint8Array(Math.max(outLen * 2, outPos + 4096))
+          next.set(out.subarray(0, outPos))
+          out = next
+          outLen = out.length
+        }
         out[outPos++] = sym
       } else if (sym === 256) {
         break
       } else {
         const lIdx = sym - 257
-        if (lIdx >= LENGTH_BASE.length) throw new Error("zlib 长度码无效")
-        const matchLen = LENGTH_BASE[lIdx] + readBits(LENGTH_EXTRA[lIdx])
-        const dIdx = decodeSym(distTable)
-        if (dIdx >= DIST_BASE.length) throw new Error("zlib 距离码无效")
-        const dist = DIST_BASE[dIdx] + readBits(DIST_EXTRA[dIdx])
+        if (lIdx >= 29) throw new Error("zlib 长度码无效")
+        const lExtra = LENGTH_EXTRA[lIdx]
+        let extraBits = 0
+        if (lExtra) {
+          while (bitLen < lExtra && pos < srcLen) {
+            bitBuf |= src[pos++] << bitLen
+            bitLen += 8
+          }
+          if (bitLen < lExtra) throw new Error("zlib 流意外结束")
+          extraBits = bitBuf & ((1 << lExtra) - 1)
+          bitBuf >>>= lExtra
+          bitLen -= lExtra
+        }
+        const matchLen = LENGTH_BASE[lIdx] + extraBits
+        if (distMaxBits === 0) throw new Error("zlib 霍夫曼表为空")
+        while (bitLen < distMaxBits && pos < srcLen) {
+          bitBuf |= src[pos++] << bitLen
+          bitLen += 8
+        }
+        const dEntry = distTbl[bitBuf & distMask]
+        const dLen = dEntry & 31
+        if (dLen === 0 || dLen > bitLen) throw new Error("zlib 码字无效或流截断")
+        bitBuf >>>= dLen
+        bitLen -= dLen
+        const dIdx = dEntry >>> 5
+        if (dIdx >= 30) throw new Error("zlib 距离码无效")
+        const dExtra = DIST_EXTRA[dIdx]
+        let dExtraVal = 0
+        if (dExtra) {
+          while (bitLen < dExtra && pos < srcLen) {
+            bitBuf |= src[pos++] << bitLen
+            bitLen += 8
+          }
+          if (bitLen < dExtra) throw new Error("zlib 流意外结束")
+          dExtraVal = bitBuf & ((1 << dExtra) - 1)
+          bitBuf >>>= dExtra
+          bitLen -= dExtra
+        }
+        const dist = DIST_BASE[dIdx] + dExtraVal
         if (dist > outPos) throw new Error("zlib 回溯距离越界")
-        ensureOut(matchLen)
-        for (let k = 0; k < matchLen; k += 1) {
-          out[outPos] = out[outPos - dist]
-          outPos += 1
+        if (outPos + matchLen > outLen) {
+          const next = new Uint8Array(Math.max(outLen * 2, outPos + matchLen + 4096))
+          next.set(out.subarray(0, outPos))
+          out = next
+          outLen = out.length
+        }
+        if (dist === 1) {
+          out.fill(out[outPos - 1], outPos, outPos + matchLen)
+          outPos += matchLen
+        } else if (dist >= matchLen) {
+          out.copyWithin(outPos, outPos - dist, outPos - dist + matchLen)
+          outPos += matchLen
+        } else {
+          for (let k = 0; k < matchLen; k += 1) {
+            out[outPos] = out[outPos - dist]
+            outPos += 1
+          }
         }
       }
     }
   }
 
-  alignByte()
-  if (pos + 4 !== src.length) throw new Error("zlib 校验尾不匹配")
+  const drop = bitLen & 7
+  if (drop) {
+    bitBuf >>>= drop
+    bitLen -= drop
+  }
+  pos -= bitLen >> 3
+  if (pos + 4 !== srcLen) throw new Error("zlib 校验尾不匹配")
   const result = out.subarray(0, outPos)
   const expectedAdler = ((src[pos] << 24) | (src[pos + 1] << 16) | (src[pos + 2] << 8) | src[pos + 3]) >>> 0
   if (adler32(result) !== expectedAdler) throw new Error("zlib Adler-32 校验失败")

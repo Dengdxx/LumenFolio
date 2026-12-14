@@ -275,7 +275,7 @@ Page({
         this.setData({ error: "", progress: "已取消上传", percent: -1 })
         return
       }
-      const frame = dither.encode(indices, { compress: true })
+      const frame = dither.encode(indices, { compress: true, thumb: true })
       const started = Date.now()
       this.setData({ percent: 70, progress: "正在上传 0% · 正在估算剩余时间" })
       await yieldToPage()

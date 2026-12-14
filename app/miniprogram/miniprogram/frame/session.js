@@ -1,6 +1,7 @@
 /** 相框会话上的取景、图库和固件操作。页面不拼 HTTP。 */
 
 const { formatStatus, formatUsage, frameFileName, identityFromBluetooth, inspectFirmware, nextFilmName, parseMac } = require("./protocol")
+const { stripThumbTrailer } = require("./dither")
 const { decodeText } = require("./http")
 const { FrameLink, textBytes } = require("./link")
 
@@ -420,9 +421,10 @@ class FrameSession {
         removeUploadFile(path)
       }
     } else {
+      const payload = widget ? frame : stripThumbTrailer(frame)
       response = await this.link.request("POST", endpoint, {
         query,
-        body: frame,
+        body: payload,
         timeout: 180000,
         onUpload: progress,
         signal: options.signal,

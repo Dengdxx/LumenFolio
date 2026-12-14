@@ -6,17 +6,19 @@ const RED5 = Uint8Array.from({ length: 32 }, (_, value) => Math.round(value * 25
 const GREEN6 = Uint8Array.from({ length: 64 }, (_, value) => Math.round(value * 255 / 63))
 const BLUE5 = RED5
 
-function createBmpHeader(width, height, stride) {
-  const image = new Uint8Array(54 + stride * height)
+function createBmpHeader(width, height, stride, bitCount = 24, paletteBytes = 0) {
+  const offset = 54 + paletteBytes
+  const image = new Uint8Array(offset + stride * height)
   const view = new DataView(image.buffer)
   image.set([0x42, 0x4d])
   view.setUint32(2, image.length, true)
-  view.setUint32(10, 54, true)
+  view.setUint32(10, offset, true)
   view.setUint32(14, 40, true)
   view.setInt32(18, width, true)
   view.setInt32(22, height, true)
   view.setUint16(26, 1, true)
-  view.setUint16(28, 24, true)
+  view.setUint16(28, bitCount, true)
+  if (bitCount === 8) view.setUint32(46, 256, true)
   return image
 }
 
@@ -24,7 +26,7 @@ function bmp(data, width, height) {
   const pixels = new Uint8Array(data)
   const row = width * 3
   const stride = Math.ceil(row / 4) * 4
-  const image = createBmpHeader(width, height, stride)
+  const image = createBmpHeader(width, height, stride, 24, 0)
   let source = 0
   for (let y = 0; y < height; y += 1) {
     let offset = 54 + (height - 1 - y) * stride
@@ -40,36 +42,28 @@ function bmp(data, width, height) {
   return image.buffer
 }
 
-function parseIndexedHeader(bytes, width, height) {
+function bmp8FromIndexed(bytes, width, height, indices) {
   const w = bytes[4] | (bytes[5] << 8)
   const h = bytes[6] | (bytes[7] << 8)
   if (w !== width || h !== height) throw new Error("缩略图尺寸与预期不一致")
-  const palR = new Uint8Array(126)
-  const palG = new Uint8Array(126)
-  const palB = new Uint8Array(126)
+  const total = w * h
+  if (indices.length !== total) throw new Error("缩略图索引长度异常")
+  for (let i = 0; i < total; i += 1) {
+    if (indices[i] >= 126) throw new Error("缩略图索引越界")
+  }
+  const stride = Math.ceil(w / 4) * 4
+  const image = createBmpHeader(w, h, stride, 8, 1024)
   for (let i = 0; i < 126; i += 1) {
     const p = bytes[8 + i * 2] | (bytes[8 + i * 2 + 1] << 8)
-    palR[i] = RED5[(p >> 11) & 31]
-    palG[i] = GREEN6[(p >> 5) & 63]
-    palB[i] = BLUE5[p & 31]
+    const entry = 54 + i * 4
+    image[entry] = BLUE5[p & 31]
+    image[entry + 1] = GREEN6[(p >> 5) & 63]
+    image[entry + 2] = RED5[(p >> 11) & 31]
   }
-  return { w, h, palR, palG, palB }
-}
-
-function bmpFromIndices(w, h, palR, palG, palB, indices) {
-  if (indices.length !== w * h) throw new Error("缩略图索引长度异常")
-  const stride = Math.ceil(w * 3 / 4) * 4
-  const image = createBmpHeader(w, h, stride)
   let src = 0
   for (let y = h - 1; y >= 0; y -= 1) {
-    let out = 54 + y * stride
-    for (let x = 0; x < w; x += 1) {
-      const idx = indices[src++]
-      if (idx >= 126) throw new Error("缩略图索引越界")
-      image[out++] = palB[idx]
-      image[out++] = palG[idx]
-      image[out++] = palR[idx]
-    }
+    image.set(indices.subarray(src, src + w), 1078 + y * stride)
+    src += w
   }
   return image.buffer
 }
@@ -102,11 +96,10 @@ function bmpFromThumb(data, width, height) {
   const bytes = new Uint8Array(data)
   if (bytes.length >= 260 && bytes[0] === 0x4c && bytes[1] === 0x54 && bytes[2] === 0x48 &&
       (bytes[3] === 0x31 || bytes[3] === 0x32)) {
-    const { w, h, palR, palG, palB } = parseIndexedHeader(bytes, width, height)
     const indices = bytes[3] === 0x32
-      ? inflateZlib(bytes.subarray(260), w * h)
-      : decodePackBits(bytes, 260, w * h)
-    return bmpFromIndices(w, h, palR, palG, palB, indices)
+      ? inflateZlib(bytes.subarray(260), width * height)
+      : decodePackBits(bytes, 260, width * height)
+    return bmp8FromIndexed(bytes, width, height, indices)
   }
   if (bytes.length !== width * height * 2) throw new Error("缩略图数据长度异常")
   return bmp(data, width, height)
