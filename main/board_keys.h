@@ -8,7 +8,7 @@
 
 /**
  * @file board_keys.h
- * @brief 三个按键：10 ms 电平扫描加 50 ms 稳定窗消抖。
+ * @brief 三个按键空闲等待低电平中断，按下后以 10 ms 采样、50 ms 稳定窗消抖。
  *
  * 引脚见 board_pins.h：KEY1 GPIO3、KEY2 GPIO18、KEY3 GPIO8，外部 10k 上拉、
  * 按下接地。KEY1、KEY2 必须稳定松开后才接受下一次按下，按住不连发，松手
@@ -34,12 +34,15 @@ typedef struct {
 } board_key_event_t;
 
 /**
- * @brief 创建扫描任务和事件队列。重复调用返回 ESP_OK。
+ * @brief 创建中断、按键任务和事件队列。中断初始化失败时回退到轮询。重复调用返回 ESP_OK。
  *
  * @param aux_wake 是否由 KEY3 唤醒。唤醒时的按下沿已发生，由任务补判短按或长按。
  * @return ESP_OK 成功；队列或任务创建失败时返回底层错误码。
  */
 esp_err_t board_keys_init(bool aux_wake);
+
+/** @brief 深睡前移除按键中断和浅睡唤醒源，交给 EXT1 按当前松开状态配置。 */
+void board_keys_prepare_sleep();
 
 /**
  * @brief 等待一条按下事件。

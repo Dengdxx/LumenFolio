@@ -4,6 +4,7 @@
 #include "board_pins.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_sleep.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -12,7 +13,7 @@ namespace {
 
 constexpr const char *kTag = "keys";
 
-// 10 ms 扫描一次，连续 50 ms 电平一致才认账。外部已有 10k 上拉 + 100nF，
+// 中断唤醒后每 10 ms 扫描一次，连续 50 ms 电平一致才认账。外部已有 10k 上拉 + 100nF，
 // 这个窗口足够滤掉触点抖动，又不会让人感觉按键迟钝。
 constexpr uint32_t kScanMs = 10;
 constexpr uint32_t kStableMs = 50;
@@ -37,6 +38,8 @@ constexpr key_route kRoutes[kKeyCount] = {
 };
 
 QueueHandle_t s_queue;
+TaskHandle_t s_key_task;
+bool s_irq_ready;
 bool s_aux_wake;
 // 刷新期间置位；解锁后再保留一个短冷却窗。
 volatile bool s_locked;
@@ -57,6 +60,51 @@ void post_event(board_key_t key)
     if (xQueueSend(s_queue, &event, 0) != pdTRUE) {
         ESP_LOGW(kTag, "按键队列已满，丢弃 KEY%d", static_cast<int>(key) + 1);
     }
+}
+
+/** @brief 低电平中断只唤醒任务。先屏蔽本脚，防止按住时连续进入中断。 */
+void key_isr(void *context)
+{
+    const auto index = reinterpret_cast<size_t>(context);
+    gpio_intr_disable(kRoutes[index].pin);
+    BaseType_t woken = pdFALSE;
+    vTaskNotifyGiveFromISR(s_key_task, &woken);
+    if (woken) portYIELD_FROM_ISR();
+}
+
+/** @brief 与充电检测共用 GPIO 中断服务。部分安装失败时仅回收本模块的引脚。 */
+esp_err_t install_key_interrupts()
+{
+    esp_err_t err = gpio_install_isr_service(0);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
+
+    size_t installed = 0;
+    for (size_t i = 0; i < kKeyCount; ++i) {
+        const auto pin = kRoutes[i].pin;
+        err = gpio_isr_handler_add(pin, key_isr, reinterpret_cast<void *>(i));
+        if (err != ESP_OK) break;
+        ++installed;
+        gpio_intr_disable(pin);
+        err = gpio_wakeup_enable(pin, GPIO_INTR_LOW_LEVEL);
+        if (err != ESP_OK) break;
+    }
+    if (err == ESP_OK) err = esp_sleep_enable_gpio_wakeup();
+    if (err != ESP_OK) {
+        for (size_t i = 0; i < installed; ++i) {
+            gpio_isr_handler_remove(kRoutes[i].pin);
+            gpio_wakeup_disable(kRoutes[i].pin);
+        }
+    }
+    return err;
+}
+
+/** @brief 稳定松开后才重新布防。按键恰在布防前按下时，低电平仍会触发中断。 */
+void wait_for_press()
+{
+    ulTaskNotifyTake(pdTRUE, 0);
+    for (const auto &route : kRoutes) gpio_intr_enable(route.pin);
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    for (const auto &route : kRoutes) gpio_intr_disable(route.pin);
 }
 
 /**
@@ -91,7 +139,11 @@ void key_task(void *)
 
     bool tracking = true;
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(tracking ? kScanMs : 40));
+        if (!tracking && s_irq_ready) {
+            wait_for_press();
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(tracking ? kScanMs : 40));
+        }
         tracking = false;
         const TickType_t now = xTaskGetTickCount();
 
@@ -150,12 +202,29 @@ esp_err_t board_keys_init(bool aux_wake)
     s_aux_wake = aux_wake;
     s_locked = false;
     s_lock_until = 0;
-    if (xTaskCreate(key_task, "keys", 4096, nullptr, 3, nullptr) != pdPASS) {
+    const esp_err_t irq = install_key_interrupts();
+    s_irq_ready = irq == ESP_OK;
+    if (!s_irq_ready) {
+        ESP_LOGW(kTag, "按键中断不可用，回退扫描：%s", esp_err_to_name(irq));
+    }
+    if (xTaskCreate(key_task, "keys", 4096, nullptr, 3, &s_key_task) != pdPASS) {
+        board_keys_prepare_sleep();
         vQueueDelete(s_queue);
         s_queue = nullptr;
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
+}
+
+void board_keys_prepare_sleep()
+{
+    if (!s_irq_ready) return;
+    for (const auto &route : kRoutes) {
+        gpio_set_intr_type(route.pin, GPIO_INTR_DISABLE);
+        gpio_isr_handler_remove(route.pin);
+        gpio_wakeup_disable(route.pin);
+    }
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
 }
 
 QueueHandle_t board_keys_queue()

@@ -427,6 +427,7 @@ esp_err_t show_picked_frame(const display_request &request)
         }
         (void)shtc3_sleep();
     }
+    board_keys_prepare_sleep();
     board_ble_suspend();
     board_wifi_stop();
     led_fsm_suspend();   // 未初始化时返回错误，灯本来就没亮过，忽略
