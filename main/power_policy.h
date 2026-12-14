@@ -11,12 +11,19 @@ enum class Level : uint8_t { normal, protect, shutdown };
 Level current();
 
 inline constexpr uint32_t kChargeCheckSeconds = 60;
+inline constexpr uint32_t kLowConfirmDelayMs = 2000;
+
+/** @brief 连续两次独立采样都确认未接外供且电量 <= 5% 才进入关机，抑制插拔瞬变误触发。 */
+constexpr bool shutdown_confirmed(uint8_t strikes, bool powered)
+{
+    return !powered && strikes >= 2;
+}
 
 /** @brief 只接收空载复测后的电量。关机后忽略卸载引起的电压回升。 */
-constexpr Level classify(uint8_t percent, bool powered, bool latched)
+constexpr Level classify(uint8_t percent, bool powered, bool latched, bool shutdown_ok = true)
 {
     if (powered) return Level::normal;
-    if (latched || percent <= 5) return Level::shutdown;
+    if (latched || (shutdown_ok && percent <= 5)) return Level::shutdown;
     return percent <= 20 ? Level::protect : Level::normal;
 }
 

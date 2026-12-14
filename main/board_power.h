@@ -52,5 +52,8 @@ esp_err_t board_power_init();
  */
 esp_err_t board_power_read(board_power_sample_t *out);
 
+/** @brief 按开路电压曲线估算电量百分比，0–100。 */
+uint8_t board_power_percent(int millivolts);
+
 /** @brief 只检查 TP4056 两路状态，供关机轮询使用，跳过 ADC 和分压。 */
 board_charge_t board_power_charge();

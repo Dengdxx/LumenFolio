@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
@@ -33,6 +34,7 @@
 #include "led_fsm.h"
 #include "ota_update.h"
 #include "shtc3.h"
+#include "nvs.h"
 #include "nvs_flash.h"
 #include "ota_service.h"
 #include "epd709.h"
@@ -116,6 +118,10 @@ std::atomic<bool> s_plugged;
 namespace power = lumenfolio::power;
 std::atomic<power::Level> s_level{power::Level::normal};
 RTC_DATA_ATTR bool s_shutdown_latched;
+RTC_DATA_ATTR bool s_shutdown_screen_rtc;
+std::atomic<bool> s_shutdown_screen_active{false};
+std::atomic<bool> s_shutdown_exit_pending{false};
+bool s_nvs_ready = false;
 
 /** @brief 显示任务发布的状态，供电源守护与命令入口读取。 */
 enum class display_state { starting, idle, busy, dead };
@@ -174,6 +180,44 @@ constexpr uint32_t kPowerNotifyNow  = 1U << 1;
 constexpr uint32_t kPowerNotifySchedule = 1U << 2;
 constexpr uint32_t kPowerNotifyAll = kPowerNotifyEdge | kPowerNotifyNow | kPowerNotifySchedule;
 constexpr int kShutdownUnlockMv = 3700;
+constexpr int kDefaultChargeDropMv = 140;
+constexpr int kMinChargeDropMv = 60;
+constexpr int kMaxChargeDropMv = 300;
+// 高于 4100 mV 已接近 TP4056 4.20 V 恒压限幅，插拔压差不再反映恒流内阻压降。
+constexpr int kCcLearnCeilingMv = 4100;
+
+int32_t power_nvs_read(const char *key, int32_t fallback)
+{
+    if (!s_nvs_ready) return fallback;
+    nvs_handle_t handle = 0;
+    if (nvs_open("power", NVS_READONLY, &handle) != ESP_OK) return fallback;
+    int32_t value = fallback;
+    (void)nvs_get_i32(handle, key, &value);
+    nvs_close(handle);
+    return value;
+}
+
+void power_nvs_write(const char *key, int32_t value)
+{
+    if (!s_nvs_ready) return;
+    nvs_handle_t handle = 0;
+    if (nvs_open("power", NVS_READWRITE, &handle) != ESP_OK) return;
+    int32_t current = 0;
+    if (nvs_get_i32(handle, key, &current) != ESP_OK || current != value) {
+        if (nvs_set_i32(handle, key, value) == ESP_OK) {
+            (void)nvs_commit(handle);
+        }
+    }
+    nvs_close(handle);
+}
+
+void mark_shutdown_screen(bool active)
+{
+    s_shutdown_screen_rtc = active;
+    s_shutdown_screen_active.store(active);
+    if (!active) s_shutdown_exit_pending.store(false);
+    power_nvs_write("shut_scr", active ? 1 : 0);
+}
 
 extern const uint8_t s_shutdown_frame_start[] asm("_binary_shutdown_frame_bin_start");
 extern const uint8_t s_shutdown_frame_end[] asm("_binary_shutdown_frame_bin_end");
@@ -235,10 +279,69 @@ bool quiet_for_power()
 
 board_charge_t s_last_charge = BOARD_CHARGE_UNKNOWN;
 int s_last_percent = -1;
+uint8_t s_low_battery_strikes = 0;
+int s_charge_drop_mv = kDefaultChargeDropMv;
+int s_pre_charge_mv = 0;
+uint8_t s_pre_charge_percent = 0;
+int64_t s_pre_charge_us = 0;
+int s_last_charging_mv = 0;
+int s_charging_floor_percent = -1;
 
 // 由 s_sensor_mutex 串行保护。只复用最近一次空载样本，充电边沿始终重新采集。
 int64_t s_quiet_sample_us = 0;
 esp_pm_lock_handle_t s_sampling_lock = nullptr;
+
+/** @brief 基于 TP4056 插拔压差自学习结果修正充电期间电量百分比，不写死电池容量。 */
+void apply_charge_compensation(board_power_sample_t &sample, bool quiet)
+{
+    const int64_t now_us = esp_timer_get_time();
+    if (sample.charge == BOARD_CHARGE_FULL) {
+        sample.percent = 100;
+        s_charging_floor_percent = 100;
+        s_last_charging_mv = 0;
+        return;
+    }
+    if (sample.charge == BOARD_CHARGE_CHARGING) {
+        if (s_last_charge == BOARD_CHARGE_IDLE && s_pre_charge_mv > 0) {
+            s_charging_floor_percent = s_pre_charge_percent;
+            if (s_pre_charge_mv < kCcLearnCeilingMv &&
+                now_us - s_pre_charge_us < 10LL * 60 * 1000000 &&
+                sample.millivolts > s_pre_charge_mv + 40) {
+                const int delta = std::clamp(sample.millivolts - s_pre_charge_mv, kMinChargeDropMv, kMaxChargeDropMv);
+                s_charge_drop_mv = (s_charge_drop_mv * 2 + delta) / 3;
+                power_nvs_write("chg_drop_mv", s_charge_drop_mv);
+                ESP_LOGI(kTag, "TP4056 充电抬升学习：+%d mV -> 补偿 %d mV", delta, s_charge_drop_mv);
+            }
+        }
+        const int comp_mv = std::max(0, sample.millivolts - s_charge_drop_mv);
+        uint8_t est = board_power_percent(comp_mv);
+        if (s_charging_floor_percent >= 0 && est < s_charging_floor_percent) {
+            est = static_cast<uint8_t>(s_charging_floor_percent);
+        }
+        // CHRG# 仍有效时未达截止电流，最高显示 99%，仅 STDBY# 充满后才显示 100%。
+        if (est >= 100) est = 99;
+        s_charging_floor_percent = est;
+        sample.percent = est;
+        s_last_charging_mv = sample.millivolts;
+        return;
+    }
+    if (sample.charge == BOARD_CHARGE_IDLE) {
+        if (s_last_charge == BOARD_CHARGE_CHARGING && s_last_charging_mv > 0 &&
+            sample.millivolts < kCcLearnCeilingMv && s_last_charging_mv > sample.millivolts + 40) {
+            const int delta = std::clamp(s_last_charging_mv - sample.millivolts, kMinChargeDropMv, kMaxChargeDropMv);
+            s_charge_drop_mv = (s_charge_drop_mv * 2 + delta) / 3;
+            power_nvs_write("chg_drop_mv", s_charge_drop_mv);
+            ESP_LOGI(kTag, "TP4056 拔电回落学习：-%d mV -> 补偿 %d mV", delta, s_charge_drop_mv);
+        }
+        s_charging_floor_percent = -1;
+        s_last_charging_mv = 0;
+        if (quiet) {
+            s_pre_charge_mv = sample.millivolts;
+            s_pre_charge_percent = sample.percent;
+            s_pre_charge_us = now_us;
+        }
+    }
+}
 
 void publish_power(const board_power_sample_t &sample)
 {
@@ -257,11 +360,26 @@ void publish_power(const board_power_sample_t &sample)
     }
     led_state_set(LED_STATE_CHARGING, plugged);
     const bool ext = plugged || usb_serial_jtag_is_connected();
-    const auto level = power::classify(sample.percent, ext, false);
+    if (ext || sample.percent > 5) {
+        s_low_battery_strikes = 0;
+    } else if (s_low_battery_strikes < 2) {
+        ++s_low_battery_strikes;
+        if (s_low_battery_strikes == 1) {
+            ESP_LOGW(kTag, "首次测得电量 %u%%（%d mV），等待 2 秒二次确认",
+                     static_cast<unsigned>(sample.percent), sample.millivolts);
+        }
+    }
+    const auto level = power::classify(
+        sample.percent, ext, false, power::shutdown_confirmed(s_low_battery_strikes, ext));
     const bool level_changed = s_level.exchange(level) != level;
     deviceStatusSetWifiIdleMs(ext ? 0 : (level == power::Level::protect ? 3000 : 10000));
     const bool changed = s_plugged.exchange(plugged) != plugged;
     if ((level_changed || changed) && level != power::Level::shutdown) board_ble_refresh_advertising();
+    if (plugged && s_shutdown_screen_active.load() && !s_shutdown_exit_pending.load() &&
+        app_post_display(display_cmd::refresh) == ESP_OK) {
+        s_shutdown_exit_pending.store(true);
+        ESP_LOGI(kTag, "检测到充电，自动退出无电量提示屏幕");
+    }
     s_last_charge = sample.charge;
     if (changed || level_changed || level == power::Level::shutdown) app_wake_guard();
 
@@ -291,6 +409,7 @@ esp_err_t sample_power_sync(bool force = false)
         board_power_sample_t previous = {};
         if (deviceStatusPower(&previous)) sample.percent = previous.percent;
     }
+    apply_charge_compensation(sample, valid);
     publish_power(sample);
     return ESP_OK;
 }
@@ -303,8 +422,9 @@ void power_task(void *)
         result = sample_power_sync(true);
     }
     for (;;) {
-        const uint32_t wait_ms = (s_plugged || result != ESP_OK || board_wifi_active())
-            ? 30000 : playlist_power_wait_ms();
+        const uint32_t wait_ms = (s_low_battery_strikes == 1 && !s_plugged)
+            ? power::kLowConfirmDelayMs
+            : ((s_plugged || result != ESP_OK || board_wifi_active()) ? 30000 : playlist_power_wait_ms());
         uint32_t bits = 0;
         // 向上取整，避免在 RTC 截止时间前不足一个 tick 时反复零等待。
         const TickType_t ticks = pdMS_TO_TICKS(wait_ms + portTICK_PERIOD_MS - 1);
@@ -407,6 +527,7 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id)
     }
     const esp_err_t err = board_sd_load_frame(path);
     const bool shown = err == ESP_OK && present_back(is_weather ? "天气" : path, transfer_id);
+    if (shown) mark_shutdown_screen(false);
     if (is_weather) {
         weather_finish(shown ? "天气已上屏" : "天气送屏失败");
     }
@@ -476,6 +597,7 @@ void present_shutdown_screen()
                          frame_bytes, scratch, back) == ESP_OK) {
         epd_fb_draw_rows(scratch);
         if (epd_fb_present(nullptr, nullptr) == ESP_OK) {
+            mark_shutdown_screen(true);
             ESP_LOGI(kTag, "已刷新低电关机提示画面");
         } else {
             ESP_LOGW(kTag, "低电关机提示画面送屏失败");
@@ -941,7 +1063,11 @@ void display_task(void *)
             }
         } else {
             s_last_result = "no-image";
-            led_event_post(LED_EV_NO_IMAGE, 0);
+            if (s_shutdown_screen_active.load() && epdDisplayColorBar() == DONE) {
+                mark_shutdown_screen(false);
+            } else {
+                led_event_post(LED_EV_NO_IMAGE, 0);
+            }
         }
         s_display_state = display_state::idle;
     }
@@ -1169,6 +1295,7 @@ extern "C" void app_main(void)
     s_wake = lumenfolio::board_sleep::wakeup();
     s_interactive_wake.store(!s_wake.timer);
     bool refresh_on_start = false;
+    const bool was_shutdown_latched = s_shutdown_latched;
     // 关机只轮询 TP4056。USB 驱动启动时默认已连接，不能用它解除关机锁存。
     if (s_shutdown_latched && board_power_charge() != BOARD_CHARGE_IDLE) {
         vTaskDelay(pdMS_TO_TICKS(60));
@@ -1182,7 +1309,18 @@ extern "C" void app_main(void)
     if (s_shutdown_latched && sampled && initial.millivolts >= kShutdownUnlockMv) {
         s_shutdown_latched = false;
     }
-    const bool plugged = !s_shutdown_latched && external_power();
+    bool plugged = !s_shutdown_latched && external_power();
+    // 防止冷启动或插拔瞬变单次毛刺误触发关机刷屏：首次 <= 5% 时等 1.5 秒二次确认。
+    if (!s_shutdown_latched && sampled && !plugged && initial.percent <= 5) {
+        ESP_LOGW(kTag, "开机首次测得电量 %u%%（%d mV），等待 1.5 秒二次确认",
+                 static_cast<unsigned>(initial.percent), initial.millivolts);
+        vTaskDelay(pdMS_TO_TICKS(1500));
+        board_power_sample_t confirm = {};
+        if (read_power(confirm) == ESP_OK) {
+            initial = confirm;
+        }
+        plugged = external_power();
+    }
     if (sampled || s_shutdown_latched) {
         s_level.store(power::classify(initial.percent, plugged, s_shutdown_latched));
     }
@@ -1198,6 +1336,9 @@ extern "C" void app_main(void)
             led_fsm_suspend();
         }
         lumenfolio::board_sleep::enter(power::kChargeCheckSeconds);
+    }
+    if (was_shutdown_latched && !s_shutdown_latched) {
+        s_shutdown_screen_rtc = true;
     }
     if (s_wake.timer) {
         // 到期轮播优先于维护补刷，其余唤醒只检查供电。
@@ -1226,10 +1367,6 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(otaServiceInit());
     // 身份在任何网络初始化之前定下来；状态里再带上电池与温湿度。
     deviceStatusInit();
-    if (sampled) {
-        publish_power(initial);
-        s_quiet_sample_us = esp_timer_get_time();
-    }
     otaServiceSetStatusExtra(deviceStatusJson);
     esp_err_t ret = nvs_flash_init();
     if ((ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) &&
@@ -1238,6 +1375,26 @@ extern "C" void app_main(void)
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
+    s_nvs_ready = true;
+    s_charge_drop_mv = std::clamp<int>(power_nvs_read("chg_drop_mv", kDefaultChargeDropMv),
+                                       kMinChargeDropMv, kMaxChargeDropMv);
+    if (power_nvs_read("shut_scr", 0) != 0) {
+        s_shutdown_screen_rtc = true;
+    } else if (s_shutdown_screen_rtc) {
+        power_nvs_write("shut_scr", 1);
+    }
+    s_shutdown_screen_active.store(s_shutdown_screen_rtc);
+    if (sampled) {
+        apply_charge_compensation(initial, true);
+        publish_power(initial);
+        s_quiet_sample_us = esp_timer_get_time();
+    }
+    if (s_shutdown_screen_active.load() && board_power_charge() != BOARD_CHARGE_IDLE) {
+        ESP_LOGI(kTag, "开机检测到充电且当前停留在低电画面，准备自动退出");
+        s_interactive_wake.store(true);
+        s_shutdown_exit_pending.store(true);
+        refresh_on_start = true;
+    }
 
     board_wifi_load_config();
     s_display_signal = xSemaphoreCreateBinaryStatic(&s_display_signal_storage);

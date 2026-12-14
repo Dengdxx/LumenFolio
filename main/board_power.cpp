@@ -74,6 +74,11 @@ int median_of(int *values, int count)
 
 }  // namespace
 
+uint8_t board_power_percent(int millivolts)
+{
+    return voltage_to_percent(millivolts);
+}
+
 esp_err_t board_power_init()
 {
     if (s_ready) {
