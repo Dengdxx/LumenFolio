@@ -20,6 +20,8 @@ struct PhotoRule {
 
 /** @brief 挂卡后加载设置。自动任务沿用深睡前的剩余时间。 */
 esp_err_t playlist_init();
+/** @brief SD 卡清空或格式化后将内存中的轮播与状态复位为默认空配置。 */
+void playlist_reset();
 /** @brief 按自定义顺序查询根目录帧数量（含 weather.bin）。 */
 int playlist_frame_count();
 /** @brief 按自定义顺序读取第 index 个帧完整路径。 */

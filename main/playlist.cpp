@@ -405,6 +405,17 @@ esp_err_t playlist_init()
     return ESP_OK;
 }
 
+void playlist_reset()
+{
+    std::lock_guard lock(config_lock);
+    config.reset(cJSON_Parse(R"({"enabled":false,"minutes":60,"photos":{}})"));
+    deadline = 0;
+    displayed_day = 0;
+    midnight_refresh = false;
+    current[0] = '\0';
+    cursor[0] = '\0';
+}
+
 int playlist_frame_count()
 {
     std::lock_guard lock(config_lock);
