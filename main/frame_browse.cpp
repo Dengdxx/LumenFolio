@@ -487,7 +487,8 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = 
     if (httpd_req_get_hdr_value_len(request, "Transfer-Encoding") || !request->content_len) {
         return send_text(request, "411 Length Required", "需要固定的 Content-Length，不接受分块传输\n");
     }
-    char type[64] = {};
+    // 微信开发者工具生成的 multipart 边界可让完整 Content-Type 超过 64 字节。
+    char type[128] = {};
     if (httpd_req_get_hdr_value_str(request, "Content-Type", type, sizeof(type)) != ESP_OK ||
         (strcmp(type, "application/octet-stream") != 0 && strncmp(type, "multipart/form-data", 19) != 0)) {
         return send_text(request, "415 Unsupported Media Type", "需要原始字节或 multipart 上传\n");
