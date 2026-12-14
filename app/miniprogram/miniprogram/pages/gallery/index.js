@@ -104,7 +104,12 @@ Page({
       return
     }
     const task = session.prewarmWifi()
-    if (task) task.then((lan) => { if (lan) this.prefetchThumbs() })
+    if (task) task.then((lan) => {
+      if (!lan || this.pageHidden || session !== workspace.current()) return
+      // 首次 BLE 读取失败后，改用已校验的局域网会话补取清单。
+      if (this.listFailed && !this.data.busy) this.refresh(true)
+      else this.prefetchThumbs()
+    })
   },
 
   async prefetchThumbs() {
@@ -350,8 +355,9 @@ Page({
     }
   },
 
-  async refresh() {
+  async refresh(retrying = false) {
     const session = workspace.current()
+    this.listFailed = false
     this.setData({ busy: true, error: "" })
     try {
       if (session.link.kind === "bluetooth") {
@@ -370,10 +376,11 @@ Page({
         await this.refreshWifi(session)
       }
     } catch (error) {
+      this.listFailed = true
       this.setData({ error: error.message })
     } finally {
       this.setData({ busy: false })
-      this.prewarm()
+      if (!this.listFailed || !retrying) this.prewarm()
     }
   },
 

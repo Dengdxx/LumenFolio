@@ -83,5 +83,5 @@ python -X utf8 app/miniprogram/scripts/frame-ble.py
 
 - 开发者工具默认通过 `127.0.0.1:17863` 扫描、连接和读写真实 GATT 特征。桥接进程空闲 60 秒释放连接，退出时可按 Ctrl+C。手机端使用微信蓝牙接口。
 - 调试器 Network 过滤 `17863` 查看 `/scan`、`/connect`、`/write`、`/read`、`/close`。终端按操作记录类型、长度和时延。原始请求可能含配网凭据和照片，分享前请脱敏。此处看到的是 GATT 应用数据，时延包含本机转发开销。
-- 进入图库或上传时通过 BLE 唤醒相框 Wi-Fi，核验设备标识后由小程序直连相框 IP。Network 过滤相框 IP 查看 `/frames`、`/frame/thumb`、`/frame/transfer` 等请求。
+- 进入图库或上传时通过 BLE 唤醒相框 Wi-Fi，核验设备标识后由小程序直连相框 IP。若首次蓝牙读取清单失败，Wi-Fi 就绪后图库自动补取一次，手动重试唤醒成功后也会补取。Network 过滤相框 IP 查看 `/frames`、`/frame/thumb`、`/frame/transfer` 等请求。
 - 离线测试需显式设置 Storage 的 `lumenfolio-sim-url` 指向 `frame-sim.js`。切回真机时删除该键并重新编译。
