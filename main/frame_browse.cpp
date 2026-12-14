@@ -14,6 +14,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "miniz.h"
 #include "ota_service.h"
 #include "transfer_light.h"
 #include "weather.h"
@@ -133,14 +134,11 @@ size_t packbits_row(const uint8_t *src, size_t len, uint8_t *dst)
     return out;
 }
 
-/** @brief 针对 scale=2 输出无损调色板 + PackBits 压缩流（LTH1），体积通常仅为原 RGB565 的 10%~50%。 */
-bool make_thumbnail_rle(const uint8_t *frame, uint8_t *out, size_t *out_bytes)
-{
-    constexpr size_t width = EPD_FRAME_WIDTH / 2;
-    constexpr size_t height = EPD_FRAME_HEIGHT / 2;
-    constexpr size_t row_bytes = EPD_FRAME_WIDTH / 2;
+enum class thumb_format : uint8_t { raw, rle, lth2 };
 
-    out[0] = 'L'; out[1] = 'T'; out[2] = 'H'; out[3] = '1';
+size_t write_thumb_palette_header(uint8_t *out, char version, uint16_t width, uint16_t height)
+{
+    out[0] = 'L'; out[1] = 'T'; out[2] = 'H'; out[3] = version;
     out[4] = static_cast<uint8_t>(width & 0xff);
     out[5] = static_cast<uint8_t>(width >> 8);
     out[6] = static_cast<uint8_t>(height & 0xff);
@@ -151,25 +149,75 @@ bool make_thumbnail_rle(const uint8_t *frame, uint8_t *out, size_t *out_bytes)
         out[pos++] = static_cast<uint8_t>(rgb);
         out[pos++] = static_cast<uint8_t>(rgb >> 8);
     }
+    return pos;
+}
 
+bool thumb_row_indices(const uint8_t *frame, size_t y, uint8_t *row_idx)
+{
+    constexpr size_t width = EPD_FRAME_WIDTH / 2;
+    constexpr size_t row_bytes = EPD_FRAME_WIDTH / 2;
+    const uint8_t *top = frame + (y * 2) * row_bytes;
+    const uint8_t *bot = top + row_bytes;
+    for (size_t x = 0; x < width; ++x) {
+        const uint8_t b0 = top[x];
+        const uint8_t b1 = bot[x];
+        const int8_t k0 = kInkOrdinal[b0 >> 4];
+        const int8_t k1 = kInkOrdinal[b0 & 0xf];
+        const int8_t k2 = kInkOrdinal[b1 >> 4];
+        const int8_t k3 = kInkOrdinal[b1 & 0xf];
+        if ((k0 | k1 | k2 | k3) < 0) return false;
+        row_idx[x] = kThumbTables.lut[k0][k1][k2][k3];
+    }
+    return true;
+}
+
+/** @brief 针对 scale=2 输出无损调色板 + PackBits 压缩流（LTH1），体积通常仅为原 RGB565 的 10%~50%。 */
+bool make_thumbnail_rle(const uint8_t *frame, uint8_t *out, size_t *out_bytes)
+{
+    constexpr size_t width = EPD_FRAME_WIDTH / 2;
+    constexpr size_t height = EPD_FRAME_HEIGHT / 2;
+
+    size_t pos = write_thumb_palette_header(out, '1', width, height);
     uint8_t row_idx[width];
     for (size_t y = 0; y < height; ++y) {
-        const uint8_t *top = frame + (y * 2) * row_bytes;
-        const uint8_t *bot = top + row_bytes;
-        for (size_t x = 0; x < width; ++x) {
-            const uint8_t b0 = top[x];
-            const uint8_t b1 = bot[x];
-            const int8_t k0 = kInkOrdinal[b0 >> 4];
-            const int8_t k1 = kInkOrdinal[b0 & 0xf];
-            const int8_t k2 = kInkOrdinal[b1 >> 4];
-            const int8_t k3 = kInkOrdinal[b1 & 0xf];
-            if ((k0 | k1 | k2 | k3) < 0) return false;
-            row_idx[x] = kThumbTables.lut[k0][k1][k2][k3];
-        }
+        if (!thumb_row_indices(frame, y, row_idx)) return false;
         pos += packbits_row(row_idx, width, out + pos);
     }
     *out_bytes = pos;
     return true;
+}
+
+/** @brief 针对 scale=2 输出无损 126 色调色板 + zlib 压缩索引流（LTH2），失败或超界时回退 LTH1。 */
+bool make_thumbnail_lth2(const uint8_t *frame, uint8_t *out, size_t *out_bytes)
+{
+    constexpr size_t width = EPD_FRAME_WIDTH / 2;
+    constexpr size_t height = EPD_FRAME_HEIGHT / 2;
+    constexpr size_t pixel_count = width * height;
+    constexpr size_t header_bytes = 8 + 126 * 2;
+    constexpr size_t max_zbytes = EPD_FRAME_PIXEL_BYTES - pixel_count - header_bytes;
+
+    // 复用 scratch 空间（960 KB）：前 480 KB 写 LTH2 头+zlib 负载，后 480 KB 暂存索引表，互不重叠。
+    uint8_t *indices = out + (EPD_FRAME_PIXEL_BYTES - pixel_count);
+    for (size_t y = 0; y < height; ++y) {
+        if (!thumb_row_indices(frame, y, indices + y * width)) return false;
+    }
+
+    auto *comp = static_cast<tdefl_compressor *>(
+        heap_caps_malloc(sizeof(tdefl_compressor), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (comp == nullptr) return make_thumbnail_rle(frame, out, out_bytes);
+
+    write_thumb_palette_header(out, '2', width, height);
+    size_t in_len = pixel_count;
+    size_t out_len = max_zbytes;
+    tdefl_init(comp, nullptr, nullptr, TDEFL_WRITE_ZLIB_HEADER | TDEFL_GREEDY_PARSING_FLAG | 8);
+    const tdefl_status status = tdefl_compress(comp, indices, &in_len, out + header_bytes, &out_len, TDEFL_FINISH);
+    heap_caps_free(comp);
+
+    if (status == TDEFL_STATUS_DONE && in_len == pixel_count) {
+        *out_bytes = header_bytes + out_len;
+        return true;
+    }
+    return make_thumbnail_rle(frame, out, out_bytes);
 }
 
 /** @brief 将每块 scale×scale 的墨水近似色平均，保留抖动混色，输出行优先小端 RGB565。 */
@@ -733,7 +781,7 @@ struct thumbnail_request {
     httpd_req_t *http;
     char id[BOARD_SD_FRAME_NAME_BYTES];
     uint8_t scale;
-    bool rle;
+    thumb_format format;
     transfer_light_t light;
 };
 
@@ -756,9 +804,16 @@ void send_thumbnail(const thumbnail_request &job)
     const int64_t t1 = esp_timer_get_time();
 
     size_t bytes = (EPD_FRAME_WIDTH / job.scale) * (EPD_FRAME_HEIGHT / job.scale) * 2;
-    const bool built = err == ESP_OK &&
-        (job.rle && job.scale == 2 ? make_thumbnail_rle(pixels, scratch, &bytes)
-                                   : make_thumbnail(pixels, scratch, job.scale));
+    bool built = false;
+    if (err == ESP_OK) {
+        if (job.scale == 2 && job.format == thumb_format::lth2) {
+            built = make_thumbnail_lth2(pixels, scratch, &bytes);
+        } else if (job.scale == 2 && job.format == thumb_format::rle) {
+            built = make_thumbnail_rle(pixels, scratch, &bytes);
+        } else {
+            built = make_thumbnail(pixels, scratch, job.scale);
+        }
+    }
     const int64_t t2 = esp_timer_get_time();
     // 解压完成后压缩输入已用完，将工作区复用为缩略图响应。
     if (err == ESP_ERR_NO_MEM) {
@@ -778,8 +833,8 @@ void send_thumbnail(const thumbnail_request &job)
                      static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
             httpd_sess_trigger_close(job.http->handle, httpd_req_to_sockfd(job.http));
         } else {
-            ESP_LOGI("thumb", "%s rle=%d bytes=%zu decode=%lldms pack=%lldms send=%lldms heap=%u",
-                     job.id, job.rle ? 1 : 0, bytes, static_cast<long long>((t1 - t0) / 1000),
+            ESP_LOGI("thumb", "%s fmt=%u bytes=%zu decode=%lldms pack=%lldms send=%lldms heap=%u",
+                     job.id, static_cast<unsigned>(job.format), bytes, static_cast<long long>((t1 - t0) / 1000),
                      static_cast<long long>((t2 - t1) / 1000), static_cast<long long>((t3 - t2) / 1000),
                      static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
         }
@@ -822,7 +877,7 @@ esp_err_t handle_frame_thumbnail(httpd_req_t *request)
         return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "需要有效的 source 和 id");
     }
     uint8_t scale = kThumbDefaultScale;
-    bool rle = false;
+    thumb_format format = thumb_format::raw;
     char query[sizeof(encoded_id) + 64];
     char scale_text[3] = {};
     char format_text[8] = {};
@@ -834,10 +889,11 @@ esp_err_t handle_frame_thumbnail(httpd_req_t *request)
             else return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "缩略图 scale 必须是 2、4 或 10");
         }
         if (httpd_query_key_value(query, "format", format_text, sizeof(format_text)) == ESP_OK) {
-            rle = strcmp(format_text, "rle") == 0;
+            if (strcmp(format_text, "lth2") == 0) format = thumb_format::lth2;
+            else if (strcmp(format_text, "rle") == 0) format = thumb_format::rle;
         }
     }
-    thumbnail_request job{nullptr, {}, scale, rle, transfer_light_channel(request)};
+    thumbnail_request job{nullptr, {}, scale, format, transfer_light_channel(request)};
     if (strlen(id) >= sizeof(job.id)) {
         return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "画面不存在");
     }
