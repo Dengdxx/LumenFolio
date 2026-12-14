@@ -25,6 +25,7 @@ class FrameSession {
     this.lanSession = null
     this.lastLanOkAt = 0
     this.borrowingWifi = 0
+    this.previewBusy = 0
     this.onTransferState = null
     this.lastStatus = null
     this.statusError = false
@@ -199,13 +200,13 @@ class FrameSession {
   /** 只在发送前降级，已发送的请求由回执判定结果，禁止跨通道重复提交。 */
   async transport(preview = false) {
     if (this.link.kind === "wifi") {
-      if (!preview || Date.now() - this.lastLanOkAt >= 4000) {
+      if (!preview || Date.now() - this.lastLanOkAt >= 30000) {
         await this.status(3500)
         this.lastLanOkAt = Date.now()
       }
       return this
     }
-    if (preview && this.lanSession && Date.now() - this.lastLanOkAt < 4000) {
+    if (preview && this.lanSession && Date.now() - this.lastLanOkAt < 30000) {
       return this.lanSession
     }
     if (!this.preparing) this.preparing = this.prepareWifi().finally(() => { this.preparing = null })
@@ -284,24 +285,29 @@ class FrameSession {
     const query = { source, id }
     if (scale !== 10) query.scale = String(scale)
     if (format) query.format = format
-    let transport = await this.transport(true)
-    let response
+    this.previewBusy += 1
     try {
-      response = await transport.link.request("GET", "/frame/thumb", { query, timeout: 60000 })
-    } catch (error) {
-      if (transport !== this.lanSession) throw error
-      this.lanSession = null
-      this.lastLanOkAt = 0
-      this.setWifiWarmState("idle")
-      transport = await this.transport(true)
-      response = await transport.link.request("GET", "/frame/thumb", { query, timeout: 60000 })
-    }
-    this.lastLanOkAt = Date.now()
-    if (response.status !== 200) throw fail(response.status, response.body, "这张图片暂时没有缩略图")
-    return {
-      data: response.body,
-      width: Math.floor(1200 / scale),
-      height: Math.floor(1600 / scale),
+      let transport = await this.transport(true)
+      let response
+      try {
+        response = await transport.link.request("GET", "/frame/thumb", { query, timeout: 60000 })
+      } catch (error) {
+        if (transport !== this.lanSession) throw error
+        this.lanSession = null
+        this.lastLanOkAt = 0
+        this.setWifiWarmState("idle")
+        transport = await this.transport(true)
+        response = await transport.link.request("GET", "/frame/thumb", { query, timeout: 60000 })
+      }
+      this.lastLanOkAt = Date.now()
+      if (response.status !== 200) throw fail(response.status, response.body, "这张图片暂时没有缩略图")
+      return {
+        data: response.body,
+        width: Math.floor(1200 / scale),
+        height: Math.floor(1600 / scale),
+      }
+    } finally {
+      this.previewBusy -= 1
     }
   }
 

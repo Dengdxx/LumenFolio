@@ -117,14 +117,11 @@ Page({
     this.prefetchRunning = true
     try {
       for (const item of candidates) {
-        if (this.pageHidden || this.data.previewLoading || this.data.busy || session !== workspace.current()) break
+        if (this.pageHidden || this.prefetchPaused || this.data.previewLoading || this.data.busy || session !== workspace.current()) break
         const key = thumbCacheKey(item.id, item)
         if (this.thumbCache && this.thumbCache.has(key)) continue
         try {
-          const req = session.thumbnail(this.data.source, item.id, 2, "lth2")
-          this.prefetchInFlight = req
-          const thumb = await req
-          if (this.prefetchInFlight === req) this.prefetchInFlight = null
+          const thumb = await session.thumbnail(this.data.source, item.id, 2, "lth2")
           if (this.pageHidden || session !== workspace.current()) break
           const path = await writeThumbnail(bmpFromThumb(thumb.data, thumb.width, thumb.height))
           if (this.pageHidden || session !== workspace.current()) {
@@ -133,7 +130,6 @@ Page({
           }
           this.saveThumbCache(key, path)
         } catch {
-          this.prefetchInFlight = null
           break
         }
       }
@@ -447,21 +443,31 @@ Page({
     this.setData({ rule: picture && picture.rule })
     const request = (this.previewRequest || 0) + 1
     this.previewRequest = request
+    this.prefetchPaused = true
     this.setData({ selected: id, preview: "", previewLoading: true, previewError: "", error: "" })
     try {
-      if (this.prefetchInFlight) {
-        await this.prefetchInFlight.catch(() => {})
-        if (this.previewRequest !== request) return
-        const prefetched = this.thumbCache && this.thumbCache.get(cacheKey)
-        if (prefetched) {
-          this.thumbPath = prefetched
-          this.setData({ preview: prefetched, previewLoading: false, previewError: "" })
-          return
-        }
-      }
+      const t0 = Date.now()
       const scale = 2
-      const thumb = await session.thumbnail(this.data.source, id, scale, "lth2")
-      const path = await writeThumbnail(bmpFromThumb(thumb.data, thumb.width, thumb.height))
+      let thumb
+      try {
+        thumb = await session.thumbnail(this.data.source, id, scale, "lth2")
+      } catch (err) {
+        if (!err || err.status !== 429) throw err
+        await new Promise((r) => setTimeout(r, 250))
+        thumb = await session.thumbnail(this.data.source, id, scale, "lth2")
+      }
+      const tNet = Date.now()
+      const bmpBuf = bmpFromThumb(thumb.data, thumb.width, thumb.height)
+      const tBmp = Date.now()
+      const path = await writeThumbnail(bmpBuf)
+      const tWrite = Date.now()
+      console.log("[thumb]", id, {
+        bytes: thumb.data.byteLength,
+        netMs: tNet - t0,
+        bmpMs: tBmp - tNet,
+        writeMs: tWrite - tBmp,
+        totalMs: tWrite - t0,
+      })
       if (this.previewRequest !== request) {
         removeFile(path)
         return
@@ -473,6 +479,8 @@ Page({
       if (this.previewRequest === request) {
         this.setData({ preview: "", previewLoading: false, previewError: error.message || "预览加载失败" })
       }
+    } finally {
+      if (this.previewRequest === request) this.prefetchPaused = false
     }
   },
 
