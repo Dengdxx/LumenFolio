@@ -300,6 +300,45 @@ async function testLanIdleAlignmentAndThumbIndex() {
   console.log("lan idle alignment & persistent thumb index ok")
 }
 
+async function testPreviewAfterBridgeLoss() {
+  const previousWx = global.wx
+  const id = "38:44:be:cf:25:88"
+  let reported = id
+  let probes = 0
+  const session = new FrameSession({
+    kind: "bluetooth",
+    connected: false,
+    async request() { throw new Error("蓝牙桥无响应") },
+  })
+  session.identity = id
+  global.wx = {
+    getStorageSync: () => "192.168.1.103",
+    request({ url, success, fail }) {
+      assert.equal(url, "http://192.168.1.103:8080/ota/status")
+      probes += 1
+      if (!reported) return fail({ errMsg: "request:fail timeout" })
+      success({ statusCode: 200, data: { id: reported } })
+    },
+  }
+  try {
+    const [a, b] = await Promise.all([session.transport(true), session.transport(true)])
+    assert.equal(a, b)
+    assert.equal(probes, 1)
+    assert.equal(session.statusError, true)
+    session.lastLanOkAt = 0
+    await Promise.all([session.transport(true), session.transport(true)])
+    assert.equal(probes, 2)
+    session.lanSession = null
+    reported = "38:44:be:cf:25:99"
+    await assert.rejects(session.transport(true), /不一致/)
+    assert.equal(session.lanSession, null)
+    reported = null
+    await assert.rejects(session.transport(true), /蓝牙桥无响应/)
+  } finally {
+    global.wx = previousWx
+  }
+}
+
 function testColdLaunchKeepsIndexedThumbs() {
   const previousWx = global.wx
   const previousApp = global.App
@@ -331,6 +370,7 @@ async function main() {
   testLth2MatchesLth1AndRawAs8BitBmp()
   testBinEmbeddedTrailerRoundTrip()
   await testSessionLanFastPath()
+  await testPreviewAfterBridgeLoss()
   await testLanIdleAlignmentAndThumbIndex()
 }
 

@@ -111,9 +111,14 @@ class FrameBridge:
 
     async def close(self):
         self.session = ''
-        if self.client:
-            await self.client.disconnect()
-            self.client = None
+        client, self.client = self.client, None
+        if client:
+            try:
+                await asyncio.wait_for(client.disconnect(), timeout=3)
+            except Exception as exc:
+                # Windows 在 USB 复位或失联后可能无法再释放旧句柄，仍须继续提供扫描服务。
+                self.devices.pop(client.address.lower(), None)
+                print(time.strftime('%H:%M:%S'), 'disconnect', type(exc).__name__, flush=True)
 
     async def connect(self, address):
         if not self.client or not self.client.is_connected or self.client.address.lower() != address:
@@ -133,12 +138,15 @@ class FrameBridge:
                         raise ValueError('相框蓝牙当前被系统占线或加密通道异常，请在系统蓝牙中断开或移除 LumenFolio 后重试')
                     if not service.get_characteristic(WRITE) or not service.get_characteristic(READ):
                         raise ValueError('相框 GATT 服务不完整')
+                    # Windows 可在加密完成前报告连接成功。新连接尚未 OPEN，此时读状态不消费业务报文。
+                    await asyncio.wait_for(self.client.read_gatt_char(READ), timeout=2)
                     break
                 except BaseException as exc:
                     await self.close()
                     if isinstance(exc, (asyncio.CancelledError, ValueError)) or attempt == 1:
                         self.devices.clear()
                         raise
+                    print(time.strftime('%H:%M:%S'), 'GATT not ready, retry', type(exc).__name__, flush=True)
                     self.devices.pop(address, None)
                     await self.scan(target_address=address, timeout=6.0, force=True)
         self.session = secrets.token_hex(16)
@@ -206,7 +214,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'application/octet-stream' if binary else 'application/json')
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except ConnectionError:
+            # 开发工具重编译时旧请求可能已关闭。
+            self.close_connection = True
 
 
 async def main():

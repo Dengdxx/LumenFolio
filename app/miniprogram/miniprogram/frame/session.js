@@ -53,7 +53,7 @@ class FrameSession {
   recordStatus(status) {
     this.lastStatus = status
     this.lastStatusAt = Date.now()
-    this.statusError = false
+    this.statusError = this.link.kind === "bluetooth" && this.link.connected === false
     this.notifyState()
     return status
   }
@@ -157,22 +157,37 @@ class FrameSession {
     return json(response.body)
   }
 
-  /** 优先复用仍连通的局域网缓存；否则直接发 action=wake 唤醒 STA 并按合理节奏轮询拿 IP。 */
+  /** 同一时刻的预取、点图和上传共用一次探活；只有确认同一台设备后才能交付通道。 */
+  async probeOrWake() {
+    const lan = this.lanSession
+    if (lan) {
+      const status = await lan.status(1000).catch(() => null)
+      if (this.closed || this.link.closed) throw new Error("连接已关闭")
+      if (status && this.identity && status.identity === this.identity) {
+        return this.acceptLan(lan, status)
+      }
+      this.lanSession = null
+      this.lastLanOkAt = 0
+    }
+    return this.prepareWifi()
+  }
+
+  /** 蓝牙暂时失联时只探测已记住的地址，设备标识校验通过才可继续。 */
   async prepareWifi() {
     this.setWifiWarmState("warming", this.lanAddress)
     try {
-      if (this.lanSession) {
-        try {
-          const status = await this.lanSession.status(800)
-          if (this.identity && status.identity === this.identity) {
-            this.recordStatus(status)
-            this.setWifiWarmState("ready", this.lanSession.link.host)
-            return this.lanSession
-          }
-        } catch {}
-        this.lanSession = null
+      let wifi
+      try {
+        wifi = await this.wireless("action=wake", 3500)
+      } catch (error) {
+        if (this.closed || this.link.closed || !this.identity || error.status) throw error
+        const address = rememberedAddress()
+        if (!address) throw error
+        const candidate = FrameSession.wifi(address)
+        const status = await candidate.status(1200).catch(() => null)
+        if (!status) throw error
+        return this.acceptLan(candidate, status)
       }
-      let wifi = await this.wireless("action=wake", 3500)
       if (!wifi.connected || !wifi.ip) {
         // ESP32-S3 启动 STA + 关联 + DHCP 通常需要 1.5–2.5 s，先等过握手前期再低频轮询蓝牙。
         await new Promise((resolve) => setTimeout(resolve, 900))
@@ -183,7 +198,10 @@ class FrameSession {
           await new Promise((resolve) => setTimeout(resolve, 700))
         }
       }
-      if (!wifi.connected || !wifi.ip || this.closed || this.link.closed) throw new Error("相框 Wi-Fi 未就绪")
+      if (this.closed || this.link.closed) throw new Error("连接已关闭")
+      if (!wifi.connected || !wifi.ip) {
+        throw new Error(wifi.configured === false ? "相框尚未配网，请先配置 Wi-Fi" : "相框 Wi-Fi 未就绪")
+      }
       const next = FrameSession.wifi(wifi.ip)
       // STA 刚拿到 DHCP 地址时首包 ARP/TCP 可能轻微抖动，给一次快速重试避免丢弃已连上的 Wi-Fi。
       let status
@@ -193,18 +211,23 @@ class FrameSession {
         if (this.closed || this.link.closed) throw new Error("连接已关闭")
         status = await next.status(2500)
       }
-      if (!this.identity || this.identity !== status.identity) throw new Error("局域网设备与蓝牙相框不一致")
-      if (this.closed || this.link.closed) throw new Error("连接已关闭")
-      this.lanSession = next
-      this.lastLanOkAt = Date.now()
-      this.recordStatus(status)
-      this.setWifiWarmState("ready", wifi.ip)
+      const lan = this.acceptLan(next, status)
       rememberAddress(wifi.ip)
-      return next
+      return lan
     } catch (error) {
       if (!this.closed && !this.link.closed) this.setWifiWarmState("unavailable")
       throw error
     }
+  }
+
+  acceptLan(lan, status) {
+    if (this.closed || this.link.closed) throw new Error("连接已关闭")
+    if (!this.identity || this.identity !== status.identity) throw new Error("局域网设备与蓝牙相框不一致")
+    this.lanSession = lan
+    this.lastLanOkAt = Date.now()
+    this.recordStatus(status)
+    this.setWifiWarmState("ready", lan.link.host)
+    return lan
   }
 
   /** 后台静默预唤醒局域网通道，不弹降级弹窗，避免用户点预览时才等 Wi-Fi 关联。 */
@@ -229,6 +252,7 @@ class FrameSession {
 
   /** 只在发送前降级，已发送的请求由回执判定结果，禁止跨通道重复提交。 */
   async transport(preview = false) {
+    if (this.closed || this.link.closed) throw new Error("连接已关闭")
     const reuseWindow = this.lanIdleWindowMs()
     if (this.link.kind === "wifi") {
       if (!preview || Date.now() - this.lastLanOkAt >= reuseWindow) {
@@ -237,26 +261,17 @@ class FrameSession {
       }
       return this
     }
-    if (preview && this.lanSession) {
-      if (Date.now() - this.lastLanOkAt < reuseWindow) return this.lanSession
-      try {
-        const status = await this.lanSession.status(1000)
-        if (!this.identity || status.identity === this.identity) {
-          this.lastLanOkAt = Date.now()
-          this.recordStatus(status)
-          this.setWifiWarmState("ready", this.lanSession.link.host)
-          return this.lanSession
-        }
-      } catch {}
-      this.lanSession = null
-      this.lastLanOkAt = 0
-      this.setWifiWarmState("idle")
-    }
-    if (!this.preparing) this.preparing = this.prepareWifi().finally(() => { this.preparing = null })
+    if (preview && this.lanSession && Date.now() - this.lastLanOkAt < reuseWindow) return this.lanSession
+    if (!this.preparing) this.preparing = this.probeOrWake().finally(() => { this.preparing = null })
     try {
       return await this.preparing
     } catch (error) {
-      if (preview || this.link.closed) throw new Error("高清预览需要相框和手机在同一局域网")
+      if (this.closed || this.link.closed) throw new Error("连接已关闭")
+      if (preview) {
+        if (/request:fail|timeout/i.test(error.message || "")) throw new Error("相框 Wi-Fi 未响应，请检查局域网连接")
+        throw error
+      }
+      if (this.link.connected === false) throw error
       const proceed = await new Promise((resolve) => wx.showModal({
         title: "高速连接不可用", content: "是否通过蓝牙继续？大文件传输会更慢。",
         confirmText: "蓝牙传输", success: (res) => resolve(res.confirm), fail: () => resolve(false),
@@ -346,7 +361,7 @@ class FrameSession {
       try {
         response = await transport.link.request("GET", "/frame/thumb", { query, timeout: 15000 })
       } catch (error) {
-        if (transport !== this.lanSession) throw error
+        if (this.closed || transport !== this.lanSession) throw error
         this.lanSession = null
         this.lastLanOkAt = 0
         this.setWifiWarmState("idle")
