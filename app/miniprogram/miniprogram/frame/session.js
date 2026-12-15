@@ -19,6 +19,21 @@ function fail(status, body, fallback) {
   return error
 }
 
+/**
+ * 只读状态的共享表。
+ *
+ * 缓存、在途请求与失效世代必须放在同一份里：分开的话，
+ * 共享缓存的两条通道会各记各的世代，旧的在途结果照样写回缓存。
+ *
+ * 世代按键分开记（versions），不共用一个全局计数：列表与容量常常同时刷新，
+ * 共用一个计数会让后一次刷新把前一次刚取回的结果判成过期，白白重取一遍。
+ *
+ * @returns {{cache: Map<string, any>, inflight: Map<string, any>, versions: Map<string, number>}}
+ */
+function createReadState() {
+  return { cache: new Map(), inflight: new Map(), versions: new Map() }
+}
+
 class FrameSession {
   constructor(link) {
     this.link = link
@@ -26,12 +41,13 @@ class FrameSession {
     this.lastLanOkAt = 0
     this.borrowingWifi = 0
     this.previewBusy = 0
-    /** 同一时刻的同一条只读请求共用一次传输，避免并发页面各发一份。 */
-    this.inflightReads = new Map()
-    /** 最近一次取到的只读结果，供页面重建后短时间复用。 */
-    this.readCache = new Map()
-    /** 失效世代：失效后旧的在途结果不再写入缓存。 */
-    this.readGeneration = 0
+    /**
+     * 只读状态的共享表。
+     *
+     * 同一台相框的蓝牙会话与局域网会话共用一份：缓存、在途请求和失效世代
+     * 必须一起走，否则两边的世代计数会各走各的，旧的在途结果仍旧会写回缓存。
+     */
+    this.readState = createReadState()
     this.onTransferState = null
     this.lastStatus = null
     this.lastStatusAt = 0
@@ -66,15 +82,15 @@ class FrameSession {
    * @param {() => Promise<any>} run
    */
   shareRead(key, run) {
-    const existing = this.inflightReads.get(key)
+    const existing = this.readState.inflight.get(key)
     if (existing) return existing
     // 记录发起时的世代：失效后旧的在途结果回来时不再写入缓存。
-    const generation = this.readGeneration
+    const version = this.readVersion(key)
     const task = run().finally(() => {
-      if (this.inflightReads.get(key) === task) this.inflightReads.delete(key)
+      if (this.readState.inflight.get(key) === task) this.readState.inflight.delete(key)
     })
-    task.generation = generation
-    this.inflightReads.set(key, task)
+    task.version = version
+    this.readState.inflight.set(key, task)
     return task
   }
 
@@ -83,12 +99,35 @@ class FrameSession {
    *
    * @param {string} key
    * @param {any} value
-   * @param {number} generation
+   * @param {number} version
    */
-  cacheReadAt(key, value, generation) {
-    if (generation !== this.readGeneration) return value
-    this.readCache.set(key, value)
+  cacheReadAt(key, value, version) {
+    if (version !== this.readVersion(key)) return value
+    this.readState.cache.set(key, value)
     return value
+  }
+
+  /**
+   * 某个键当前的失效世代。
+   *
+   * 键没有被单独失效过时世代为 0；每失效一次前进一格。
+   *
+   * @param {string} key
+   * @returns {number}
+   */
+  readVersion(key) {
+    return this.readState.versions.get(key) || 0
+  }
+
+  /**
+   * 让某个键的旧结果作废。
+   *
+   * 世代前进后，失效之前发出的在途请求即使回来，也不再写入缓存。
+   *
+   * @param {string} key
+   */
+  bumpReadVersion(key) {
+    this.readState.versions.set(key, this.readVersion(key) + 1)
   }
 
   /**
@@ -104,7 +143,7 @@ class FrameSession {
    * @param {any} value
    */
   cacheRead(key, value) {
-    this.readCache.set(key, value)
+    this.readState.cache.set(key, value)
     return value
   }
 
@@ -115,7 +154,7 @@ class FrameSession {
    * @returns {any}
    */
   cachedRead(key) {
-    return this.readCache.has(key) ? this.readCache.get(key) : null
+    return this.readState.cache.has(key) ? this.readState.cache.get(key) : null
   }
 
   /**
@@ -128,15 +167,17 @@ class FrameSession {
    * @param {string} [key] 只失效指定条目；不给就全部失效。
    */
   invalidateReads(key = "") {
-    // 世代前进：所有在途请求的结果回来后都不会再写缓存。
-    this.readGeneration += 1
     if (key) {
-      this.readCache.delete(key)
-      this.inflightReads.delete(key)
+      // 世代前进：这个键的旧结果回来后不会再写缓存。
+      this.bumpReadVersion(key)
+      this.readState.cache.delete(key)
+      this.readState.inflight.delete(key)
       return
     }
-    this.readCache.clear()
-    this.inflightReads.clear()
+    // 整体失效：在途的每个键都要前进世代，否则旧的结果照样会写回缓存。
+    for (const pendingKey of this.readState.inflight.keys()) this.bumpReadVersion(pendingKey)
+    this.readState.cache.clear()
+    this.readState.inflight.clear()
   }
 
   recordStatus(status) {
@@ -313,9 +354,9 @@ class FrameSession {
     if (this.closed || this.link.closed) throw new Error("连接已关闭")
     if (!this.identity || this.identity !== status.identity) throw new Error("局域网设备与蓝牙相框不一致")
     // 身份已经核对过：局域网会话与蓝牙会话指向同一台相框，
-    // 共用同一份在途请求表与缓存表，否则两条通道会各发一份相同的只读请求。
-    lan.inflightReads = this.inflightReads
-    lan.readCache = this.readCache
+    // 共用同一份只读状态：缓存、在途请求与失效世代一起共享，
+    // 否则两条通道会各发一份相同的只读请求，且旧结果仍会写回缓存。
+    lan.readState = this.readState
     this.lanSession = lan
     this.lastLanOkAt = Date.now()
     this.recordStatus(status)
@@ -412,9 +453,9 @@ class FrameSession {
   async storage() {
     const cached = this.cachedRead("storage")
     if (cached) return cached
-    const generation = this.readGeneration
+    const version = this.readVersion("storage")
     return this.shareRead("storage", () => this.readStorage()
-      .then((usage) => this.cacheReadAt("storage", usage, generation)))
+      .then((usage) => this.cacheReadAt("storage", usage, version)))
   }
 
   async readStorage() {
@@ -444,9 +485,9 @@ class FrameSession {
     const key = `pictures:${source}:${after}`
     const cached = this.cachedRead(key)
     if (cached) return cached
-    const generation = this.readGeneration
+    const version = this.readVersion(key)
     return this.shareRead(key, () => this.readPictures(source, after)
-      .then((page) => this.cacheReadAt(key, page, generation)))
+      .then((page) => this.cacheReadAt(key, page, version)))
   }
 
   async readPictures(source, after = "") {
