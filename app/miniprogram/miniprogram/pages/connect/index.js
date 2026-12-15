@@ -50,6 +50,8 @@ Page({
       currentLabel: current ? current.label() : "",
       currentKind,
     })
+    // 回到连接页视为一次新的尝试：蓝牙关掉再打开后要能重新连上。
+    this.connectFailures = 0
     if (currentKind) this.loadDeviceWifi()
     if (!current && !this.attempted && wx.getStorageSync("lastFrame")) this.quickConnect()
   },
@@ -104,6 +106,14 @@ Page({
     // 用户主动打开连接面板视为重试意图，清掉上一次的失败计数。
     this.connectFailures = 0
     this.setData({ step: "connect", error: "", message: "", keyboardBottom: 0 })
+  },
+
+  /** 蓝牙关掉再打开后，用户点重试要能立刻重新连上。 */
+  retryConnect() {
+    this.stopWatch()
+    this.connectFailures = 0
+    this.setData({ error: "", message: "", busy: false })
+    this.refresh()
   },
 
   choose(event) {
@@ -324,7 +334,8 @@ Page({
       this.setData({ error: error.message || "蓝牙连接失败" })
       this.connectFailures = (this.connectFailures || 0) + 1
     } finally {
-      this.setData({ busy: false })
+      // 旧的一轮结束时不能把新一轮的 busy 清掉。
+      if (!this.hidden && pick === this.pick) this.setData({ busy: false })
     }
   },
 
