@@ -28,10 +28,6 @@ Page({
     progress: "",
     error: "",
     cloud: "",
-    sd: "",
-    sdMounted: false,
-    sdLoading: false,
-    sdError: "",
     resetBusy: false,
     resetMessage: "",
     busy: false,
@@ -47,13 +43,11 @@ Page({
     if (!session) {
       this.applyWifi(null, {
         error: "", wifiSummary: "", wifiError: "", wifiMessage: "",
-        sd: "", sdMounted: false, sdLoading: false, sdError: "",
       })
       return
     }
-    this.setData({ playlist: null, playlistError: "", sdError: "" })
+    this.setData({ playlist: null, playlistError: "" })
     this.syncPlaylist()
-    this.loadStorage()
     this.loadCloud()
     if (connectionKind === "bluetooth") this.loadWifi()
     else this.applyWifi(null, { wifiSummary: "", wifiError: "", wifiMessage: "" })
@@ -63,7 +57,6 @@ Page({
     this.pageSession = null
     this.playlistTicket = (this.playlistTicket || 0) + 1
     this.wifiToken = (this.wifiToken || 0) + 1
-    this.sdToken = (this.sdToken || 0) + 1
     this.resetToken = (this.resetToken || 0) + 1
     if (this.data.resetMessage) this.setData({ resetMessage: "" })
   },
@@ -76,7 +69,6 @@ Page({
     const section = event.currentTarget.dataset.section
     const next = this.data.openSection === section ? "" : section
     this.setData({ openSection: next })
-    if (next === "sd" && workspace.current()) this.loadStorage()
   },
 
   applyWifi(wifi, extra = {}) {
@@ -270,25 +262,7 @@ Page({
     })
   },
 
-  async loadStorage() {
-    const session = workspace.current()
-    if (!session) return
-    const token = (this.sdToken = (this.sdToken || 0) + 1)
-    this.setData({ sdLoading: true, sdError: "" })
-    try {
-      const storage = await session.storage()
-      if (session !== workspace.current() || token !== this.sdToken) return
-      this.setData({ sd: storage.sd, sdMounted: storage.sdMounted, sdError: "" })
-    } catch (error) {
-      if (session === workspace.current() && token === this.sdToken) {
-        this.setData({ sd: "", sdMounted: false, sdError: error.message || "读取 SD 卡状态失败" })
-      }
-    } finally {
-      if (token === this.sdToken) this.setData({ sdLoading: false })
-    }
-  },
-
-  confirmResetConnection() {
+  confirmFactoryReset() {
     const session = workspace.current()
     if (!session || session.link.kind !== "bluetooth" || this.data.resetBusy) return
     if (this.data.busy || this.data.wifiBusy) {
@@ -297,13 +271,13 @@ Page({
     }
     wx.showModal({
       title: "恢复出厂",
-      content: "将恢复全部设备设置默认值，删除普通照片并清除手机配对和 Wi-Fi 配置。小组件会保留。请先备份重要照片，完成后需重新配网。",
+      content: "将恢复全部设备设置默认值，删除普通照片，保留小组件。请先备份照片，完成后需重新配网。",
       confirmText: "继续",
       success: (first) => {
         if (!first.confirm) return
         wx.showModal({
           title: "再次确认恢复出厂",
-          content: "警告：普通照片和设备设置将被永久删除且无法恢复，小组件、校准与硬件身份会保留。确定立即执行吗？",
+          content: "警告：普通照片和全部设备设置将被永久删除且无法恢复；小组件会保留。确定立即执行吗？",
           confirmText: "确认清除",
           confirmColor: "#D94F3D",
           success: (second) => { if (second.confirm) this.factoryReset() },
