@@ -147,7 +147,8 @@ Page({
     } catch (error) {
       this.setData({ error: error.message || "没有连上相框" })
     } finally {
-      this.setData({ busy: false })
+      // 旧的一轮结束时不能把新一轮的 busy 清掉。
+      if (!this.hidden && pick === this.pick) this.setData({ busy: false })
     }
   },
 
@@ -304,11 +305,12 @@ Page({
     try {
       session = FrameSession.bluetooth(device)
       await session.status()
-      this.connectFailures = 0
+      // 页面已经隐藏或选中的设备已经变了：这次成功不算数，也不能清零失败计数。
       if (this.hidden || pick !== this.pick) {
         session.close()
         return
       }
+      this.connectFailures = 0
       this.stopWatch()
       workspace.open(session)
       session = null
@@ -317,6 +319,8 @@ Page({
     } catch (error) {
       if (session) session.close()
       console.error("[ble] connect failed", error.errCode || "", error.errMsg || error.message || error)
+      // 页面已经隐藏或选中的设备已经变了：旧结果不能污染当前界面的提示与计数。
+      if (this.hidden || pick !== this.pick) return
       this.setData({ error: error.message || "蓝牙连接失败" })
       this.connectFailures = (this.connectFailures || 0) + 1
     } finally {
