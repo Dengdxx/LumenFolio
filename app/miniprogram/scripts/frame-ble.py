@@ -120,6 +120,11 @@ class FrameBridge:
                 self.devices.pop(client.address.lower(), None)
                 print(time.strftime('%H:%M:%S'), 'disconnect', type(exc).__name__, flush=True)
 
+    def on_disconnect(self, client):
+        if self.client is client:
+            self.session = ''
+            self.devices.pop(client.address.lower(), None)
+
     async def connect(self, address):
         if not self.client or not self.client.is_connected or self.client.address.lower() != address:
             await self.close()
@@ -130,7 +135,8 @@ class FrameBridge:
                 device = self.devices.get(address)
                 if not device:
                     raise ValueError('未发现相框，请长按重刷键两秒再连接')
-                self.client = BleakClient(device, pair=True, timeout=timeout_s)
+                self.client = BleakClient(device, pair=True, timeout=timeout_s,
+                                          disconnected_callback=self.on_disconnect)
                 try:
                     await self.client.connect()
                     service = self.client.services.get_service(SERVICE)
@@ -149,10 +155,16 @@ class FrameBridge:
                     print(time.strftime('%H:%M:%S'), 'GATT not ready, retry', type(exc).__name__, flush=True)
                     self.devices.pop(address, None)
                     await self.scan(target_address=address, timeout=6.0, force=True)
+        if not self.client.is_connected:
+            raise ValueError('蓝牙已断开。恢复出厂后请在系统蓝牙中忽略旧设备，再长按重刷键 2 秒重新配对')
         self.session = secrets.token_hex(16)
-        return {'session': self.session, 'mtu': self.client.mtu_size}
+        return {'session': self.session, 'mtu': self.client.mtu_size, 'canCheckConnection': True}
 
     async def request(self, action, session, data):
+        # 只读取当前桥会话，不排队等待 GATT，也不延长空闲期限。
+        if action == '/connected':
+            connected = bool(self.client and self.session and session == self.session and self.client.is_connected)
+            return {'connected': connected}
         async with self.lock:
             self.last_use = time.monotonic()
             if action == '/scan':

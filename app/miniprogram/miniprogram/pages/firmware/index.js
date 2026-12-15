@@ -307,9 +307,17 @@ Page({
     this.setData({ resetBusy: true, resetError: "", resetMessage: "正在恢复出厂，相框即将重启…" })
     try {
       await session.factoryReset()
-      if (session !== workspace.current() || token !== this.resetToken) return
+      // 只有设备明确回复 rebooting 才清理记忆；页面离开不应阻止清理。
+      if (session !== workspace.current() && workspace.current()) return
+      const saved = wx.getStorageSync("lastFrame")
+      if (saved && saved.identity === session.identity) {
+        wx.removeStorageSync("lastFrame")
+        wx.removeStorageSync("lumenfolio-frame")
+      }
+      if (session === workspace.current()) workspace.close()
+      if (token !== this.resetToken) return
       this.setData({
-        resetMessage: "已提交恢复出厂。相框重启后普通照片与设备设置将恢复默认；需重新配网。若连接中断，结果仍视为已请求。",
+        resetMessage: "相框已接受恢复出厂请求。重启后请在系统蓝牙中忽略旧设备，长按重刷键 2 秒重新配对，再配置 Wi-Fi。",
         wifi: null,
         wifiSummary: "",
         wifiBrief: "",

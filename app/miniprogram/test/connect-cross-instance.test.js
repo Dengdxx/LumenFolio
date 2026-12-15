@@ -5,7 +5,7 @@ const path = require("node:path")
  * 跨实例建连、旧回调隔离与失败恢复的离线验证。
  *
  * 覆盖四点：
- * 1) 同一台设备的两个独立 FrameSession 并发建连，各自发一次 /connect；
+ * 1) 同一台设备的两个独立 FrameSession 并发建连，共用一次 /connect；
  * 2) 旧会话关闭不影响新会话（旧会话释放的是自己的桥会话）；
  * 3) status() 与扫描是两条独立触发路径；
  * 4) 达到失败上限后用户显式重试能立即成功，页面隐藏后旧回调不污染计数与提示。
@@ -60,13 +60,18 @@ function installRuntime() {
         return
       }
       if (action === "close") {
-        const session = opts.headers && opts.headers["X-Lumen-Session"]
+        const session = opts.header && opts.header["X-Lumen-Session"]
         bridge.sessions.delete(session)
         if (bridge.liveSession === session) bridge.liveSession = ""
         opts.success({ statusCode: 200, header: {}, data: bufferOf("{}") })
         return
       }
-      opts.success({ statusCode: 200, header: {}, data: bufferOf(JSON.stringify({ id: "38:44:be:cf:25:88" })) })
+      assert.equal(opts.header["X-Lumen-Session"], bridge.liveSession)
+      const body = JSON.stringify({ id: "38:44:be:cf:25:88" })
+      const packet = action === "read"
+        ? `\x01HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\n\r\n${body}`
+        : "{}"
+      opts.success({ statusCode: 200, header: {}, data: bufferOf(packet) })
     },
     switchTab() {},
     showToast() {},
@@ -161,10 +166,11 @@ async function testTwoInstancesEachConnectOnce() {
   const deviceId = "38:44:be:cf:25:8a"
   const first = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId })
   const second = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId })
-  await Promise.all([
-    first.request("GET", "/ota/status", { timeout: 50 }).catch(() => {}),
-    second.request("GET", "/ota/status", { timeout: 50 }).catch(() => {}),
+  const replies = await Promise.all([
+    first.request("GET", "/ota/status", { timeout: 500 }),
+    second.request("GET", "/ota/status", { timeout: 500 }),
   ])
+  assert.deepEqual(replies.map(reply => reply.status), [200, 200])
   // 同一台设备的两个独立实例必须只建一次连，共用桥上的同一个会话。
   assert.equal(bridge.connects, 1, `same device must connect once, got ${bridge.connects}`)
   assert.equal(first.bridgeSession, second.bridgeSession, "both instances share one bridge session")

@@ -164,8 +164,25 @@ async function releaseBridgeSlot(deviceId, session, link) {
   if (!slot || slot.session !== session) return
   if (link) slot.links.delete(link)
   if (slot.links.size > 0) return
+  clearTimeout(slot.timer)
   bridgeSlots.delete(String(deviceId || ""))
   await gattRequest("close", session).catch(() => {})
+}
+
+// Windows 桥不转发微信原生的断连事件。每台设备仅监视一次，迟到的结果不能关闭新会话。
+function watchBridgeSlot(key, slot) {
+  slot.timer = setTimeout(async () => {
+    if (bridgeSlots.get(key) !== slot) return
+    const state = await gattRequest("connected", slot.session, undefined, 1800).catch(() => null)
+    if (bridgeSlots.get(key) !== slot) return
+    slot.misses = state ? 0 : slot.misses + 1
+    if (state?.connected === false || slot.misses >= 2) {
+      bridgeSlots.delete(key)
+      for (const link of slot.links) link.markDisconnected()
+      return
+    }
+    watchBridgeSlot(key, slot)
+  }, 1000)
 }
 
 /**
@@ -191,16 +208,15 @@ async function acquireBridgeSlot(deviceId) {
     // 通道只有一条：别的设备还在用时先释放它，避免请求串线。
     for (const [otherKey, slot] of [...bridgeSlots.entries()]) {
       if (otherKey === key || !slot.session) continue
+      clearTimeout(slot.timer)
       bridgeSlots.delete(otherKey)
       for (const link of slot.links) link.markDisconnected()
       await gattRequest("close", slot.session).catch(() => {})
     }
     const info = await gattRequest("connect", "", textBytes(deviceId))
-    bridgeSlots.set(key, {
-      session: info.session,
-      mtu: info.mtu,
-      links: new Set(),
-    })
+    const slot = { session: info.session, mtu: info.mtu, links: new Set(), misses: 0 }
+    bridgeSlots.set(key, slot)
+    if (info.canCheckConnection) watchBridgeSlot(key, slot)
     return { session: info.session, mtu: info.mtu }
   })
 }
@@ -239,6 +255,16 @@ class FrameLink {
   }
 
   markDisconnected() {
+    // 删除失效的共享会话后再通知页面，避免重连取到同一个失效编号。
+    const key = String(this.deviceId || "")
+    const slot = this.bridgeSession && bridgeSlots.get(key)
+    if (slot && slot.session === this.bridgeSession) {
+      clearTimeout(slot.timer)
+      bridgeSlots.delete(key)
+      for (const link of slot.links) {
+        if (link !== this && link.bridgeSession === slot.session) link.markDisconnected()
+      }
+    }
     const changed = this.connected || Boolean(this.bridgeSession)
     this.connected = false
     this.bridgeSession = ""

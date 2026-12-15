@@ -36,7 +36,7 @@ function installSingleActiveBridge(options = {}) {
     request(opts) {
       const url = String(opts.url || "")
       const action = url.slice(url.lastIndexOf("/") + 1)
-      const session = opts.headers && opts.headers["X-Lumen-Session"]
+      const session = opts.header && opts.header["X-Lumen-Session"]
       if (action === "connect") {
         bridge.connects += 1
         bridge.sessionSeq += 1
@@ -44,7 +44,11 @@ function installSingleActiveBridge(options = {}) {
         // 单活：新的会话顶掉旧的。
         bridge.live = next
         bridge.ops.push(`connect:${next}`)
-        opts.success({ statusCode: 200, header: {}, data: bufferOf(JSON.stringify({ session: next, mtu: 517 })) })
+        opts.success({ statusCode: 200, header: {}, data: bufferOf(JSON.stringify({ session: next, mtu: 517, canCheckConnection: options.watch })) })
+        return
+      }
+      if (action === "connected") {
+        opts.success({ statusCode: 200, data: bufferOf(JSON.stringify({ connected: session === bridge.live })) })
         return
       }
       if (action === "close") {
@@ -134,6 +138,36 @@ async function testDifferentDeviceDoesNotShareSession() {
   console.log("different device does not share session ok")
 }
 
+async function testDisconnectedSlotCannotBeReused() {
+  installSingleActiveBridge()
+  const first = newLink()
+  const second = newLink(first.deviceId)
+  await first.ensureConnected()
+  await second.ensureConnected()
+  const expired = first.bridgeSession
+  bridge.live = ""
+  await assert.rejects(first.writeRaw([1]))
+  assert.equal(second.connected, false)
+  const next = newLink(first.deviceId)
+  await next.ensureConnected()
+  assert.notEqual(next.bridgeSession, expired)
+  assert.equal(next.bridgeSession, bridge.live)
+  await next.close()
+}
+
+async function testIdleDisconnect() {
+  installSingleActiveBridge({ watch: true })
+  const link = newLink()
+  await link.ensureConnected()
+  bridge.live = ""
+  await new Promise(resolve => setTimeout(resolve, 1300))
+  assert.equal(link.connected, false)
+  assert.equal(link.bridgeSession, "")
+  await link.ensureConnected()
+  assert.equal(link.bridgeSession, bridge.live)
+  await link.close()
+}
+
 async function testFailedConnectCanRetry() {
   bridge.connects = 0
   bridge.live = ""
@@ -187,6 +221,8 @@ Promise.resolve()
   .then(testSameDeviceSharesOneConnect)
   .then(testClosingOneLinkKeepsOtherAlive)
   .then(testDifferentDeviceDoesNotShareSession)
+  .then(testDisconnectedSlotCannotBeReused)
+  .then(testIdleDisconnect)
   .then(testFailedConnectCanRetry)
   .then(testConcurrentWritesStayOrdered)
   .then(() => console.log("bridge-session ok"))
