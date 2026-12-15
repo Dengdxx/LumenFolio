@@ -653,7 +653,7 @@ class FrameLink {
     if (this.closed) return Promise.reject(new Error("相框连接已关闭"))
     if (this.bridgeSession) {
       return gattRequest("read", this.bridgeSession, undefined, waitMs, signal).catch((error) => {
-        if (/蓝牙连接已断开|蓝牙桥无响应/.test((error && error.message) || "")) {
+        if (/蓝牙连接已断开|蓝牙桥无响应|unreachable|could not read characteristic/i.test((error && error.message) || "")) {
           this.markDisconnected()
         }
         throw error

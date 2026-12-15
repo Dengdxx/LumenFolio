@@ -344,7 +344,7 @@ Page({
       console.error("[ble] connect failed", error.errCode || "", error.errMsg || error.message || error)
       // 页面已经隐藏或选中的设备已经变了：旧结果不能污染当前界面的提示与计数。
       if (this.hidden || pick !== this.pick) return
-      this.setData({ error: error.message || "蓝牙连接失败" })
+      this.setData({ error: bluetoothError(error), message: "" })
       this.connectFailures = (this.connectFailures || 0) + 1
     } finally {
       // 旧的一轮结束时不能把新一轮的 busy 清掉。
@@ -389,6 +389,9 @@ Page({
 
 function bluetoothError(error) {
   const message = error.errMsg || error.message || ""
+  if (/Unreachable|Could not (read|write) characteristic|Could not pair/i.test(message)) {
+    return "蓝牙通道不可用。若刚恢复出厂，请先在系统蓝牙中移除 LumenFolio，再长按重刷键 2 秒并重新查找。"
+  }
   if (message.includes("auth deny") || message.includes("authorize")) return "请允许使用蓝牙后再查找相框"
   if (message.includes("location")) return "请打开定位后再查找相框"
   if (error.errCode === 10001 || message.includes("not available")) return "请先打开手机蓝牙"

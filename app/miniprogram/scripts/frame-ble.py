@@ -64,6 +64,8 @@ class FrameBridge:
         self.session = ''
         self.last_use = 0
         self.devices = {}
+        self.reset_response = None
+        self.unpair_task = None
 
     async def scan(self, target_address=None, timeout=10.0, force=False):
         found = dict(self.devices)
@@ -110,6 +112,7 @@ class FrameBridge:
                 for address in sorted(addresses)]
 
     async def close(self):
+        self.reset_response = None
         self.session = ''
         client, self.client = self.client, None
         if client:
@@ -157,8 +160,43 @@ class FrameBridge:
                     await self.scan(target_address=address, timeout=6.0, force=True)
         if not self.client.is_connected:
             raise ValueError('蓝牙已断开。恢复出厂后请在系统蓝牙中忽略旧设备，再长按重刷键 2 秒重新配对')
+        self.reset_response = None
         self.session = secrets.token_hex(16)
         return {'session': self.session, 'mtu': self.client.mtu_size, 'canCheckConnection': True}
+
+    async def forget_reset_device(self, client):
+        # 先让客户端取回成功回执并发出 CLOSE，再释放本机配对。
+        await asyncio.sleep(0.5)
+        async with self.lock:
+            if self.client and self.client is not client and self.client.address == client.address:
+                return
+            try:
+                await asyncio.wait_for(client.unpair(), timeout=5)
+                print('factory reset: removed Windows pairing', flush=True)
+            except Exception as exc:
+                print('factory reset: remove pairing manually', type(exc).__name__, flush=True)
+            finally:
+                self.devices.pop(client.address.lower(), None)
+                if self.client is client:
+                    await self.close()
+
+    def reset_confirmed(self, packet):
+        # 只识别当前加密连接上恢复出厂请求的完整 HTTP 成功回执。
+        if self.reset_response is None or not packet or packet[0] != 1:
+            return False
+        self.reset_response.extend(packet[1:])
+        if len(self.reset_response) > 2048:
+            self.reset_response = None
+            return False
+        headers, separator, body = self.reset_response.partition(b'\r\n\r\n')
+        if not separator or not headers.startswith(b'HTTP/1.1 200 '):
+            return False
+        try:
+            result = json.loads(body)
+        except (ValueError, UnicodeError):
+            return False
+        return (isinstance(result, dict) and result.get('ok') is True and
+                result.get('state') == 'rebooting' and 'components_preserved' in result)
 
     async def request(self, action, session, data):
         # 只读取当前桥会话，不排队等待 GATT，也不延长空闲期限。
@@ -176,9 +214,21 @@ class FrameBridge:
             if action == '/close':
                 await self.close()
             elif action == '/read':
-                return bytes(await self.client.read_gatt_char(READ))
+                try:
+                    packet = bytes(await self.client.read_gatt_char(READ))
+                except Exception:
+                    await self.close()
+                    raise
+                if self.reset_confirmed(packet):
+                    self.reset_response = None
+                    self.unpair_task = asyncio.create_task(self.forget_reset_device(self.client))
+                return packet
             elif action == '/write' and data and data[0] in (1, 2, 3, 4, 5):
                 await self.client.write_gatt_char(WRITE, data, response=data[0] != 4)
+                if data[0] in (1, 3):
+                    self.reset_response = None
+                elif data.startswith(b'\x02POST /factory-reset HTTP/1.1\r\n'):
+                    self.reset_response = bytearray()
                 # Windows 首次连接可能先返回默认 MTU，收到 OPEN 确认后再取一次。
                 if data[0] == 1:
                     return {'mtu': self.client.mtu_size}
