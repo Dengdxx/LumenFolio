@@ -27,6 +27,8 @@ static unsigned char uploadBuffer[4096];
 static otaStatusExtra_t statusExtraProvider;
 /** OTA 大包传输灯语回调，未注册时为 NULL。 */
 static otaTransferLight_t transferLight;
+/** 存储维护互斥检查，未注册时为 NULL。 */
+static bool (*maintenanceCheck)(void);
 
 /**
  * @brief 返回 OTA 阶段名，用于 JSON 状态输出。
@@ -144,6 +146,8 @@ static esp_err_t upload(httpd_req_t *request)
     if (httpd_req_get_hdr_value_str(request, "Content-Type", type, sizeof(type)) != ESP_OK ||
         strcmp(type, "application/octet-stream") != 0)
         return failRequest(request, "415 Unsupported Media Type", "Send a raw application .bin.");
+    if (maintenanceCheck != NULL && maintenanceCheck())
+        return failRequest(request, "409 Conflict", "Storage maintenance is in progress.");
     esp_err_t error = otaUpdateBegin(request->content_len);
     if (error == ESP_ERR_INVALID_SIZE)
         return failRequest(request, "413 Content Too Large", "Image does not fit the OTA slot.");
@@ -213,6 +217,8 @@ static esp_err_t confirm(httpd_req_t *request)
     char partition[17], version[33], imageId[65];
     if (request->content_len || httpd_req_get_hdr_value_len(request, "Transfer-Encoding"))
         return failRequest(request, "400 Bad Request", "Confirmation has no request body.");
+    if (maintenanceCheck != NULL && maintenanceCheck())
+        return failRequest(request, "409 Conflict", "Storage maintenance is in progress.");
     if (httpd_req_get_hdr_value_str(request, "X-OTA-Partition", partition, sizeof(partition)) != ESP_OK ||
         httpd_req_get_hdr_value_str(request, "X-OTA-Version", version, sizeof(version)) != ESP_OK ||
         httpd_req_get_hdr_value_str(request, "X-OTA-Image", imageId, sizeof(imageId)) != ESP_OK)
@@ -268,8 +274,8 @@ esp_err_t otaServiceStart(void)
     config.send_wait_timeout = 8;
     config.recv_wait_timeout = 10;
     config.open_fn = configureSocket;
-    // OTA 3 条、画面浏览 9 条、控制台 1 条、Wi-Fi 配置 2 条，再留余量。
-    config.max_uri_handlers = 24;
+    // OTA 3 条、画面浏览 12 条、控制台 1 条、Wi-Fi 配置 2 条、轮播/天气 4 条、恢复出厂 1 条，再留余量。
+    config.max_uri_handlers = 28;
     /* 空闲连接可由新连接回收，避免 OTA 客户端断线后端口被长期占用。 */
     config.lru_purge_enable = true;
     esp_err_t error = httpd_start(&server, &config);
@@ -290,6 +296,11 @@ void otaServiceReady(void) { otaUpdateSetReady(); }
 bool otaServicePendingVerification(void) { return otaUpdatePendingVerification(); }
 void otaServiceSetStatusExtra(otaStatusExtra_t extra) { statusExtraProvider = extra; }
 void otaServiceSetTransferLight(otaTransferLight_t light) { transferLight = light; }
+void otaServiceSetMaintenanceCheck(bool (*check)(void))
+{
+    maintenanceCheck = check;
+    otaUpdateSetBlockedCheck(check);
+}
 esp_err_t otaServiceRegisterHandler(const httpd_uri_t *uri)
 {
     if (server == NULL || uri == NULL) {

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -21,6 +22,8 @@
 #include "esp_log.h"
 #include "esp_rtc_time.h"
 #include "ota_service.h"
+#include "storage_name.h"
+#include "storage_reset_policy.h"
 
 namespace {
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
@@ -300,6 +303,10 @@ struct Activity {
 esp_err_t handle_playlist(httpd_req_t *request)
 {
     const Activity activity;
+    if (app_storage_maintenance_active()) {
+        httpd_resp_set_status(request, "409 Conflict");
+        return httpd_resp_sendstr(request, "相框正在维护存储，请稍后重试\n");
+    }
     if (!board_sd_mounted()) {
         httpd_resp_set_status(request, "503 Service Unavailable");
         return httpd_resp_sendstr(request, "请先装入 SD 卡");
@@ -352,6 +359,10 @@ esp_err_t handle_playlist(httpd_req_t *request)
 esp_err_t handle_weather(httpd_req_t *request)
 {
     const Activity activity;
+    if (app_storage_maintenance_active()) {
+        httpd_resp_set_status(request, "409 Conflict");
+        return httpd_resp_sendstr(request, "相框正在维护存储，请稍后重试\n");
+    }
     if (request->method == HTTP_POST) {
         if (request->content_len || !weather_configured() || !board_sd_mounted()) {
             return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "请检查天气凭据及 SD 卡");
@@ -386,16 +397,22 @@ WeatherOptions playlist_weather()
     return weather_options();
 }
 
-esp_err_t playlist_init()
+esp_err_t playlist_init(bool load_saved)
 {
     std::unique_ptr<char, decltype(&free)> data(static_cast<char *>(heap_caps_calloc(kLimit + 1, 1, MALLOC_CAP_SPIRAM)), free);
-    if (data && board_sd_read_system("playlist.json", data.get(), kLimit)) config.reset(cJSON_ParseWithOpts(data.get(), nullptr, true));
-    if (!valid_rule(config.get(), false) || !cJSON_IsObject(field(config.get(), "photos"))) {
+    if (load_saved && data && board_sd_read_system("playlist.json", data.get(), kLimit)) {
+        config.reset(cJSON_ParseWithOpts(data.get(), nullptr, true));
+    }
+    if (!load_saved || !valid_rule(config.get(), false) || !cJSON_IsObject(field(config.get(), "photos"))) {
         config.reset(cJSON_Parse(R"({"enabled":false,"minutes":60,"photos":{}})"));
         deadline = 0;
+        displayed_day = 0;
+        midnight_refresh = false;
+        current[0] = '\0';
+        cursor[0] = '\0';
     }
     if (!config) return ESP_ERR_NO_MEM;
-    weather_ensure_file(weather_options());
+    if (load_saved) weather_ensure_file(weather_options());
     if (!deadline || (!weather_options().enabled && !cJSON_IsTrue(field(config.get(), "enabled")))) schedule(true);
     for (auto method : {HTTP_GET, HTTP_POST}) {
         httpd_uri_t route = {.uri = "/playlist", .method = method, .handler = handle_playlist, .user_ctx = nullptr};
@@ -446,16 +463,291 @@ bool playlist_replacement(int start, const char *skip, char *name, size_t size)
     return found;
 }
 
-void playlist_reset()
+void playlist_reset_restore_state()
 {
     std::lock_guard lock(config_lock);
-    config.reset(cJSON_Parse(R"({"enabled":false,"minutes":60,"photos":{}})"));
     deadline = 0;
-    app_reschedule_power();
     displayed_day = 0;
     midnight_refresh = false;
     current[0] = '\0';
     cursor[0] = '\0';
+}
+
+esp_err_t playlist_prepare_factory_reset(PlaylistFactoryResetPlan &plan)
+{
+    plan = {};
+    auto *original = static_cast<uint8_t *>(
+        heap_caps_calloc(kLimit + 1, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (original == nullptr) return ESP_ERR_NO_MEM;
+    size_t original_length = 0;
+    bool exists = false;
+    const esp_err_t snapshot =
+        board_sd_snapshot_system("playlist.json", original, kLimit, original_length, exists);
+    if (snapshot == ESP_OK && exists) {
+        plan.original = original;
+        plan.original_length = original_length;
+        plan.had_file = true;
+        plan.original_exact = true;
+    } else if (snapshot == ESP_ERR_INVALID_SIZE && exists) {
+        // 解析会拒绝超限文件；允许恢复出厂替换它，但运行期失败时绝不伪造回滚内容。
+        plan.had_file = true;
+        plan.original_exact = false;
+        heap_caps_free(original);
+    } else if (snapshot == ESP_OK) {
+        heap_caps_free(original);
+    } else {
+        heap_caps_free(original);
+        return snapshot;
+    }
+    plan.reset_json = lumenfolio::storage::build_playlist_reset_json(
+        reinterpret_cast<const char *>(plan.original), plan.original_length, plan.reset_length);
+    if (plan.reset_json == nullptr || plan.reset_length == 0 || plan.reset_length > kLimit) {
+        const bool out_of_memory = plan.reset_json == nullptr;
+        playlist_free_factory_reset_plan(plan);
+        return out_of_memory ? ESP_ERR_NO_MEM : ESP_ERR_INVALID_SIZE;
+    }
+    {
+        std::lock_guard lock(config_lock);
+        plan.deadline = deadline;
+        plan.displayed_day = displayed_day;
+        plan.midnight_refresh = midnight_refresh;
+        strlcpy(plan.current, current, sizeof(plan.current));
+        strlcpy(plan.cursor, cursor, sizeof(plan.cursor));
+    }
+    return ESP_OK;
+}
+
+esp_err_t playlist_apply_factory_reset(const PlaylistFactoryResetPlan &plan)
+{
+    if (plan.reset_json == nullptr || plan.reset_length == 0 || plan.reset_length > kLimit) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const char *end = nullptr;
+    Json next(cJSON_ParseWithLengthOpts(plan.reset_json, plan.reset_length + 1, &end, true), cJSON_Delete);
+    if (!next || end != plan.reset_json + plan.reset_length || !cJSON_IsObject(next.get()) ||
+        !valid_rule(next.get(), false) || !cJSON_IsObject(field(next.get(), "photos"))) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+
+    std::lock_guard lock(config_lock);
+    const esp_err_t err = board_sd_save_system("playlist.json", plan.reset_json, plan.reset_length);
+    if (err != ESP_OK) return err;
+    config.swap(next);
+    deadline = 0;
+    displayed_day = 0;
+    midnight_refresh = false;
+    current[0] = '\0';
+    cursor[0] = '\0';
+    app_reschedule_power();
+    app_wake_display();
+    return ESP_OK;
+}
+
+esp_err_t playlist_restore_factory_reset(const PlaylistFactoryResetPlan &plan)
+{
+    if (!plan.original_exact) return ESP_FAIL;
+    static constexpr uint8_t kEmpty = 0;
+    const void *original = plan.original != nullptr ? static_cast<const void *>(plan.original)
+                                                    : static_cast<const void *>(&kEmpty);
+    esp_err_t err = plan.had_file
+                        ? board_sd_save_system("playlist.json", original, plan.original_length)
+                        : board_sd_remove_system("playlist.json");
+    if (err != ESP_OK) return err;
+
+    std::lock_guard lock(config_lock);
+    Json restored(nullptr, cJSON_Delete);
+    if (plan.had_file && plan.original != nullptr && plan.original_length != 0) {
+        restored.reset(cJSON_ParseWithOpts(reinterpret_cast<const char *>(plan.original), nullptr, true));
+    }
+    if (!valid_rule(restored.get(), false) || !cJSON_IsObject(field(restored.get(), "photos"))) {
+        restored.reset(cJSON_Parse(R"({"enabled":false,"minutes":60,"photos":{}})"));
+    }
+    if (!restored) return ESP_ERR_NO_MEM;
+    config.swap(restored);
+    deadline = plan.deadline;
+    displayed_day = plan.displayed_day;
+    midnight_refresh = plan.midnight_refresh;
+    strlcpy(current, plan.current, sizeof(current));
+    strlcpy(cursor, plan.cursor, sizeof(cursor));
+    app_reschedule_power();
+    app_wake_display();
+    return ESP_OK;
+}
+
+void playlist_free_factory_reset_plan(PlaylistFactoryResetPlan &plan)
+{
+    if (plan.original != nullptr) {
+        heap_caps_free(plan.original);
+    }
+    if (plan.reset_json != nullptr) lumenfolio::storage::free_playlist_reset_json(plan.reset_json);
+    plan = {};
+}
+
+esp_err_t playlist_rename_frame(const char *old_name, const char *new_name, PlaylistRenameResult &result)
+{
+    result = {};
+    if (old_name == nullptr || new_name == nullptr ||
+        !lumenfolio::storage::valid_frame_name(old_name) ||
+        !lumenfolio::storage::valid_frame_name(new_name)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (lumenfolio::storage::system_component_name(old_name) ||
+        lumenfolio::storage::system_component_name(new_name)) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    const bool exact_same = strcmp(old_name, new_name) == 0;
+
+    std::lock_guard lock(config_lock);
+    Json next(exact_same ? nullptr : cJSON_Duplicate(config.get(), true), cJSON_Delete);
+    if (!exact_same && !next) return ESP_ERR_NO_MEM;
+
+    auto find_object_ci = [](const cJSON *object, const char *name) -> cJSON * {
+        if (!cJSON_IsObject(object)) return nullptr;
+        for (cJSON *item = object->child; item != nullptr; item = item->next) {
+            if (item->string != nullptr && lumenfolio::storage::same_name(item->string, name)) return item;
+        }
+        return nullptr;
+    };
+
+    bool config_changed = false;
+    if (!exact_same) {
+        cJSON *order = field(next.get(), "order");
+        if (cJSON_IsArray(order)) {
+            bool seen = false;
+            for (cJSON *item = order->child; item != nullptr;) {
+                cJSON *following = item->next;
+                if (cJSON_IsString(item) &&
+                    (lumenfolio::storage::same_name(item->valuestring, old_name) ||
+                     lumenfolio::storage::same_name(item->valuestring, new_name))) {
+                    if (!seen) {
+                        if (strcmp(item->valuestring, new_name) != 0) {
+                            cJSON *replacement = cJSON_CreateString(new_name);
+                            if (replacement == nullptr) return ESP_ERR_NO_MEM;
+                            if (!cJSON_ReplaceItemViaPointer(order, item, replacement)) {
+                                cJSON_Delete(replacement);
+                                return ESP_ERR_NO_MEM;
+                            }
+                            config_changed = true;
+                        }
+                        seen = true;
+                    } else {
+                        cJSON_DetachItemViaPointer(order, item);
+                        cJSON_Delete(item);
+                        config_changed = true;
+                    }
+                }
+                item = following;
+            }
+        }
+
+        cJSON *photos = field(next.get(), "photos");
+        if (cJSON_IsObject(photos)) {
+            cJSON *old_rule = find_object_ci(photos, old_name);
+            cJSON *source_rule = old_rule != nullptr ? old_rule : find_object_ci(photos, new_name);
+            if (source_rule != nullptr) {
+                cJSON *rule = cJSON_Duplicate(source_rule, true);
+                if (rule == nullptr) return ESP_ERR_NO_MEM;
+                const bool exact_target = cJSON_GetObjectItemCaseSensitive(photos, new_name) != nullptr;
+                if (old_rule != nullptr || !exact_target) {
+                    for (;;) {
+                        cJSON *match = find_object_ci(photos, old_name);
+                        if (match == nullptr) match = find_object_ci(photos, new_name);
+                        if (match == nullptr) break;
+                        char key[BOARD_SD_FRAME_NAME_BYTES] = {};
+                        strlcpy(key, match->string, sizeof(key));
+                        cJSON_DeleteItemFromObjectCaseSensitive(photos, key);
+                    }
+                    if (!cJSON_AddItemToObject(photos, new_name, rule)) {
+                        cJSON_Delete(rule);
+                        return ESP_ERR_NO_MEM;
+                    }
+                    config_changed = true;
+                } else {
+                    cJSON_Delete(rule);
+                }
+            }
+        }
+    }
+
+    std::unique_ptr<uint8_t, decltype(&free)> original_bytes(nullptr, free);
+    size_t original_length = 0;
+    if (config_changed) {
+        original_bytes.reset(static_cast<uint8_t *>(
+            heap_caps_malloc(kLimit + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
+        if (!original_bytes) return ESP_ERR_NO_MEM;
+        original_length = board_sd_read_system("playlist.json", original_bytes.get(), kLimit);
+        if (original_length == 0) return ESP_FAIL;
+    }
+
+    bool renamed = false;
+    char original_name[BOARD_SD_FRAME_NAME_BYTES] = {};
+    esp_err_t err = board_sd_rename_frame(old_name, new_name, renamed,
+                                          original_name, sizeof(original_name));
+    if (err != ESP_OK) return err;
+    result.renamed = renamed;
+
+    auto rollback_file = [&]() {
+        if (!renamed) return;
+        bool reverted = false;
+        const char *restore_name = original_name[0] ? original_name : old_name;
+        const esp_err_t rollback_err = board_sd_rename_frame(new_name, restore_name, reverted);
+        if (rollback_err != ESP_OK || !reverted) {
+            ESP_LOGE("playlist", "重命名回滚失败：%s -> %s（%s）", new_name, restore_name,
+                     esp_err_to_name(rollback_err));
+        }
+    };
+
+    if (config_changed) {
+        std::unique_ptr<char, decltype(&cJSON_free)> data(cJSON_PrintUnformatted(next.get()), cJSON_free);
+        if (!data || strlen(data.get()) > kLimit) {
+            rollback_file();
+            return ESP_ERR_NO_MEM;
+        }
+        err = board_sd_save_system("playlist.json", data.get(), strlen(data.get()));
+        if (err != ESP_OK) {
+            rollback_file();
+            return err;
+        }
+    }
+
+    bool display_changed = false;
+    err = app_rename_frame_reference(old_name, new_name, display_changed);
+    if (err != ESP_OK) {
+        bool playlist_restored = true;
+        if (config_changed) {
+            const esp_err_t restore_err =
+                board_sd_save_system("playlist.json", original_bytes.get(), original_length);
+            playlist_restored = restore_err == ESP_OK;
+            if (restore_err != ESP_OK) {
+                ESP_LOGE("playlist", "恢复 playlist.json 失败，保留新文件名以匹配已提交设置：%s",
+                         esp_err_to_name(restore_err));
+            }
+        }
+        if (playlist_restored) rollback_file();
+        else {
+            if (config_changed) config.swap(next);
+            if (!exact_same && lumenfolio::storage::same_name(current, old_name)) {
+                strlcpy(current, new_name, sizeof(current));
+            }
+            if (!exact_same && lumenfolio::storage::same_name(cursor, old_name)) {
+                strlcpy(cursor, new_name, sizeof(cursor));
+            }
+        }
+        return err;
+    }
+
+    if (config_changed) config.swap(next);
+    if (!exact_same && lumenfolio::storage::same_name(current, old_name)) {
+        strlcpy(current, new_name, sizeof(current));
+        result.playlist_changed = true;
+    }
+    if (!exact_same && lumenfolio::storage::same_name(cursor, old_name)) {
+        strlcpy(cursor, new_name, sizeof(cursor));
+        result.playlist_changed = true;
+    }
+    if (config_changed) result.playlist_changed = true;
+    result.display_changed = display_changed;
+    return ESP_OK;
 }
 
 int playlist_frame_count()

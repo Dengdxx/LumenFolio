@@ -97,6 +97,14 @@ typedef void (*otaTransferLight_t)(bool on, bool bluetooth);
 void otaServiceSetTransferLight(otaTransferLight_t light);
 
 /**
+ * @brief 注册 OTA 写入与确认前的维护互斥检查。
+ *
+ * 回调在 HTTP 任务和 OTA 状态锁内同步执行，只应读取原子状态。返回 true 时
+ * POST /ota 与 /ota/confirm 返回 409。
+ */
+void otaServiceSetMaintenanceCheck(bool (*check)(void));
+
+/**
  * @brief 在 OTA 的 HTTP 服务上再挂一个路由。
  *
  * 设备只有这一个 HTTP 服务，屏幕控制之类的小接口挂在同一端口上，不必再开一个。

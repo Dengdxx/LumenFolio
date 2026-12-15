@@ -1,5 +1,6 @@
 #include "app.h"
 
+#include <atomic>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -7,6 +8,7 @@
 
 #include "board_sd.h"
 #include "playlist.h"
+#include "cJSON.h"
 #include "epd_frame.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -16,6 +18,7 @@
 #include "freertos/task.h"
 #include "miniz.h"
 #include "ota_service.h"
+#include "storage_name.h"
 #include "transfer_light.h"
 #include "weather.h"
 #include "widget.h"
@@ -28,12 +31,25 @@ enum class frame_source { invalid, sd };
 // 同步 HTTP handler 独占，保留 4 KiB 以节省内部 SRAM。
 board_sd_frame_page s_sd_page;
 uint8_t s_chunk[4096];
+std::atomic<int> s_thumb_outstanding{0};
 
 /** @brief 在一次有效的画面浏览请求中暂停自动深睡，所有返回路径都会恢复空闲计时。 */
 class FrameTransfer {
 public:
     FrameTransfer() { app_frame_transfer_begin(); }
     ~FrameTransfer() { app_frame_transfer_end(); }
+};
+
+class StorageMaintenance {
+public:
+    bool begin() { active = app_storage_maintenance_begin(); return active; }
+    ~StorageMaintenance()
+    {
+        if (active) app_storage_maintenance_end();
+    }
+
+private:
+    bool active = false;
 };
 
 constexpr size_t kThumbDefaultScale = 10;
@@ -358,6 +374,12 @@ esp_err_t send_text(httpd_req_t *request, const char *status, const char *messag
     return httpd_resp_sendstr(request, message);
 }
 
+esp_err_t send_maintenance_busy(httpd_req_t *request)
+{
+    httpd_resp_set_hdr(request, "Connection", "close");
+    return send_text(request, "409 Conflict", "相框正在维护存储，请稍后重试\n");
+}
+
 /** @brief 接收定长帧的一个片段，超时或断开时放弃这次上传。 */
 bool receive_exact(httpd_req_t *request, uint8_t *data, size_t size)
 {
@@ -513,6 +535,7 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = 
 
     const TransferLight transfer_light(request);
     const FrameTransfer transfer;
+    if (app_storage_maintenance_active()) return send_maintenance_busy(request);
     size_t prefix_bytes = 0;
     uint8_t prefetched[1024] = {};
     size_t prefetched_bytes = 0;
@@ -583,6 +606,7 @@ esp_err_t handle_widget(httpd_req_t *request)
         return upload_frame(request, id, true);
     }
     const FrameTransfer transfer;
+    if (app_storage_maintenance_active()) return send_maintenance_busy(request);
     auto *data = static_cast<uint8_t *>(heap_caps_malloc(kWidgetLimit + 1, MALLOC_CAP_SPIRAM));
     if (!data) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
     const size_t size = board_sd_widget(id, data);
@@ -692,6 +716,7 @@ esp_err_t handle_frame_list(httpd_req_t *request)
         return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "图片来源或分页参数非法");
     }
     const FrameTransfer transfer;
+    if (app_storage_maintenance_active()) return send_maintenance_busy(request);
     bool available = true;
     int count = 0;
     const esp_err_t err = page.limit != 0 ? playlist_browse_page(page.after, page.limit, s_sd_page)
@@ -810,28 +835,7 @@ esp_err_t send_storage_json(httpd_req_t *request)
 esp_err_t handle_frame_storage(httpd_req_t *request)
 {
     const FrameTransfer transfer;
-    return send_storage_json(request);
-}
-
-/** @brief POST /frames/format 格式化已挂载的 SD 卡并清空画面、组件和轮播配置。 */
-esp_err_t handle_frames_format(httpd_req_t *request)
-{
-    if (request->content_len != 0) {
-        return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "请求体须为空");
-    }
-    const FrameTransfer transfer;
-    if (app_storage_transfer_pending()) {
-        return send_text(request, "409 Conflict", "SD 卡有上传画面正在等待送屏\n");
-    }
-    const esp_err_t err = board_sd_format();
-    if (err == ESP_ERR_INVALID_STATE) {
-        httpd_resp_set_status(request, "503 Service Unavailable");
-        return httpd_resp_sendstr(request, "SD 卡未挂载\n");
-    }
-    if (err != ESP_OK) {
-        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "SD 卡格式化失败");
-    }
-    playlist_reset();
+    if (app_storage_maintenance_active()) return send_maintenance_busy(request);
     return send_storage_json(request);
 }
 
@@ -844,6 +848,7 @@ esp_err_t handle_frame_download(httpd_req_t *request)
         return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "需要有效的 source 和 id");
     }
     const FrameTransfer transfer;
+    if (app_storage_maintenance_active()) return send_maintenance_busy(request);
     size_t frame_bytes;
     esp_err_t err = board_sd_browse_open(id, frame_bytes);
     if (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_ARG) {
@@ -981,6 +986,7 @@ void thumbnail_task(void *arg)
         xQueueReceive(queue, &job, portMAX_DELAY);
         send_thumbnail(job);
         httpd_req_async_handler_complete(job.http);
+        s_thumb_outstanding.fetch_sub(1);
     }
 }
 
@@ -1029,6 +1035,7 @@ esp_err_t handle_frame_thumbnail(httpd_req_t *request)
     }
     strcpy(job.id, id);
     const FrameTransfer transfer;
+    if (app_storage_maintenance_active()) return send_maintenance_busy(request);
     if (!start_thumbnail_task()) {
         httpd_resp_set_status(request, "503 Service Unavailable");
         return httpd_resp_sendstr(request, "缩略图任务暂不可用\n");
@@ -1042,6 +1049,7 @@ esp_err_t handle_frame_thumbnail(httpd_req_t *request)
         return httpd_resp_sendstr(request, "缩略图请求暂不可用\n");
     }
     // HTTP 任务是唯一生产者，检查到的空位在入队前只会增加。
+    s_thumb_outstanding.fetch_add(1);
     xQueueSend(s_thumb_queue, &job, 0);
     return ESP_OK;
 }
@@ -1055,6 +1063,7 @@ esp_err_t handle_frame_display(httpd_req_t *request)
         return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "需要有效的 source 和 id，且请求体须为空");
     }
     const FrameTransfer transfer;
+    if (app_storage_maintenance_active()) return send_maintenance_busy(request);
     size_t bytes;
     const esp_err_t err = board_sd_browse_open(id, bytes);
     if (err == ESP_OK) board_sd_browse_close();
@@ -1086,6 +1095,7 @@ esp_err_t handle_frame_delete(httpd_req_t *request)
         return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "需要有效的 source 和 id，且请求体须为空");
     }
     const FrameTransfer transfer;
+    if (app_storage_maintenance_active()) return send_maintenance_busy(request);
     if (strcasecmp(id, kWeatherFile) == 0 && weather_configured()) {
         return send_text(request, "409 Conflict", "天气画面受保护\n");
     }
@@ -1105,6 +1115,8 @@ esp_err_t handle_frame_delete(httpd_req_t *request)
     case ESP_ERR_INVALID_STATE:
         httpd_resp_set_status(request, "503 Service Unavailable");
         return httpd_resp_sendstr(request, "SD 卡未挂载\n");
+    case ESP_ERR_NOT_ALLOWED:
+        return send_text(request, "409 Conflict", "天气画面、系统组件或未知文件受保护\n");
     case ESP_ERR_INVALID_RESPONSE:
         httpd_resp_set_status(request, "422 Unprocessable Content");
         return httpd_resp_sendstr(request, "文件不是有效帧\n");
@@ -1113,7 +1125,123 @@ esp_err_t handle_frame_delete(httpd_req_t *request)
     }
 }
 
+esp_err_t send_rename_error(httpd_req_t *request, const char *status, const char *code, const char *message)
+{
+    char body[256];
+    snprintf(body, sizeof(body), "{\"ok\":false,\"code\":\"%s\",\"message\":\"%s\"}", code, message);
+    httpd_resp_set_status(request, status);
+    httpd_resp_set_type(request, "application/json");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(request, body);
+}
+
+/** @brief 重命名 SD 根目录普通帧并同步轮播与显示恢复引用。 */
+esp_err_t handle_frame_rename(httpd_req_t *request)
+{
+    constexpr size_t kMaxRenameBody = 2048;
+    char query[64] = {};
+    if (httpd_req_get_url_query_str(request, query, sizeof(query)) != ESP_OK ||
+        query_source(query) != frame_source::sd) {
+        return send_rename_error(request, "400 Bad Request", "invalid_name", "需要 source=sd");
+    }
+    if (httpd_req_get_hdr_value_len(request, "Transfer-Encoding") > 0 ||
+        request->content_len == 0 || request->content_len > kMaxRenameBody) {
+        return send_rename_error(request, "400 Bad Request", "invalid_name", "重命名请求须为定长 JSON");
+    }
+
+    char body[kMaxRenameBody + 1] = {};
+    size_t received = 0;
+    while (received < request->content_len) {
+        const int result = httpd_req_recv(request, body + received, request->content_len - received);
+        if (result == HTTPD_SOCK_ERR_TIMEOUT) {
+            return send_rename_error(request, "408 Request Timeout", "invalid_name", "读取重命名请求超时");
+        }
+        if (result <= 0) {
+            return send_rename_error(request, "400 Bad Request", "invalid_name", "读取重命名请求失败");
+        }
+        received += static_cast<size_t>(result);
+    }
+    if (memchr(body, '\0', received) != nullptr) {
+        return send_rename_error(request, "400 Bad Request", "invalid_name", "请求体含非法空字节");
+    }
+    body[received] = '\0';
+    if (strstr(body, "\\u0000") != nullptr) {
+        return send_rename_error(request, "400 Bad Request", "invalid_name", "请求体含非法空字符转义");
+    }
+
+    cJSON *root = cJSON_ParseWithOpts(body, nullptr, true);
+    const cJSON *id = cJSON_IsObject(root) ? cJSON_GetObjectItemCaseSensitive(root, "id") : nullptr;
+    const cJSON *name = cJSON_IsObject(root) ? cJSON_GetObjectItemCaseSensitive(root, "name") : nullptr;
+    const bool valid_fields = cJSON_IsString(id) && cJSON_IsString(name) &&
+                              lumenfolio::storage::valid_frame_name(id->valuestring) &&
+                              lumenfolio::storage::valid_frame_name(name->valuestring);
+    if (!valid_fields) {
+        cJSON_Delete(root);
+        return send_rename_error(request, "400 Bad Request", "invalid_name", "旧名或新名不是合法的根目录帧名");
+    }
+    char old_name[BOARD_SD_FRAME_NAME_BYTES] = {};
+    char new_name[BOARD_SD_FRAME_NAME_BYTES] = {};
+    strlcpy(old_name, id->valuestring, sizeof(old_name));
+    strlcpy(new_name, name->valuestring, sizeof(new_name));
+    cJSON_Delete(root);
+
+    if (lumenfolio::storage::system_component_name(old_name) ||
+        lumenfolio::storage::system_component_name(new_name)) {
+        return send_rename_error(request, "409 Conflict", "protected", "天气画面和系统组件受保护");
+    }
+    if (app_factory_reset_in_progress()) {
+        return send_rename_error(request, "409 Conflict", "busy", "相框正在恢复出厂设置");
+    }
+    StorageMaintenance maintenance;
+    if (!maintenance.begin()) {
+        return send_rename_error(request, "409 Conflict", "busy", "相框正在显示、上传或读取画面，请稍后重试");
+    }
+    const FrameTransfer transfer;
+
+    PlaylistRenameResult result = {};
+    const esp_err_t err = playlist_rename_frame(old_name, new_name, result);
+    switch (err) {
+    case ESP_OK:
+        break;
+    case ESP_ERR_INVALID_ARG:
+        return send_rename_error(request, "400 Bad Request", "invalid_name", "旧名或新名不是合法的根目录帧名");
+    case ESP_ERR_NOT_FOUND:
+        return send_rename_error(request, "404 Not Found", "not_found", "画面不存在");
+    case ESP_ERR_NOT_SUPPORTED:
+        return send_rename_error(request, "409 Conflict", "protected", "天气画面、系统组件或未知文件受保护");
+    case ESP_ERR_NOT_ALLOWED:
+        return send_rename_error(request, "409 Conflict", "conflict", "目标名称与现有文件冲突");
+    case ESP_ERR_INVALID_STATE:
+        return send_rename_error(request, "503 Service Unavailable", "sd_unmounted", "SD 卡未挂载");
+    case ESP_ERR_INVALID_RESPONSE:
+        return send_rename_error(request, "422 Unprocessable Content", "invalid_frame", "原文件不是有效画面");
+    default:
+        return send_rename_error(request, "500 Internal Server Error", "io_error", "重命名失败，请重试并核对文件列表");
+    }
+
+    char escaped[BOARD_SD_FRAME_NAME_BYTES * 6] = {};
+    escape_json(escaped, new_name);
+    char references[32] = {};
+    if (result.playlist_changed) strlcpy(references, "\"playlist\"", sizeof(references));
+    if (result.display_changed) {
+        if (references[0]) strlcat(references, ",", sizeof(references));
+        strlcat(references, "\"display\"", sizeof(references));
+    }
+    char reply[sizeof(escaped) * 2 + 160];
+    snprintf(reply, sizeof(reply),
+             "{\"ok\":true,\"id\":\"%s\",\"name\":\"%s\",\"renamed\":%s,\"references\":[%s]}",
+             escaped, escaped, result.renamed ? "true" : "false", references);
+    httpd_resp_set_type(request, "application/json");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(request, reply);
+}
+
 }  // namespace
+
+bool app_frame_worker_busy()
+{
+    return s_thumb_outstanding.load() > 0;
+}
 
 esp_err_t app_register_frame_browse()
 {
@@ -1123,7 +1251,7 @@ esp_err_t app_register_frame_browse()
         {.uri = "/clock", .method = HTTP_POST, .handler = handle_clock, .user_ctx = nullptr},
         {.uri = "/frames", .method = HTTP_GET, .handler = handle_frame_list, .user_ctx = nullptr},
         {.uri = "/frames/storage", .method = HTTP_GET, .handler = handle_frame_storage, .user_ctx = nullptr},
-        {.uri = "/frames/format", .method = HTTP_POST, .handler = handle_frames_format, .user_ctx = nullptr},
+        {.uri = "/frames/rename", .method = HTTP_POST, .handler = handle_frame_rename, .user_ctx = nullptr},
         {.uri = "/frame", .method = HTTP_GET, .handler = handle_frame_download, .user_ctx = nullptr},
         {.uri = "/frame", .method = HTTP_DELETE, .handler = handle_frame_delete, .user_ctx = nullptr},
         {.uri = "/frame/transfer", .method = HTTP_POST, .handler = handle_transfer_upload, .user_ctx = nullptr},

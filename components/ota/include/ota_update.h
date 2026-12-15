@@ -95,6 +95,13 @@ void otaUpdateGetStatus(otaStatus_t *status);
 esp_err_t otaUpdateBegin(size_t size);
 
 /**
+ * @brief 设置 OTA 开始前的互斥检查，回调在状态机锁内执行。
+ *
+ * 供存储维护等会与 OTA 竞争的业务注册；回调只应读取原子状态，不得阻塞或重入 OTA。
+ */
+void otaUpdateSetBlockedCheck(bool (*check)(void));
+
+/**
  * @brief 追加一段固件数据。
  *
  * @param[in] data 数据指针。

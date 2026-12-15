@@ -31,6 +31,8 @@ static size_t received, total;
 static int64_t deadline;
 /** 最近一次错误码。 */
 static esp_err_t lastError;
+/** 外部互斥检查，启动阶段注册后只读；在 OTA 状态锁内调用。 */
+static bool (*blockedCheck)(void);
 
 /**
  * @brief 生成当前运行镜像的 app_elf_sha256 十六进制字符串。
@@ -85,6 +87,11 @@ esp_err_t otaUpdateInit(void)
     return ESP_OK;
 }
 
+void otaUpdateSetBlockedCheck(bool (*check)(void))
+{
+    blockedCheck = check;
+}
+
 bool otaUpdatePendingVerification(void)
 {
     xSemaphoreTake(lock, portMAX_DELAY);
@@ -123,7 +130,7 @@ esp_err_t otaUpdateBegin(size_t size)
     esp_err_t error = ESP_ERR_INVALID_STATE;
     // 上传入口本身已证明网络服务可用；允许替换卡在初始化阶段的旧镜像。
     // ready 仅约束新镜像的确认，不能把无线维修依赖在硬件初始化完成上。
-    if (phase != otaIdle || pendingVerify) goto done;
+    if (phase != otaIdle || pendingVerify || (blockedCheck && blockedCheck())) goto done;
     target = esp_ota_get_next_update_partition(NULL);
     if (!target) { error = ESP_ERR_NOT_FOUND; goto done; }
     if (!size || size > target->size) { error = ESP_ERR_INVALID_SIZE; goto done; }
