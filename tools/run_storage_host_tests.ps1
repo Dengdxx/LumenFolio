@@ -94,7 +94,8 @@ if (-not $SkipBuild) {
         "-include", "tools/host_storage/compat.h",
         "-include", "tools/host_storage/default_mount.h",
         "tools/test_storage_host.cpp", "main/board_sd.cpp", "main/playlist.cpp",
-        "main/display_reference.cpp", "main/reset_marker.cpp", "main/storage_name.cpp",
+        "main/display_reference.cpp", "main/embedded_frame.cpp", "main/reset_marker.cpp",
+        "main/storage_name.cpp",
         "main/storage_reset_policy.cpp", "tools/host_storage/shim.cpp",
         "tools/host_storage/host_fs.cpp", $cjsonObject,
         "-static", "-o", $hostExe

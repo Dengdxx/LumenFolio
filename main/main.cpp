@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -28,6 +29,7 @@
 #include "board_wifi.h"
 #include "device_status.h"
 #include "display_reference.h"
+#include "embedded_frame.h"
 #include "driver/gpio.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_attr.h"
@@ -130,6 +132,7 @@ RTC_DATA_ATTR Screen s_screen;
 std::atomic<Screen> s_visible_screen{Normal};
 LastFrame s_last_frame{}; // 启动阶段读入，随后仅显示任务更新。
 std::atomic<bool> s_restore_requested{false};
+std::atomic<bool> s_factory_screen_attempted{false};
 bool s_nvs_ready = false;
 
 /** @brief 显示任务发布的状态，供电源守护与命令入口读取。 */
@@ -301,6 +304,8 @@ void resume_frame()
 
 extern const uint8_t s_shutdown_frame_start[] asm("_binary_shutdown_frame_bin_start");
 extern const uint8_t s_shutdown_frame_end[] asm("_binary_shutdown_frame_bin_end");
+extern const uint8_t s_factory_reset_frame_start[] asm("_binary_factory_reset_frame_bin_start");
+extern const uint8_t s_factory_reset_frame_end[] asm("_binary_factory_reset_frame_bin_end");
 
 void IRAM_ATTR charge_edge_isr(void *context)
 {
@@ -621,6 +626,12 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_onl
         const int index = playlist_frame_index(sd_name);
         if (index >= 0) s_frame_index = index;
         remember_frame(sd_name, index);
+        if (factory_reset_screen_pending()) {
+            const esp_err_t cleared = factory_reset_finish_screen(true);
+            if (cleared == ESP_OK) {
+                ESP_LOGI(kTag, "用户画面已替代恢复出厂单次画面");
+            }
+        }
         return ESP_OK;
     }
     return err != ESP_OK ? err : ESP_FAIL;
@@ -652,10 +663,26 @@ esp_err_t show_picked_frame(const display_request &request)
     return show_sd_file(request.sd_name, request.transfer_id);
 }
 
-esp_err_t read_embedded_shutdown(void *context, size_t offset, uint8_t *data, size_t size)
+struct embedded_frame_source {
+    const uint8_t *data;
+    size_t size;
+};
+
+size_t embedded_frame_size(const uint8_t *begin, const uint8_t *end)
 {
-    const auto *start = static_cast<const uint8_t *>(context);
-    memcpy(data, start + offset, size);
+    const uintptr_t first = reinterpret_cast<uintptr_t>(begin);
+    const uintptr_t last = reinterpret_cast<uintptr_t>(end);
+    return last > first ? static_cast<size_t>(last - first) : 0;
+}
+
+esp_err_t read_embedded_frame(void *context, size_t offset, uint8_t *data, size_t size)
+{
+    const auto *source = static_cast<const embedded_frame_source *>(context);
+    if (source == nullptr || (data == nullptr && size != 0) || source->data == nullptr ||
+        offset > source->size || size > source->size - offset) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (size != 0) memcpy(data, source->data + offset, size);
     return ESP_OK;
 }
 
@@ -675,13 +702,14 @@ void present_shutdown_screen()
         return;
     }
 
-    const size_t frame_bytes = static_cast<size_t>(s_shutdown_frame_end - s_shutdown_frame_start);
+    embedded_frame_source source{
+        s_shutdown_frame_start,
+        embedded_frame_size(s_shutdown_frame_start, s_shutdown_frame_end),
+    };
     uint8_t *back = epd_fb_back();
     uint8_t *scratch = const_cast<uint8_t *>(epd_fb_front());
-    if (back != nullptr && scratch != nullptr &&
-        epd_frame_decode(read_embedded_shutdown, const_cast<uint8_t *>(s_shutdown_frame_start),
-                         frame_bytes, scratch, back) == ESP_OK) {
-        epd_fb_draw_rows(scratch);
+    if (back != nullptr && scratch != nullptr && source.size != 0 &&
+        epd_decode_and_draw_frame(read_embedded_frame, &source, source.size, scratch, back) == ESP_OK) {
         mark_screen(ShuttingDown);
         if (epd_fb_present(nullptr, nullptr) == ESP_OK) {
             mark_screen(Shutdown);
@@ -697,6 +725,42 @@ void present_shutdown_screen()
         epdParkBus();
         board_power_rail_off();
     }
+}
+
+/** @brief 恢复出厂收尾后单次刷新内嵌中性样片与品牌标识，不读取 SD 卡。 */
+bool present_factory_reset_screen()
+{
+    const DisplayBusyLight busy_light;
+    embedded_frame_source source{
+        s_factory_reset_frame_start,
+        embedded_frame_size(s_factory_reset_frame_start, s_factory_reset_frame_end),
+    };
+    uint8_t *back = epd_fb_back();
+    uint8_t *scratch = const_cast<uint8_t *>(epd_fb_front());
+    if (back == nullptr || scratch == nullptr || source.size == 0) {
+        ESP_LOGE(kTag, "恢复出厂画面缓冲或内嵌资源不可用");
+        (void)factory_reset_finish_screen(false);
+        return false;
+    }
+
+    const esp_err_t decoded =
+        epd_decode_and_draw_frame(read_embedded_frame, &source, source.size, scratch, back);
+    if (decoded != ESP_OK) {
+        ESP_LOGE(kTag, "恢复出厂画面解码失败：%s", esp_err_to_name(decoded));
+        (void)factory_reset_finish_screen(false);
+        return false;
+    }
+    mark_screen(Refreshing);
+    if (!present_back("恢复出厂画面")) {
+        (void)factory_reset_finish_screen(false);
+        return false;
+    }
+    mark_screen(Normal);
+    const esp_err_t finished = factory_reset_finish_screen(true);
+    if (finished != ESP_OK) {
+        ESP_LOGW(kTag, "恢复出厂画面已显示，但清除待办标记失败：%s", esp_err_to_name(finished));
+    }
+    return true;
 }
 
 /**
@@ -987,30 +1051,54 @@ void register_console_route()
     ESP_LOGI(kTag, "控制台：串口按行输入，HTTP 用 GET /console?cmd=<命令>");
 }
 
+bool factory_reset_screen_power_safe();
+
+struct restore_outcome {
+    bool complete;
+    const char *status;
+};
+
 /** @brief 恢复时直接用卡中天气快照，不等待联网。损坏或丢失的文件按原位置向后查找。 */
-bool restore_display()
+restore_outcome restore_display()
 {
+    const DisplayKeyLock key_lock;
+    if (factory_reset_screen_pending()) {
+        if (!factory_reset_screen_power_safe()) {
+            ESP_LOGW(kTag, "恢复出厂画面延后：当前处于低电、关机或睡眠保护状态");
+            return {true, "factory-reset-deferred"};
+        }
+        if (s_factory_screen_attempted.exchange(true)) {
+            return {true, "factory-reset-deferred"};
+        }
+        if (!factory_reset_claim_screen(true)) {
+            ESP_LOGW(kTag, "恢复出厂画面无法开始：标记耗尽、损坏或 NVS 不可用");
+            return {true, "factory-reset-claim-failed"};
+        }
+        const bool shown = present_factory_reset_screen();
+        return {true, shown ? "factory-reset-ok" : "factory-reset-failed"};
+    }
+
     char name[BOARD_SD_FRAME_NAME_BYTES] = {};
     playlist_current(name, sizeof(name));
-    const DisplayKeyLock key_lock;
     if (name[0]) {
         bool sent = false;
-        if (show_sd_file(name, 0, true, &sent) == ESP_OK) return true;
-        if (sent) return false;
+        if (show_sd_file(name, 0, true, &sent) == ESP_OK) return {true, "restored"};
+        if (sent) return {false, "restore-failed"};
     }
     char fallback[BOARD_SD_FRAME_NAME_BYTES] = {};
     if (playlist_replacement(s_frame_index, name, fallback, sizeof(fallback))) {
-        return show_sd_file(fallback, 0, true) == ESP_OK;
+        const bool shown = show_sd_file(fallback, 0, true) == ESP_OK;
+        return {shown, shown ? "restored" : "restore-failed"};
     }
-    if (s_screen == StorageNotice) return true;
+    if (s_screen == StorageNotice) return {true, "restored"};
     const DisplayBusyLight busy_light;
     auto *pixels = const_cast<uint8_t *>(epd_fb_front());
     draw_storage_notice(pixels, board_sd_mounted());
     epd_fb_draw_rows(pixels);
     mark_screen(Refreshing);
-    if (!present_back("SD 提示")) return false;
+    if (!present_back("SD 提示")) return {false, "restore-failed"};
     mark_screen(StorageNotice);
-    return true;
+    return {true, "restored"};
 }
 
 /** @brief 关机后先等电压稳定，沿用已有的 3700 mV 解锁阈值。普通断电续播不额外送屏。 */
@@ -1110,10 +1198,10 @@ void display_task(void *)
                     continue;
                 }
                 s_display_state = display_state::busy;
-                const bool restored = restore_display();
-                s_last_result = restored ? "restored" : "restore-failed";
+                const restore_outcome restored = restore_display();
+                s_last_result = restored.status;
                 s_display_state = display_state::idle;
-                restoring = !restored && ++retries < 3;
+                restoring = !restored.complete && ++retries < 3;
                 retry_at = esp_timer_get_time() + 10000000;
                 if (restoring) continue;
             }
@@ -1358,6 +1446,14 @@ bool preserve_power_screen_state()
     return low_power_screen(static_cast<int>(s_screen)) ||
            low_power_screen(s_visible_screen.load()) ||
            low_power_screen(persisted) || s_shutdown_latched;
+}
+
+bool factory_reset_screen_power_safe()
+{
+    return factory_reset_screen_allowed(
+        power::current() == power::Level::normal,
+        preserve_power_screen_state(),
+        s_going_to_sleep.load());
 }
 
 void clear_user_restore_state(bool preserve_power_screen)
@@ -1815,6 +1911,9 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(otaServiceStart());
     ESP_ERROR_CHECK(playlist_init(!storage_recovery_pending));
     if (!storage_recovery_pending) resume_frame();
+    const bool factory_screen_pending =
+        !storage_recovery_pending && factory_reset_screen_pending();
+    if (factory_screen_pending) s_restore_requested.store(true);
     if (board_power_init() == ESP_OK) {
 #if CONFIG_PM_ENABLE
         (void)esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "adc", &s_sampling_lock);
@@ -1869,7 +1968,9 @@ extern "C" void app_main(void)
     // 唤醒的那一下按键本身就是一次操作，补投成命令，否则用户得按第二次才看得到画面。
     if (s_restore_requested.load()) {
         s_interactive_wake.store(true);
-        ESP_LOGI(kTag, "上次画面待恢复，检查供电后从 SD 读取");
+        ESP_LOGI(kTag, "%s", factory_screen_pending
+                     ? "恢复出厂画面待显示，检查供电后单次刷新"
+                     : "上次画面待恢复，检查供电后从 SD 读取");
     } else if (s_wake.key && s_wake.which != BOARD_KEY_AUX) {
         ESP_LOGI(kTag, "按键唤醒，按 KEY%d 处理", (int)s_wake.which + 1);
         app_post_display(cmd_for_key(s_wake.which));

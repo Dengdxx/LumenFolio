@@ -58,5 +58,13 @@ int hostWifiStopCount();
 int hostBleSuspendCount();
 bool hostBootFrozen();
 
+void hostResetEpdFrameProbe();
+void hostSetEpdFrameDecodeResult(esp_err_t result);
+bool hostEpdFrameDecodeCalled();
+const uint8_t *hostEpdFrameDecodePixels();
+const uint8_t *hostEpdFrameDecodeCompressed();
+bool hostEpdFrameDrawCalled();
+const uint8_t *hostEpdFrameDrawRows();
+
 void hostSetHttpResponseStatus(std::string status);
 void hostRecordEvent(const std::string &name, long long value = 0, const std::string &text = {});

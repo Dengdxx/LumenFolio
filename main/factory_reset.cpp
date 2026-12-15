@@ -33,6 +33,11 @@ constexpr size_t kMaxEraseKeys = 64;
 constexpr char kMarkerNamespace[] = "lf_factory";
 constexpr char kMarkerKey[] = "pending_v2";
 constexpr char kLegacyMarkerKey[] = "pending";
+constexpr char kScreenMarkerKey[] = "screen_v1";
+constexpr size_t kScreenMarkerBytes = 16;
+constexpr uint32_t kScreenMarkerMagic = 0x5352464cU;
+constexpr uint16_t kScreenMarkerVersion = 1;
+constexpr uint8_t kMaxScreenAttempts = 3;
 constexpr char kWifiNamespace[] = "wifi";
 constexpr char kBleNamespace[] = "nimble_bond";
 constexpr char kWeatherNamespace[] = "qweather";
@@ -61,6 +66,12 @@ enum class MarkerState : uint8_t {
     none,
     valid,
     legacy,
+    invalid,
+};
+
+enum class ScreenMarkerState : uint8_t {
+    absent,
+    valid,
     invalid,
 };
 
@@ -504,6 +515,141 @@ esp_err_t clear_pending_marker(const board_sd_card_id &card)
     return err;
 }
 
+void put_u16(uint8_t *out, uint16_t value)
+{
+    out[0] = static_cast<uint8_t>(value);
+    out[1] = static_cast<uint8_t>(value >> 8);
+}
+
+void put_u32(uint8_t *out, uint32_t value)
+{
+    for (size_t index = 0; index < 4; ++index) {
+        out[index] = static_cast<uint8_t>(value >> (index * 8));
+    }
+}
+
+uint16_t get_u16(const uint8_t *in)
+{
+    return static_cast<uint16_t>(in[0]) | static_cast<uint16_t>(in[1] << 8);
+}
+
+uint32_t get_u32(const uint8_t *in)
+{
+    uint32_t value = 0;
+    for (size_t index = 0; index < 4; ++index) {
+        value |= static_cast<uint32_t>(in[index]) << (index * 8);
+    }
+    return value;
+}
+
+uint32_t crc32(const uint8_t *data, size_t size)
+{
+    uint32_t crc = 0xffffffffU;
+    for (size_t index = 0; index < size; ++index) {
+        crc ^= data[index];
+        for (int bit = 0; bit < 8; ++bit) {
+            crc = (crc >> 1) ^ ((crc & 1U) ? 0xedb88320U : 0U);
+        }
+    }
+    return crc ^ 0xffffffffU;
+}
+
+void encode_screen_marker(uint8_t attempts, uint8_t (&out)[kScreenMarkerBytes])
+{
+    memset(out, 0, kScreenMarkerBytes);
+    put_u32(out + 0, kScreenMarkerMagic);
+    put_u16(out + 4, kScreenMarkerVersion);
+    out[6] = attempts;
+    put_u32(out + 12, crc32(out, 12));
+}
+
+bool decode_screen_marker(const uint8_t *bytes, size_t size, uint8_t &attempts)
+{
+    attempts = 0;
+    if (bytes == nullptr || size != kScreenMarkerBytes ||
+        get_u32(bytes + 0) != kScreenMarkerMagic ||
+        get_u16(bytes + 4) != kScreenMarkerVersion || bytes[7] != 0 || get_u32(bytes + 8) != 0 ||
+        get_u32(bytes + 12) != crc32(bytes, 12)) {
+        return false;
+    }
+    attempts = bytes[6];
+    return true;
+}
+
+esp_err_t read_screen_marker(uint8_t &attempts, ScreenMarkerState &state)
+{
+    attempts = 0;
+    state = ScreenMarkerState::absent;
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(kMarkerNamespace, NVS_READONLY, &handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
+    if (err != ESP_OK) return err;
+
+    size_t size = 0;
+    err = nvs_get_blob(handle, kScreenMarkerKey, nullptr, &size);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        nvs_close(handle);
+        return ESP_OK;
+    }
+    if (err == ESP_ERR_NVS_TYPE_MISMATCH) {
+        state = ScreenMarkerState::invalid;
+        nvs_close(handle);
+        return ESP_OK;
+    }
+    if (err != ESP_OK) {
+        nvs_close(handle);
+        return err;
+    }
+    if (size != kScreenMarkerBytes) {
+        state = ScreenMarkerState::invalid;
+        nvs_close(handle);
+        return ESP_OK;
+    }
+    uint8_t bytes[kScreenMarkerBytes] = {};
+    err = nvs_get_blob(handle, kScreenMarkerKey, bytes, &size);
+    nvs_close(handle);
+    if (err != ESP_OK) return err;
+    if (size != sizeof(bytes) || !decode_screen_marker(bytes, size, attempts)) {
+        state = ScreenMarkerState::invalid;
+        return ESP_OK;
+    }
+    state = ScreenMarkerState::valid;
+    return ESP_OK;
+}
+
+esp_err_t clear_screen_marker()
+{
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(kMarkerNamespace, NVS_READWRITE, &handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
+    if (err != ESP_OK) return err;
+    err = erase_key_if_present(handle, kScreenMarkerKey);
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
+    return err;
+}
+
+esp_err_t write_screen_marker(uint8_t attempts)
+{
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(kMarkerNamespace, NVS_READWRITE, &handle);
+    if (err != ESP_OK) return err;
+    uint8_t bytes[kScreenMarkerBytes] = {};
+    encode_screen_marker(attempts, bytes);
+    err = nvs_set_blob(handle, kScreenMarkerKey, bytes, sizeof(bytes));
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
+    if (err != ESP_OK) return err;
+
+    uint8_t stored_attempts = 0;
+    ScreenMarkerState state = ScreenMarkerState::absent;
+    err = read_screen_marker(stored_attempts, state);
+    if (err == ESP_OK && (state != ScreenMarkerState::valid || stored_attempts != attempts)) {
+        err = ESP_ERR_INVALID_CRC;
+    }
+    return err;
+}
+
 esp_err_t apply_factory_reset(bool preserve_power_screen, ResetApplyResult &result)
 {
     result = {};
@@ -776,6 +922,13 @@ bool factory_reset_resume_sd(bool preserve_power_screen)
         return false;
     }
     app_factory_reset_clear_boot_restore_state(preserve_power_screen);
+    const esp_err_t screen_marker = write_screen_marker(0);
+    if (screen_marker != ESP_OK) {
+        ESP_LOGE(kTag, "恢复出厂画面待办标记写入失败，保留恢复标记：%s",
+                 esp_err_to_name(screen_marker));
+        return false;
+    }
+    LUMEN_STORAGE_FAULT_POINT("factory.resume_after_screen_marker");
     const esp_err_t cleared = clear_pending_marker(card);
     if (cleared != ESP_OK) {
         ESP_LOGE(kTag, "恢复出厂已完成但移除标记失败：%s", esp_err_to_name(cleared));
@@ -794,6 +947,74 @@ bool factory_reset_pending()
     board_sd_card_id card = {};
     if (read_pending_marker(pending, state, card) != ESP_OK) return true;
     return pending;
+}
+
+bool factory_reset_screen_pending()
+{
+    uint8_t attempts = 0;
+    ScreenMarkerState state = ScreenMarkerState::absent;
+    const esp_err_t err = read_screen_marker(attempts, state);
+    if (err != ESP_OK) {
+        ESP_LOGE(kTag, "读取恢复出厂画面标记失败：%s", esp_err_to_name(err));
+        return false;
+    }
+    if (state == ScreenMarkerState::invalid) {
+        ESP_LOGW(kTag, "恢复出厂画面标记无效，忽略并清理");
+        (void)clear_screen_marker();
+        return false;
+    }
+    return state == ScreenMarkerState::valid;
+}
+
+bool factory_reset_screen_allowed(bool power_normal, bool preserve_power_screen,
+                                  bool going_to_sleep)
+{
+    return power_normal && !preserve_power_screen && !going_to_sleep;
+}
+
+bool factory_reset_claim_screen(bool power_safe)
+{
+    if (!power_safe) return false;
+
+    uint8_t attempts = 0;
+    ScreenMarkerState state = ScreenMarkerState::absent;
+    esp_err_t err = read_screen_marker(attempts, state);
+    if (err != ESP_OK) {
+        ESP_LOGE(kTag, "读取恢复出厂画面标记失败：%s", esp_err_to_name(err));
+        return false;
+    }
+    if (state == ScreenMarkerState::absent) return false;
+    if (state == ScreenMarkerState::invalid) {
+        ESP_LOGW(kTag, "恢复出厂画面标记无效，忽略并清理");
+        (void)clear_screen_marker();
+        return false;
+    }
+    if (attempts >= kMaxScreenAttempts) {
+        ESP_LOGW(kTag, "恢复出厂画面已尝试 %u 次，停止重试并清理标记",
+                 static_cast<unsigned>(attempts));
+        (void)clear_screen_marker();
+        return false;
+    }
+
+    const uint8_t next = static_cast<uint8_t>(attempts + 1);
+    err = write_screen_marker(next);
+    if (err != ESP_OK) {
+        ESP_LOGE(kTag, "恢复出厂画面尝试计数写入失败：%s", esp_err_to_name(err));
+        return false;
+    }
+    ESP_LOGI(kTag, "准备显示恢复出厂画面（第 %u/%u 次）", static_cast<unsigned>(next),
+             static_cast<unsigned>(kMaxScreenAttempts));
+    return true;
+}
+
+esp_err_t factory_reset_finish_screen(bool complete)
+{
+    if (!complete) return ESP_OK;
+    const esp_err_t err = clear_screen_marker();
+    if (err != ESP_OK) {
+        ESP_LOGE(kTag, "清除恢复出厂画面标记失败：%s", esp_err_to_name(err));
+    }
+    return err;
 }
 
 esp_err_t app_register_factory_reset()

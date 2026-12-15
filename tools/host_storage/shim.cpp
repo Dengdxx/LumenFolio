@@ -63,6 +63,12 @@ int g_wifi_load_count = 0;
 int g_wifi_stop_count = 0;
 int g_ble_suspend_count = 0;
 int g_fake_timer = 1000;
+esp_err_t g_epd_decode_result = ESP_ERR_NOT_SUPPORTED;
+bool g_epd_decode_called = false;
+const uint8_t *g_epd_decode_pixels = nullptr;
+const uint8_t *g_epd_decode_compressed = nullptr;
+bool g_epd_draw_called = false;
+const uint8_t *g_epd_draw_rows = nullptr;
 
 std::map<std::string, NvsEntry> &ensure_namespace(const std::string &ns)
 {
@@ -529,9 +535,13 @@ extern "C" esp_err_t epd_frame_parse_header(const uint8_t *header, size_t size, 
     return ESP_OK;
 }
 
-extern "C" esp_err_t epd_frame_decode(epd_frame_read_fn, void *, size_t, uint8_t *, uint8_t *)
+extern "C" esp_err_t epd_frame_decode(epd_frame_read_fn, void *, size_t, uint8_t *pixels,
+                                      uint8_t *compressed)
 {
-    return ESP_ERR_NOT_SUPPORTED;
+    g_epd_decode_called = true;
+    g_epd_decode_pixels = pixels;
+    g_epd_decode_compressed = compressed;
+    return g_epd_decode_result;
 }
 
 uint8_t *epd_fb_back()
@@ -544,8 +554,10 @@ uint8_t *epd_fb_front()
     return nullptr;
 }
 
-void epd_fb_draw_rows(const uint8_t *)
+void epd_fb_draw_rows(const uint8_t *rows)
 {
+    g_epd_draw_called = true;
+    g_epd_draw_rows = rows;
 }
 
 bool weather_configured()
@@ -1099,6 +1111,46 @@ int hostBleSuspendCount()
 bool hostBootFrozen()
 {
     return g_boot_frozen;
+}
+
+void hostResetEpdFrameProbe()
+{
+    g_epd_decode_result = ESP_ERR_NOT_SUPPORTED;
+    g_epd_decode_called = false;
+    g_epd_decode_pixels = nullptr;
+    g_epd_decode_compressed = nullptr;
+    g_epd_draw_called = false;
+    g_epd_draw_rows = nullptr;
+}
+
+void hostSetEpdFrameDecodeResult(esp_err_t result)
+{
+    g_epd_decode_result = result;
+}
+
+bool hostEpdFrameDecodeCalled()
+{
+    return g_epd_decode_called;
+}
+
+const uint8_t *hostEpdFrameDecodePixels()
+{
+    return g_epd_decode_pixels;
+}
+
+const uint8_t *hostEpdFrameDecodeCompressed()
+{
+    return g_epd_decode_compressed;
+}
+
+bool hostEpdFrameDrawCalled()
+{
+    return g_epd_draw_called;
+}
+
+const uint8_t *hostEpdFrameDrawRows()
+{
+    return g_epd_draw_rows;
 }
 
 void hostSetHttpResponseStatus(std::string status)

@@ -16,6 +16,7 @@
 #include "board_sd.h"
 #include "cJSON.h"
 #include "display_reference.h"
+#include "embedded_frame.h"
 #include "epd_frame.h"
 #include "factory_reset.cpp"
 #include "playlist.h"
@@ -385,6 +386,37 @@ void test_marker_and_policy()
     check(reset_nvs_entry("nimble_bond", "rpa_rec_0", false), "RPA record cleared");
     check(!reset_nvs_entry("nimble_bond", "peer_sec_x", false), "malformed peer key preserved");
     check(!reset_nvs_entry("nimble_bond", "vendor_future", false), "unknown BLE key preserved");
+}
+
+void test_embedded_frame_decode_buffer_order()
+{
+    uint8_t drawable[4] = {1, 2, 3, 4};
+    uint8_t workspace[4] = {5, 6, 7, 8};
+    hostResetEpdFrameProbe();
+    hostSetEpdFrameDecodeResult(ESP_OK);
+    check(epd_decode_and_draw_frame(nullptr, nullptr, 0, drawable, workspace) == ESP_OK,
+          "embedded frame decode helper succeeds");
+    check(hostEpdFrameDecodeCalled(), "embedded frame decode called");
+    check(hostEpdFrameDecodePixels() == drawable, "decoded pixels target drawable buffer");
+    check(hostEpdFrameDecodeCompressed() == workspace, "compressed workspace is separate");
+    check(hostEpdFrameDrawCalled(), "decoded drawable is drawn");
+    check(hostEpdFrameDrawRows() == drawable, "draw rows reads decoded pixels not workspace");
+    check(hostEpdFrameDrawRows() != workspace, "workspace is never drawn");
+
+    hostResetEpdFrameProbe();
+    hostSetEpdFrameDecodeResult(ESP_FAIL);
+    check(epd_decode_and_draw_frame(nullptr, nullptr, 0, drawable, workspace) == ESP_FAIL,
+          "embedded frame decode error propagates");
+    check(hostEpdFrameDecodeCalled(), "failed embedded frame still attempted decode");
+    check(!hostEpdFrameDrawCalled(), "failed embedded frame does not draw partial data");
+
+    hostResetEpdFrameProbe();
+    hostSetEpdFrameDecodeResult(ESP_OK);
+    check(epd_decode_and_draw_frame(nullptr, nullptr, 0, drawable, drawable) == ESP_ERR_INVALID_ARG,
+          "embedded frame rejects overlapping buffers");
+    check(!hostEpdFrameDecodeCalled() && !hostEpdFrameDrawCalled(),
+          "overlapping buffers fail before decode or draw");
+    hostResetEpdFrameProbe();
 }
 
 void test_rename_basic_and_protection()
@@ -1327,6 +1359,158 @@ void test_http_reset_response_and_ble_cleanup()
     verify_reset_playlist_defaults();
 }
 
+void test_factory_reset_screen_marker_and_power_boundary()
+{
+    check(factory_reset_screen_allowed(true, false, false), "normal power allows factory screen");
+    check(!factory_reset_screen_allowed(false, false, false),
+          "protect or shutdown power defers factory screen");
+    check(!factory_reset_screen_allowed(true, true, false),
+          "preserved low-power screen has priority");
+    check(!factory_reset_screen_allowed(true, false, true),
+          "sleep transition defers factory screen");
+
+    {
+        Fixture fixture;
+        seed_reset_settings_and_files();
+        load_playlist(true);
+        ResetApplyResult result = {};
+        check(apply_factory_reset(false, result) == ESP_OK, "screen marker reset apply succeeds");
+        check(!hostNvsHas("lf_factory", "screen_v1"),
+              "screen marker waits until reboot resume completes");
+        check(factory_reset_resume_pending(false), "early pending cleanup runs before SD");
+        check(!hostNvsHas("lf_factory", "screen_v1"),
+              "early pending cleanup does not create screen marker");
+        check(factory_reset_resume_sd(false), "screen marker reboot resume succeeds");
+        check(!factory_reset_pending(), "screen marker resume clears reset pending");
+        check(factory_reset_screen_pending(), "screen marker exists after successful resume");
+        const auto initial = hostNvsGet("lf_factory", "screen_v1");
+        check(initial && initial->size() == 16, "screen marker stores versioned 16-byte payload");
+
+        check(!factory_reset_claim_screen(false), "unsafe power does not claim screen marker");
+        check(hostNvsGet("lf_factory", "screen_v1") == initial,
+              "unsafe power leaves screen marker bytes unchanged");
+        check(factory_reset_claim_screen(true), "safe power claims first screen attempt");
+        const auto claimed = hostNvsGet("lf_factory", "screen_v1");
+        check(claimed && initial && *claimed != *initial, "claim increments attempt counter");
+        check(factory_reset_screen_pending(), "claimed marker remains until finish");
+        check(factory_reset_finish_screen(false) == ESP_OK, "incomplete screen keeps marker");
+        check(hostNvsGet("lf_factory", "screen_v1") == claimed,
+              "incomplete screen preserves attempt count");
+        check(factory_reset_finish_screen(true) == ESP_OK, "completed screen clears marker");
+        check(!factory_reset_screen_pending() && !hostNvsHas("lf_factory", "screen_v1"),
+              "completed screen marker removed");
+        check(!factory_reset_claim_screen(true), "missing marker cannot be claimed");
+    }
+    {
+        Fixture fixture;
+        seed_reset_settings_and_files();
+        load_playlist(true);
+        ResetApplyResult result = {};
+        check(apply_factory_reset(false, result) == ESP_OK, "attempt-bound reset succeeds");
+        check(factory_reset_resume_sd(false), "attempt-bound resume succeeds");
+        for (int attempt = 1; attempt <= 3; ++attempt) {
+            check(factory_reset_claim_screen(true),
+                  "bounded screen attempt " + std::to_string(attempt));
+            check(factory_reset_screen_pending(),
+                  "bounded screen marker retained " + std::to_string(attempt));
+        }
+        check(!factory_reset_claim_screen(true), "fourth screen attempt is refused");
+        check(!factory_reset_screen_pending() && !hostNvsHas("lf_factory", "screen_v1"),
+              "exhausted screen marker is cleared");
+    }
+    {
+        Fixture fixture;
+        seed_reset_settings_and_files();
+        load_playlist(true);
+        hostNvsPutBlob("lf_factory", "screen_v1", "bad-marker", 10);
+        check(!factory_reset_screen_pending(), "malformed screen marker is not pending");
+        check(!factory_reset_claim_screen(true), "malformed screen marker cannot be claimed");
+        check(!hostNvsHas("lf_factory", "screen_v1"), "malformed screen marker is cleaned");
+    }
+    {
+        Fixture fixture;
+        seed_reset_settings_and_files();
+        load_playlist(true);
+        hostNvsPutU8("lf_factory", "screen_v1", 1);
+        check(!factory_reset_screen_pending(), "type-mismatched screen marker is not pending");
+        check(!factory_reset_claim_screen(true), "type-mismatched screen marker cannot be claimed");
+        check(!hostNvsHas("lf_factory", "screen_v1"), "type-mismatched screen marker is cleaned");
+    }
+    {
+        Fixture fixture;
+        seed_reset_settings_and_files();
+        load_playlist(true);
+        hostArmFailure("factory.stage_move", 2);
+        ResetApplyResult result = {};
+        check(apply_factory_reset(false, result) == ESP_FAIL, "failed reset returns error");
+        check(result.rolled_back, "failed reset rolls back");
+        check(!hostNvsHas("lf_factory", "screen_v1"), "failed reset creates no screen marker");
+        check(!factory_reset_resume_sd(false), "failed reset has nothing to resume");
+        check(!hostNvsHas("lf_factory", "screen_v1"), "failed resume creates no screen marker");
+    }
+    {
+        Fixture fixture;
+        seed_reset_settings_and_files();
+        load_playlist(true);
+        ResetApplyResult result = {};
+        check(apply_factory_reset(false, result) == ESP_OK, "marker failure reset succeeds");
+        hostNvsFailCommitsInNamespace("lf_factory", 1);
+        check(!factory_reset_resume_sd(false), "screen marker write failure keeps reset pending");
+        check(factory_reset_pending(), "reset pending survives screen marker write failure");
+        check(factory_reset_resume_sd(false), "retry resume writes screen marker and completes");
+        check(!factory_reset_pending() && factory_reset_screen_pending(),
+              "retry leaves screen marker after pending clears");
+    }
+    {
+        Fixture fixture;
+        seed_reset_settings_and_files();
+        load_playlist(true);
+        ResetApplyResult result = {};
+        check(apply_factory_reset(false, result) == ESP_OK, "resume fault reset succeeds");
+        hostArmPowerLoss({"factory.resume_after_screen_marker"});
+        bool crashed = false;
+        try {
+            (void)factory_reset_resume_sd(false);
+        } catch (const HostPowerLoss &loss) {
+            crashed = loss.point == "factory.resume_after_screen_marker";
+        }
+        check(crashed, "power loss after screen marker is injected");
+        check(factory_reset_pending(), "pending reset survives power loss after screen marker");
+        check(factory_reset_screen_pending(), "screen marker survives power loss after marker write");
+        check(factory_reset_resume_sd(false), "retry completes reset after screen marker power loss");
+        check(!factory_reset_pending() && factory_reset_screen_pending(),
+              "screen marker remains after recovery completes");
+    }
+    {
+        Fixture fixture;
+        seed_reset_settings_and_files();
+        load_playlist(true);
+        hostNvsPutU8("power", "shut_scr", 3);
+        ResetApplyResult result = {};
+        check(apply_factory_reset(true, result) == ESP_OK, "low-power reset succeeds");
+        check(factory_reset_resume_sd(true), "low-power resume succeeds");
+        check(hostNvsGetU8("power", "shut_scr") == 3, "low-power screen state preserved");
+        check(factory_reset_screen_pending(), "low-power reset records deferred screen");
+        check(!factory_reset_claim_screen(false), "low-power boot does not claim deferred screen");
+        check(factory_reset_screen_pending(), "low-power boot preserves deferred screen");
+    }
+    {
+        Fixture fixture;
+        seed_reset_settings_and_files();
+        load_playlist(true);
+        ResetApplyResult result = {};
+        check(apply_factory_reset(false, result) == ESP_OK, "finish failure reset succeeds");
+        check(factory_reset_resume_sd(false), "finish failure resume succeeds");
+        check(factory_reset_claim_screen(true), "finish failure claim succeeds");
+        hostNvsFailEraseKey("lf_factory", "screen_v1", 1);
+        check(factory_reset_finish_screen(true) == ESP_FAIL,
+              "screen marker clear failure is reported");
+        check(factory_reset_screen_pending(), "screen marker retained after clear failure");
+        check(factory_reset_finish_screen(true) == ESP_OK, "screen marker clear retry succeeds");
+        check(!factory_reset_screen_pending(), "screen marker cleared after retry");
+    }
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
@@ -1358,6 +1542,7 @@ int main(int argc, char **argv)
         void (*run)();
     } tests[] = {
         {"marker_and_policy", test_marker_and_policy},
+        {"embedded_frame_decode_buffer_order", test_embedded_frame_decode_buffer_order},
         {"rename_basic_and_protection", test_rename_basic_and_protection},
         {"rename_exact_request_and_content_identity", test_rename_exact_request_and_content_identity},
         {"rename_case_only_and_temp_collision", test_rename_case_only_and_temp_collision},
@@ -1370,6 +1555,8 @@ int main(int argc, char **argv)
         {"factory_reset_power_loss_resume", test_factory_reset_power_loss_resume},
         {"factory_reset_marker_fail_closed", test_factory_reset_marker_fail_closed},
         {"http_reset_response_and_ble_cleanup", test_http_reset_response_and_ble_cleanup},
+        {"factory_reset_screen_marker_and_power_boundary",
+         test_factory_reset_screen_marker_and_power_boundary},
     };
     for (const auto &test : tests) {
         if (!filter.empty() && std::string_view(test.name).find(filter) == std::string_view::npos) continue;

@@ -14,6 +14,18 @@ EPD1 从偏移 12 起直接存 960000 字节像素，总长 960012。EPD2 从偏
 
 新固件可直接读取已有 EPD1；旧固件不能读取 EPD2，必须先升级固件，再上传新帧或烧录压缩开机图。应用 OTA 不改写已有资产，设备上的旧图不会被自动转换。
 
+## 内嵌恢复出厂画面
+
+[`main/factory_reset_frame.bin`](../main/factory_reset_frame.bin) 是恢复出厂收尾后单次显示的 1200×1600 EPD2 画面：以 [`main/boot_frame.bin`](../main/boot_frame.bin) 的中性静物样片为底，在底部叠加白底 LumenFolio 图标与字标。它由 [`main/CMakeLists.txt`](../main/CMakeLists.txt) 通过 `EMBED_FILES` 编入应用镜像，不读取 SD 卡、旧 artifacts 分区或 `weather.bin`；低电关机提示 [`main/shutdown_frame.bin`](../main/shutdown_frame.bin) 不参与合成。
+
+修改品牌素材后从仓库根目录重新生成：
+
+```powershell
+D:\miniconda\python.exe tools\make_factory_reset_frame.py
+```
+
+生成器使用 Pillow 与 NumPy，并输出不入库的 `.cache/factory_reset_preview.png` 供人工检查。[`tools/test_frame_format.py`](../tools/test_frame_format.py) 校验 EPD2 布局、六色码，以及品牌牌区域之外与样片逐字节一致。
+
 ## 易错点（务必遵守）
 
 - 导出的文件在旧固件上打不开 → 旧固件只识别 EPD1 → 先升级固件，再传输或烧录 EPD2。
