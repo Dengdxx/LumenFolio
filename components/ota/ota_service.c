@@ -269,7 +269,7 @@ esp_err_t otaServiceStart(void)
     config.server_port = OTA_HTTP_PORT;
     config.core_id = OTA_TASK_CORE;
     config.task_priority = 5;
-    config.stack_size = 9216;
+    config.stack_size = 16384;  // JSON rename requests and SD transaction journal
     config.max_open_sockets = 3;
     config.send_wait_timeout = 8;
     config.recv_wait_timeout = 10;
