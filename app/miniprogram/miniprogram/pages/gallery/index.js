@@ -91,7 +91,9 @@ Page({
       return
     }
     this.setData({ connected: true, selected: "", preview: "", previewLoading: false, previewError: "", wifiPrewarmLabel: wifiPrewarmLabel(session) })
-    if (this.loadingSession !== session) this.refresh()
+    // 同一会话已经在拉列表时不要再发一次：冷启动时旧页面还没回包，
+    // 新页面会重复请求 /frames 与 /frames/storage，蓝桥只有一条通道时后一条会挤掉前一条。
+    if (this.loadingSession !== session && !this.refreshPending) this.refresh()
   },
 
   syncWifiPrewarm() {
@@ -440,6 +442,7 @@ Page({
   async refresh(retrying = false) {
     const session = workspace.current()
     this.loadingSession = session
+    this.refreshPending = true
     this.listFailed = false
     this.setData({ busy: true, error: "" })
     try {
@@ -474,6 +477,7 @@ Page({
         this.setData({ busy: false })
         if (!this.listFailed || !retrying) this.prewarm()
       }
+      this.refreshPending = false
     }
   },
 
