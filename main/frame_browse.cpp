@@ -381,15 +381,27 @@ esp_err_t send_maintenance_busy(httpd_req_t *request)
 }
 
 /** @brief 接收定长帧的一个片段，超时或断开时放弃这次上传。 */
-bool receive_exact(httpd_req_t *request, uint8_t *data, size_t size)
+esp_err_t receive_exact(httpd_req_t *request, uint8_t *data, size_t size, bool frame_body = false)
 {
+    const size_t total = size;
+    const int64_t start = esp_timer_get_time();
+    // Allow two additional 10 s receive windows for a stalled frame, within the client timeout.
+    unsigned retries = 0;
     while (size != 0) {
+        if (frame_body && esp_timer_get_time() - start >= 150000000LL) return ESP_ERR_TIMEOUT;
         const int received = httpd_req_recv(request, reinterpret_cast<char *>(data), size);
-        if (received <= 0) return false;
+        if (received <= 0) {
+            ESP_LOGW("frame-rx", "read=%d received=%zu/%zu elapsed=%lldms", received,
+                     total - size, total, (esp_timer_get_time() - start) / 1000);
+            if (received != HTTPD_SOCK_ERR_TIMEOUT) return ESP_ERR_INVALID_RESPONSE;
+            if (!frame_body || retries >= 2) return ESP_ERR_TIMEOUT;
+            ++retries;
+            continue;
+        }
         data += received;
         size -= static_cast<size_t>(received);
     }
-    return true;
+    return ESP_OK;
 }
 
 bool parse_size(const char *text, size_t *value)
@@ -465,8 +477,8 @@ esp_err_t save_sd_upload(httpd_req_t *request, const char *name, const uint8_t *
                                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (frame == nullptr) return ESP_ERR_NO_MEM;
     memcpy(frame, prefetched, prefetched_bytes);
-    esp_err_t err = ESP_ERR_INVALID_RESPONSE;
-    if (receive_exact(request, frame + prefetched_bytes, bytes - prefetched_bytes)) {
+    esp_err_t err = receive_exact(request, frame + prefetched_bytes, bytes - prefetched_bytes, true);
+    if (err == ESP_OK) {
         uint8_t *pixels = frame + info.header_bytes;
         err = ESP_OK;
         if (info.compressed) {
@@ -553,7 +565,7 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = 
     }
     epd_frame_info_t info = {};
     if (prefetched_bytes < EPD_FRAME_ZLIB_HEADER_BYTES) {
-        if (!receive_exact(request, prefetched + prefetched_bytes, EPD_FRAME_ZLIB_HEADER_BYTES - prefetched_bytes)) {
+        if (receive_exact(request, prefetched + prefetched_bytes, EPD_FRAME_ZLIB_HEADER_BYTES - prefetched_bytes) != ESP_OK) {
             return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "没有收到完整帧头");
         }
         prefetched_bytes = EPD_FRAME_ZLIB_HEADER_BYTES;
@@ -566,13 +578,19 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = 
                      frame_bytes - info.frame_bytes > kBoardSdThumbMaxBytes + kBoardSdThumbFooterBytes))))) {
         return send_text(request, "422 Unprocessable Content", "帧头或帧长度无效\n");
     }
+    const int64_t upload_start = esp_timer_get_time();
     const esp_err_t err = save_sd_upload(request, sd_name, prefetched, prefetched_bytes, info, frame_bytes);
+    ESP_LOGI("frame-rx", "payload=%zu multipart=%d result=%s elapsed=%lldms", frame_bytes,
+             multipart, esp_err_to_name(err), (esp_timer_get_time() - upload_start) / 1000);
     switch (err) {
     case ESP_OK: break;
     case ESP_ERR_INVALID_ARG:
         return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "帧文件名非法");
     case ESP_ERR_NOT_ALLOWED:
         return send_text(request, "409 Conflict", "SD 卡已有同名文件或目录\n");
+    case ESP_ERR_TIMEOUT:
+        send_text(request, "408 Request Timeout", "画面接收超时，请检查 Wi-Fi 后重试\n");
+        return ESP_FAIL;  // Close the connection with an unread request body.
     case ESP_ERR_INVALID_CRC:
     case ESP_ERR_INVALID_RESPONSE:
         return send_text(request, "422 Unprocessable Content", "帧未收完整或校验失败\n");
@@ -623,7 +641,7 @@ esp_err_t handle_widget(httpd_req_t *request)
 esp_err_t handle_clock(httpd_req_t *request)
 {
     char body[11] = {};
-    if (request->content_len != 10 || !receive_exact(request, reinterpret_cast<uint8_t *>(body), 10) ||
+    if (request->content_len != 10 || receive_exact(request, reinterpret_cast<uint8_t *>(body), 10) != ESP_OK ||
         strspn(body, "0123456789") != 10) return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "时间无效");
     const time_t now = strtoll(body, nullptr, 10);
     if (now < 1735689600 || now >= 4102444800LL) return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "日期超界");
