@@ -4,16 +4,38 @@
  */
 
 const { deflateZlib } = require("./zlib")
+const { INK_NAMES, MIX_TARGETS } = require("./calibration-lut")
 
-// 按实拍纸白归一化测得的 Spectra 6 物理六色相对 RGB，兼顾抖动保真与缩略图一致性。
 const INKS = [
-  [45, 43, 85],
-  [245, 245, 240],
-  [255, 201, 6],
-  [222, 82, 64],
-  [96, 126, 203],
-  [148, 158, 90],
+  [23, 26, 57],
+  [200, 208, 206],
+  [193, 162, 54],
+  [143, 67, 43],
+  [65, 95, 154],
+  [100, 114, 66],
 ]
+
+const COLOR_WEIGHTS = [0.3, 0.59, 0.11]
+const MIX_CURVES = (() => {
+  const byPair = new Map()
+  for (const target of MIX_TARGETS) {
+    const key = target.pair.join(":")
+    if (!byPair.has(key)) byPair.set(key, { pair: target.pair, points: [] })
+    byPair.get(key).points.push(target)
+  }
+  return [...byPair.values()].map((curve) => {
+    const [first, second] = curve.pair
+    curve.points.sort((a, b) => a.share - b.share)
+    return {
+      pair: curve.pair,
+      points: [
+        { share: 0, rgb: INKS[first] },
+        ...curve.points,
+        { share: 1, rgb: INKS[second] },
+      ],
+    }
+  })
+})()
 const NIBBLE = [0, 1, 2, 3, 5, 6]
 const PAD = 2
 const PANEL_WIDTH = 1200
@@ -97,29 +119,63 @@ function nearest(red, green, blue) {
   return best
 }
 
-function nearestTwo(red, green, blue, threshold) {
-  let first = 0
-  let second = 1
-  let firstDistance = Infinity
-  let secondDistance = Infinity
-  for (let index = 0; index < INKS.length; index += 1) {
-    const ink = INKS[index]
-    const dr = red - ink[0]
-    const dg = green - ink[1]
-    const db = blue - ink[2]
-    const distance = dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11
-    if (distance < firstDistance) {
-      second = first
-      secondDistance = firstDistance
-      first = index
-      firstDistance = distance
-    } else if (distance < secondDistance) {
-      second = index
-      secondDistance = distance
+function colorDistance(red, green, blue, target) {
+  const dr = red - target[0]
+  const dg = green - target[1]
+  const db = blue - target[2]
+  return dr * dr * COLOR_WEIGHTS[0] + dg * dg * COLOR_WEIGHTS[1] + db * db * COLOR_WEIGHTS[2]
+}
+
+/** 用实拍纯墨和 25/50/75% 两墨目标拟合每对墨水的分段色线，并返回最佳比例。 */
+function calibratedMix(red, green, blue) {
+  let best = null
+  for (const curve of MIX_CURVES) {
+    for (let index = 0; index < curve.points.length - 1; index += 1) {
+      const start = curve.points[index]
+      const end = curve.points[index + 1]
+      const delta = [
+        end.rgb[0] - start.rgb[0],
+        end.rgb[1] - start.rgb[1],
+        end.rgb[2] - start.rgb[2],
+      ]
+      const weightedDelta = COLOR_WEIGHTS[0] * delta[0] * delta[0] +
+        COLOR_WEIGHTS[1] * delta[1] * delta[1] +
+        COLOR_WEIGHTS[2] * delta[2] * delta[2]
+      let amount = 0
+      if (weightedDelta > 0) {
+        amount = (
+          COLOR_WEIGHTS[0] * (red - start.rgb[0]) * delta[0] +
+          COLOR_WEIGHTS[1] * (green - start.rgb[1]) * delta[1] +
+          COLOR_WEIGHTS[2] * (blue - start.rgb[2]) * delta[2]
+        ) / weightedDelta
+        amount = Math.max(0, Math.min(1, amount))
+      }
+      const target = [
+        start.rgb[0] + amount * delta[0],
+        start.rgb[1] + amount * delta[1],
+        start.rgb[2] + amount * delta[2],
+      ]
+      const distance = colorDistance(red, green, blue, target)
+      const share = start.share + amount * (end.share - start.share)
+      if (!best || distance < best.distance) {
+        best = {
+          first: curve.pair[0],
+          second: curve.pair[1],
+          share,
+          distance,
+        }
+      }
     }
   }
-  if (firstDistance !== 0 && threshold < firstDistance / (firstDistance + secondDistance)) return second
-  return first
+  return best
+}
+
+function nearestTwo(red, green, blue, threshold) {
+  const mix = calibratedMix(red, green, blue)
+  if (!mix) return nearest(red, green, blue)
+  if (mix.share <= 0) return mix.first
+  if (mix.share >= 1) return mix.second
+  return threshold < mix.share ? mix.second : mix.first
 }
 
 /** 上传整幅时才每 80 行让出界面并回报进度；预览走 renderSync，不经过这里。 */
@@ -463,4 +519,19 @@ function clamp(value) {
   return value
 }
 
-module.exports = { render, renderSync, preview, encode, encodeThumbLth2, appendThumbTrailer, stripThumbTrailer, PANEL_WIDTH, PANEL_HEIGHT }
+module.exports = {
+  render,
+  renderSync,
+  preview,
+  encode,
+  encodeThumbLth2,
+  appendThumbTrailer,
+  stripThumbTrailer,
+  calibratedMix,
+  nearestTwo,
+  INK_NAMES,
+  INKS,
+  MIX_TARGETS,
+  PANEL_WIDTH,
+  PANEL_HEIGHT,
+}
