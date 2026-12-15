@@ -1,6 +1,14 @@
 const assert = require("node:assert/strict")
 const { FrameLink } = require("../miniprogram/frame/link")
 
+let deviceSeq = 0
+
+/** 每个用例用不同的设备标识，避免共用桥会话登记表的残留影响计数。 */
+function nextDeviceId() {
+  deviceSeq += 1
+  return `38:44:be:cf:25:${deviceSeq.toString(16).padStart(2, "0")}`
+}
+
 /** 微信在 responseType: "arraybuffer" 下返回二进制体，桥的 JSON 也走这条路径。 */
 function toArrayBuffer(text) {
   const buffer = Buffer.from(String(text), "utf8")
@@ -61,7 +69,7 @@ function installBridgeWx(options = {}) {
 
 async function testConcurrentRequestsShareOneConnect() {
   const bridge = installBridgeWx({ connectDelayMs: 5 })
-  const link = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId: "38:44:be:cf:25:8a" })
+  const link = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId: nextDeviceId() })
   // 三个请求同时发起：ensureConnected 必须只建一次会话。
   const requests = [
     link.request("GET", "/ota/status", { timeout: 50 }),
@@ -86,7 +94,7 @@ async function testFailedConnectDoesNotLeaveStalePending() {
     }
     return originalRequest(opts)
   }
-  const link = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId: "38:44:be:cf:25:8a" })
+  const link = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId: nextDeviceId() })
   await link.request("GET", "/ota/status", { timeout: 50 }).catch(() => {})
   await link.request("GET", "/ota/status", { timeout: 50 }).catch(() => {})
   assert.equal(bridge.connects, 2, `expected a retry after failure, got ${bridge.connects}`)
@@ -96,7 +104,7 @@ async function testFailedConnectDoesNotLeaveStalePending() {
 
 async function testCancelStopsWaitingForBleRead() {
   const bridge = installBridgeWx()
-  const link = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId: "38:44:be:cf:25:8a" })
+  const link = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId: nextDeviceId() })
   const signal = { aborted: false, cancel: null }
   const pending = link.request("GET", "/frame/thumb", { timeout: 60000, signal })
   // 读取会一直返回等待态，所以取消钩子必须留在 signal 上。
@@ -110,14 +118,17 @@ async function testCancelStopsWaitingForBleRead() {
 
 async function testTwoSessionsShareOneBridgeSlot() {
   const bridge = installBridgeWx()
-  // 蓝牙桥只保留一个会话：第二个连接会顶掉第一个，旧会话随即失效。
-  const first = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId: "38:44:be:cf:25:8a" })
-  const second = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId: "38:44:be:cf:25:8a" })
+  // 蓝牙桥只保留一个会话：同一台设备的两个实例必须共用它，
+  // 否则第二个建连会顶掉第一个，在途请求随即失败。
+  const deviceId = nextDeviceId()
+  const first = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId })
+  const second = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId })
   await first.request("GET", "/ota/status", { timeout: 50 }).catch(() => {})
   const afterFirst = bridge.connects
   await second.request("GET", "/ota/status", { timeout: 50 }).catch(() => {})
-  assert.equal(bridge.connects, afterFirst + 1, "a second session must open its own bridge slot")
-  console.log("two sessions each connect once ok")
+  assert.equal(bridge.connects, afterFirst, "the second instance must reuse the bridge slot")
+  assert.equal(first.bridgeSession, second.bridgeSession, "both instances share one bridge session")
+  console.log("two sessions share one bridge slot ok")
 }
 
 async function testFailedConnectDoesNotLoop() {
@@ -133,7 +144,7 @@ async function testFailedConnectDoesNotLoop() {
     }
     return originalRequest(opts)
   }
-  const link = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId: "38:44:be:cf:25:8a" })
+  const link = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId: nextDeviceId() })
   await link.request("GET", "/ota/status", { timeout: 50 }).catch(() => {})
   assert.equal(bridge.connects, 1, `expected one connect attempt, got ${bridge.connects}`)
   global.wx.request = originalRequest

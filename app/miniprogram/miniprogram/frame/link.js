@@ -133,6 +133,78 @@ class Mutex {
   }
 }
 
+/**
+ * Windows 蓝牙桥的会话登记表。
+ *
+ * 桥只有一条通道，同一时刻只能有一个会话。两个 FrameSession 指向同一台相框时，
+ * 第二个会发一次 /connect 把第一个的会话顶掉，导致在途请求失败。
+ *
+ * 这里按设备登记会话：同一台设备复用同一个会话并计数，
+ * 换设备时先释放旧会话，避免两个设备的请求串到同一条通道上。
+ */
+const bridgeSlots = new Map()
+/** 按设备串行化请求：同一台相框的读写必须排队，否则共用会话时报文会交错。 */
+const bridgeDeviceQueues = new Map()
+/** 建连与释放的全局锁，避免两个设备同时抢通道。 */
+const bridgeSlotLock = new Mutex()
+
+function bridgeDeviceQueue(deviceId) {
+  const key = String(deviceId || "")
+  let queue = bridgeDeviceQueues.get(key)
+  if (!queue) {
+    queue = new Mutex()
+    bridgeDeviceQueues.set(key, queue)
+  }
+  return queue
+}
+
+/** 释放某个设备上的一个使用者；没有使用者了才真正关闭会话。 */
+async function releaseBridgeSlot(deviceId, session, link) {
+  const slot = bridgeSlots.get(String(deviceId || ""))
+  if (!slot || slot.session !== session) return
+  if (link) slot.links.delete(link)
+  if (slot.links.size > 0) return
+  bridgeSlots.delete(String(deviceId || ""))
+  await gattRequest("close", session).catch(() => {})
+}
+
+/**
+ * 取得该设备的桥会话；必要时建一次。
+ *
+ * 同一台设备已有活跃会话时直接复用，不会再发 /connect；
+ * 通道被别的设备占用时先释放旧的，保证不会出现两个设备共用一条通道。
+ *
+ * @param {string} deviceId
+ * @returns {Promise<{session: string, mtu: number}>}
+ */
+async function acquireBridgeSlot(deviceId) {
+  const key = String(deviceId || "")
+  const existing = bridgeSlots.get(key)
+  if (existing && existing.session) {
+    return { session: existing.session, mtu: existing.mtu }
+  }
+  return bridgeSlotLock.run(async () => {
+    const again = bridgeSlots.get(key)
+    if (again && again.session) {
+      return { session: again.session, mtu: again.mtu }
+    }
+    // 通道只有一条：别的设备还在用时先释放它，避免请求串线。
+    for (const [otherKey, slot] of [...bridgeSlots.entries()]) {
+      if (otherKey === key || !slot.session) continue
+      bridgeSlots.delete(otherKey)
+      for (const link of slot.links) link.markDisconnected()
+      await gattRequest("close", slot.session).catch(() => {})
+    }
+    const info = await gattRequest("connect", "", textBytes(deviceId))
+    bridgeSlots.set(key, {
+      session: info.session,
+      mtu: info.mtu,
+      links: new Set(),
+    })
+    return { session: info.session, mtu: info.mtu }
+  })
+}
+
 class FrameLink {
   /**
    * @param {"wifi"|"bluetooth"} kind
@@ -182,7 +254,8 @@ class FrameLink {
     this.stopReader()
     if (this.kind !== "bluetooth" || !this.deviceId) return
     if (isDevtools()) {
-      if (this.bridgeSession) await gattRequest("close", this.bridgeSession).catch(() => {})
+      const session = this.bridgeSession
+      if (session) await releaseBridgeSlot(this.deviceId, session, this)
       this.bridgeSession = ""
       this.connected = false
       return
@@ -203,20 +276,28 @@ class FrameLink {
       .join("&")
     const url = `${this.base()}${path}${query ? `?${query}` : ""}`
     if (this.kind === "wifi") return wifiRequest(method, url, options)
-    return this.queue.run(() => this.bluetoothRequest(method, url, options))
+    // 开发工具的蓝牙桥按设备串行：多个 FrameSession 指向同一台相框时，
+    // 共用一条队列，读写才不会交错。
+    const queue = isDevtools() ? bridgeDeviceQueue(this.deviceId) : this.queue
+    return queue.run(() => this.bluetoothRequest(method, url, options))
   }
 
   /**
    * 向 Windows 蓝牙桥建一次会话。
    *
-   * 桥只保留一个会话，所以并发建连必须共用同一个 in-flight promise：
-   * 否则每个请求各自发一次 /connect，会互相顶掉会话并让在途请求失败。
+   * 桥只保留一个会话，所以同一台设备的并发建连共用同一个 in-flight promise，
+   * 不同 FrameSession 也复用同一个桥会话，不会互相顶掉。
    *
    * @returns {Promise<{session: string, mtu: number}>}
    */
   bridgeConnect() {
     if (!this.connectPending) {
-      const task = gattRequest("connect", "", textBytes(this.deviceId)).finally(() => {
+      const task = acquireBridgeSlot(this.deviceId).then((info) => {
+        this.bridgeSession = info.session
+        const slot = bridgeSlots.get(String(this.deviceId || ""))
+        if (slot) slot.links.add(this)
+        return info
+      }).finally(() => {
         if (this.connectPending === task) this.connectPending = null
       })
       this.connectPending = task
@@ -246,7 +327,7 @@ class FrameLink {
       if (!simBaseUrl()) {
         const info = await this.bridgeConnect()
         if (this.closed) {
-          await gattRequest("close", info.session).catch(() => {})
+          await releaseBridgeSlot(this.deviceId, info.session, this)
           throw new Error("蓝牙会话已关闭")
         }
         this.name = "LumenFolio (Windows BLE)"

@@ -158,15 +158,17 @@ async function testTwoInstancesEachConnectOnce() {
   bridge.connects = 0
   bridge.deviceReachable = true
   const { FrameLink } = require("../miniprogram/frame/link")
-  const first = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId: "38:44:be:cf:25:8a" })
-  const second = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId: "38:44:be:cf:25:8a" })
+  const deviceId = "38:44:be:cf:25:8a"
+  const first = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId })
+  const second = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId })
   await Promise.all([
     first.request("GET", "/ota/status", { timeout: 50 }).catch(() => {}),
     second.request("GET", "/ota/status", { timeout: 50 }).catch(() => {}),
   ])
-  // 两个独立实例各自建一次连：桥只有一个槽，后一个会顶掉前一个。
-  assert.equal(bridge.connects, 2, `expected one connect per instance, got ${bridge.connects}`)
-  console.log("two instances connect once each ok")
+  // 同一台设备的两个独立实例必须只建一次连，共用桥上的同一个会话。
+  assert.equal(bridge.connects, 1, `same device must connect once, got ${bridge.connects}`)
+  assert.equal(first.bridgeSession, second.bridgeSession, "both instances share one bridge session")
+  console.log("two instances share one connect ok")
 }
 
 async function testClosingOldSessionKeepsNewOne() {
@@ -175,15 +177,16 @@ async function testClosingOldSessionKeepsNewOne() {
   bridge.sessions.clear()
   bridge.liveSession = ""
   const { FrameLink } = require("../miniprogram/frame/link")
-  const oldLink = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId: "38:44:be:cf:25:8a" })
+  const deviceId = "38:44:be:cf:25:9b"
+  const oldLink = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId })
   await oldLink.ensureConnected()
   const oldSession = oldLink.bridgeSession
   assert.ok(oldSession, "the first instance should hold a bridge session")
 
-  const newLink = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId: "38:44:be:cf:25:8a" })
+  const newLink = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId })
   await newLink.ensureConnected()
   const newSession = newLink.bridgeSession
-  assert.ok(newSession && newSession !== oldSession, "the new instance should hold its own session")
+  assert.ok(newSession && newSession === oldSession, "the new instance reuses the same bridge session")
 
   // 关闭旧会话只释放旧会话，新会话必须仍然可用。
   await oldLink.close()
