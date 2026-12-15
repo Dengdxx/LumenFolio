@@ -152,4 +152,3 @@ Promise.resolve()
   .then(testExplicitInvalidateIsExposed)
   .then(testPaginationIsNotSharedAcrossCursors)
   .then(() => console.log("read-invalidation ok"))
-

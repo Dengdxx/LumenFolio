@@ -190,4 +190,3 @@ Promise.resolve()
   .then(testFailedConnectCanRetry)
   .then(testConcurrentWritesStayOrdered)
   .then(() => console.log("bridge-session ok"))
-

@@ -97,4 +97,3 @@ async function testConnectStopsAfterRepeatedFailures() {
 Promise.resolve()
   .then(testConnectStopsAfterRepeatedFailures)
   .then(() => console.log("connect-backoff ok"))
-

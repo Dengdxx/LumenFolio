@@ -446,18 +446,6 @@ bool playlist_replacement(int start, const char *skip, char *name, size_t size)
     return found;
 }
 
-void playlist_reset()
-{
-    std::lock_guard lock(config_lock);
-    config.reset(cJSON_Parse(R"({"enabled":false,"minutes":60,"photos":{}})"));
-    deadline = 0;
-    app_reschedule_power();
-    displayed_day = 0;
-    midnight_refresh = false;
-    current[0] = '\0';
-    cursor[0] = '\0';
-}
-
 int playlist_frame_count()
 {
     std::lock_guard lock(config_lock);

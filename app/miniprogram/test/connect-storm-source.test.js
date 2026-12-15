@@ -159,4 +159,3 @@ Promise.resolve()
   .then(testScanCallbackIsTheConnectSource)
   .then(testRepeatedScanCallbacksAreCapped)
   .then(() => console.log("connect-storm-source ok"))
-

@@ -221,4 +221,3 @@ Promise.resolve()
     assert.equal(r.frames, 1, `re-show must not reload the list, got ${r.frames}`)
     console.log("gallery scenarios ok")
   })
-

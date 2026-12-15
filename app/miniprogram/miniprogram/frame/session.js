@@ -461,7 +461,7 @@ class FrameSession {
   /**
    * 强制重新读取容量。
    *
-   * 换卡、格式化或外部改动之后缓存里的容量不再可信，
+   * 换卡或外部改动之后缓存里的容量不再可信，
    * 但在途去重要保留：已经在路上的那次读取仍然可以复用。
    *
    * @returns {Promise<{sd: string, sdMounted: boolean}>}

@@ -75,9 +75,6 @@ esp_err_t board_sd_mount();
  */
 esp_err_t board_sd_unmount();
 
-/** @brief 格式化已挂载的 SD 卡并清空全部帧和配置，失败时返回错误码。 */
-esp_err_t board_sd_format();
-
 /**
  * @brief 打印目录内容，用于上板确认挂载结果。
  *

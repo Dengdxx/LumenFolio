@@ -813,28 +813,6 @@ esp_err_t handle_frame_storage(httpd_req_t *request)
     return send_storage_json(request);
 }
 
-/** @brief POST /frames/format 格式化已挂载的 SD 卡并清空画面、组件和轮播配置。 */
-esp_err_t handle_frames_format(httpd_req_t *request)
-{
-    if (request->content_len != 0) {
-        return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "请求体须为空");
-    }
-    const FrameTransfer transfer;
-    if (app_storage_transfer_pending()) {
-        return send_text(request, "409 Conflict", "SD 卡有上传画面正在等待送屏\n");
-    }
-    const esp_err_t err = board_sd_format();
-    if (err == ESP_ERR_INVALID_STATE) {
-        httpd_resp_set_status(request, "503 Service Unavailable");
-        return httpd_resp_sendstr(request, "SD 卡未挂载\n");
-    }
-    if (err != ESP_OK) {
-        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "SD 卡格式化失败");
-    }
-    playlist_reset();
-    return send_storage_json(request);
-}
-
 /** @brief GET /frame 流式返回编码帧，发送中断时关闭连接，避免客户端接收半帧。 */
 esp_err_t handle_frame_download(httpd_req_t *request)
 {
@@ -1123,7 +1101,6 @@ esp_err_t app_register_frame_browse()
         {.uri = "/clock", .method = HTTP_POST, .handler = handle_clock, .user_ctx = nullptr},
         {.uri = "/frames", .method = HTTP_GET, .handler = handle_frame_list, .user_ctx = nullptr},
         {.uri = "/frames/storage", .method = HTTP_GET, .handler = handle_frame_storage, .user_ctx = nullptr},
-        {.uri = "/frames/format", .method = HTTP_POST, .handler = handle_frames_format, .user_ctx = nullptr},
         {.uri = "/frame", .method = HTTP_GET, .handler = handle_frame_download, .user_ctx = nullptr},
         {.uri = "/frame", .method = HTTP_DELETE, .handler = handle_frame_delete, .user_ctx = nullptr},
         {.uri = "/frame/transfer", .method = HTTP_POST, .handler = handle_transfer_upload, .user_ctx = nullptr},

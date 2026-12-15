@@ -96,31 +96,6 @@ esp_err_t board_sd_unmount()
     return err;
 }
 
-esp_err_t board_sd_format()
-{
-    std::lock_guard lock(s_sd_mutex);
-    if (s_card == nullptr) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    if (s_browse_file != nullptr) {
-        fclose(s_browse_file);
-        s_browse_file = nullptr;
-    }
-    esp_err_t err = esp_vfs_fat_sdcard_format(BOARD_SD_MOUNT_POINT, s_card);
-    uint64_t total = 0;
-    uint64_t free_bytes = 0;
-    if (err == ESP_OK && esp_vfs_fat_info(BOARD_SD_MOUNT_POINT, &total, &free_bytes) != ESP_OK) {
-        s_card = nullptr;
-        err = ESP_FAIL;
-    }
-    if (err == ESP_OK) {
-        ESP_LOGI(kTag, "SD 卡已格式化");
-    } else {
-        ESP_LOGE(kTag, "SD 卡格式化失败：%s", esp_err_to_name(err));
-    }
-    return err;
-}
-
 esp_err_t board_sd_mount()
 {
     std::lock_guard lock(s_sd_mutex);

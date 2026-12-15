@@ -262,4 +262,3 @@ Promise.resolve()
   .then(testExplicitRetryWorksAfterLimit)
   .then(testStaleCallbackDoesNotPollute)
   .then(() => console.log("connect-cross-instance ok"))
-

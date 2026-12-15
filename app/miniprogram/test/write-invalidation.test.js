@@ -1,4 +1,4 @@
-﻿const assert = require("node:assert/strict")
+const assert = require("node:assert/strict")
 const path = require("node:path")
 const { FrameSession } = require("../miniprogram/frame/session")
 
@@ -151,4 +151,3 @@ Promise.resolve()
   .then(testFailedWriteKeepsCache)
   .then(testCancelRemoveSendsNothing)
   .then(() => console.log("write-invalidation ok"))
-
