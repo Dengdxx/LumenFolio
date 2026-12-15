@@ -593,6 +593,7 @@ bool present_back(const char *what, uint32_t transfer_id = 0)
 esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_only = false, bool *sent = nullptr)
 {
     if (sd_name == nullptr || sd_name[0] == '\0') return ESP_ERR_INVALID_ARG;
+    if (!playlist_frame_visible(sd_name)) return ESP_ERR_NOT_FOUND;
     const bool is_weather = !local_only && strcasecmp(sd_name, kWeatherFile) == 0;
     if (is_weather) {
         if (!weather_busy() && !weather_begin()) {

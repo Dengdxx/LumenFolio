@@ -27,6 +27,7 @@
 #include "miniz.h"
 #include "nvs.h"
 #include "sodium.h"
+#include "template_payload.h"
 #include "transfer_light.h"
 
 extern const uint8_t bulletin_font[] asm("_binary_bulletin_font_bin_start");
@@ -365,14 +366,34 @@ void weather_finish(const char *message)
 
 bool weather_ensure_file(const WeatherOptions &w)
 {
-    if (!weather_configured() || !board_sd_mounted()) return false;
-    size_t existing = 0;
-    if (board_sd_browse_open("weather.bin", existing) == ESP_OK) {
-        board_sd_browse_close();
+    if (!board_sd_mounted()) return false;
+    board_sd_weather_state state = board_sd_weather_state::unavailable;
+    if (board_sd_weather_status(state) != ESP_OK) return false;
+    if (state == board_sd_weather_state::unavailable) return false;
+
+    const bool ready = weather_configured() && weather_location_valid(w);
+    WeatherCache cache = {};
+    const bool cache_valid = load_cache(cache);
+    const bool cache_matches =
+        cache_valid && weather_cache_matches(w, cache.bulletin.latitude, cache.bulletin.longitude,
+                                             cache.bulletin.hours);
+
+    if (!ready) {
+        if (state == board_sd_weather_state::valid) return weather_invalidate_snapshot();
+        if (cache_valid) return board_sd_remove_weather_cache() == ESP_OK;
         return true;
     }
-    WeatherCache cache = {};
-    if (load_cache(cache)) {
+    if (state == board_sd_weather_state::invalid) return false;
+
+    if (state == board_sd_weather_state::valid) {
+        if (cache_matches) return true;
+        if (!weather_invalidate_snapshot()) return false;
+        state = board_sd_weather_state::blank;
+    } else if (!cache_matches) {
+        if (board_sd_remove_weather_cache() != ESP_OK) return false;
+    }
+
+    if (cache_matches) {
         append_stale_mark(cache.bulletin);
         return render_and_save_weather(cache.bulletin);
     }
@@ -388,6 +409,11 @@ bool weather_ensure_file(const WeatherOptions &w)
 
 bool weather_prepare(const WeatherOptions &w, bool force)
 {
+    if (!weather_location_valid(w)) {
+        status = "请先配置有效的天气位置";
+        led_event_post(LED_EV_ANOMALY, 0);
+        return false;
+    }
     Credentials c;
     if (!load(c)) {
         status = "请通过 USB 配置天气凭据";
@@ -399,8 +425,8 @@ bool weather_prepare(const WeatherOptions &w, bool force)
     status = "正在更新天气";
     const auto now = time(nullptr);
     const bool hit_fresh_cache = !force && load_cache(cache) && cache.updated <= now &&
-                                 now - cache.updated < 900 && b.latitude == w.latitude &&
-                                 b.longitude == w.longitude && b.hours == w.hours;
+                                 now - cache.updated < 900 &&
+                                 weather_cache_matches(w, b.latitude, b.longitude, b.hours);
     bool stale_fallback = false;
     if (!hit_fresh_cache) {
         cache = {};
@@ -417,7 +443,10 @@ bool weather_prepare(const WeatherOptions &w, bool force)
             // 联网或接口超时：如果有旧缓存则短暂亮一下红灯后回退渲染（非最新！），无缓存则按异常红闪报错。
             const char *err_reason = status.load();
             WeatherCache prev = {};
-            if (!load_cache(prev)) {
+            if (!load_cache(prev) ||
+                !weather_cache_matches(w, prev.bulletin.latitude, prev.bulletin.longitude,
+                                       prev.bulletin.hours)) {
+                (void)board_sd_remove_weather_cache();
                 led_event_post(LED_EV_ANOMALY, 0);
                 return false;
             }
@@ -436,4 +465,23 @@ bool weather_prepare(const WeatherOptions &w, bool force)
     if (!render_and_save_weather(b)) return false;
     status = final_status;
     return true;
+}
+
+bool weather_invalidate_snapshot()
+{
+    if (!board_sd_mounted()) return false;
+    if (board_sd_remove_weather_cache() != ESP_OK) return false;
+    board_sd_weather_state state = board_sd_weather_state::unavailable;
+    if (board_sd_weather_status(state) != ESP_OK) return false;
+    if (state != board_sd_weather_state::valid) return state != board_sd_weather_state::unavailable;
+
+    auto *blank = static_cast<uint8_t *>(
+        heap_caps_malloc(kBlankEpdFrameBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (blank == nullptr) return false;
+    const size_t size = build_blank_epd1(blank, kBlankEpdFrameBytes);
+    const esp_err_t err = size == kBlankEpdFrameBytes
+                              ? board_sd_save_weather(blank, size)
+                              : ESP_ERR_INVALID_SIZE;
+    heap_caps_free(blank);
+    return err == ESP_OK;
 }

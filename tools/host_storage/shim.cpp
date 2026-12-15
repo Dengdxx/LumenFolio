@@ -202,6 +202,7 @@ void host_storage_log(char level, const char *tag, const char *format, ...)
     std::vfprintf(stderr, format, args);
     va_end(args);
     std::fputc('\n', stderr);
+    std::fflush(stderr);
 }
 
 void hostStorageFaultPoint(const char *point)
@@ -562,7 +563,11 @@ void epd_fb_draw_rows(const uint8_t *rows)
 
 bool weather_configured()
 {
-    return false;
+    const auto namespace_it = g_nvs.find("qweather");
+    if (namespace_it == g_nvs.end()) return false;
+    const auto entry_it = namespace_it->second.find("jwt");
+    return entry_it != namespace_it->second.end() && entry_it->second.type == NVS_TYPE_BLOB &&
+           !entry_it->second.bytes.empty();
 }
 
 bool weather_ensure_file(const WeatherOptions &)
@@ -573,6 +578,11 @@ bool weather_ensure_file(const WeatherOptions &)
 bool weather_prepare(const WeatherOptions &, bool)
 {
     return false;
+}
+
+bool weather_invalidate_snapshot()
+{
+    return true;
 }
 
 const char *weather_status()
@@ -592,35 +602,6 @@ bool weather_busy()
 
 void weather_finish(const char *)
 {
-}
-
-size_t widget_json_offset(const uint8_t *, size_t)
-{
-    return 0;
-}
-
-bool widget_valid(const char *, const uint8_t *, size_t)
-{
-    return false;
-}
-
-bool widget_dynamic(const char *)
-{
-    return false;
-}
-
-int widget_day()
-{
-    return 0;
-}
-
-void widget_overlay(FILE *, const char *, uint8_t *)
-{
-}
-
-size_t widget_read(FILE *, const char *, uint8_t *)
-{
-    return 0;
 }
 
 transfer_light_t transfer_light_channel(httpd_req_t *request)

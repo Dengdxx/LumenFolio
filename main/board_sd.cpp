@@ -1,5 +1,6 @@
 #include "board_sd.h"
 #include "widget.h"
+#include "template_payload.h"
 #include "esp_heap_caps.h"
 #include <algorithm>
 #include <memory>
@@ -49,10 +50,25 @@ constexpr size_t kAllocationUnit = 16 * 1024;
 constexpr int kMaxFreqKhz = SDMMC_FREQ_DEFAULT;
 constexpr char kSystemFolder[] = BOARD_SD_MOUNT_POINT "/LumenFolio";
 constexpr char kResetStaging[] = BOARD_SD_MOUNT_POINT "/LumenFolio/factory-reset-photos";
+constexpr char kResetComponents[] = BOARD_SD_MOUNT_POINT "/LumenFolio/factory-reset-components";
+constexpr char kResetWorkTempName[] = "_lumen_reset_work.tmp";
 constexpr char kRenameJournalA[] = BOARD_SD_MOUNT_POINT "/LumenFolio/rename.journal.a";
 constexpr char kRenameJournalB[] = BOARD_SD_MOUNT_POINT "/LumenFolio/rename.journal.b";
 constexpr char kRenameJournalNew[] = BOARD_SD_MOUNT_POINT "/LumenFolio/rename.journal.new";
 constexpr size_t kResetLogNames = 8;
+
+struct ResetCacheFile {
+    const char *path;
+    const char *backup_name;
+};
+
+constexpr ResetCacheFile kResetCacheFiles[] = {
+    {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.cache", "weather.cache"},
+    {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.cache.tmp", "weather.cache.tmp"},
+    {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.cache.bak", "weather.cache.bak"},
+    {BOARD_SD_MOUNT_POINT "/LumenFolio-weather.tmp", "LumenFolio-weather.tmp"},
+    {BOARD_SD_MOUNT_POINT "/LumenFolio-weather.bak", "LumenFolio-weather.bak"},
+};
 
 int make_directory(const char *path)
 {
@@ -541,18 +557,18 @@ esp_err_t ensure_system_folder()
     return ESP_FAIL;
 }
 
-/** @brief 统计暂存目录条目；不存在时 entries=0。 */
-esp_err_t reset_staging_entries(size_t &entries, bool &exists)
+/** @brief 统计指定恢复事务目录条目；不存在时 entries=0。 */
+esp_err_t reset_directory_entries(const char *directory, size_t &entries, bool &exists)
 {
     entries = 0;
     exists = false;
     struct stat info = {};
-    if (stat(kResetStaging, &info) != 0) {
+    if (stat(directory, &info) != 0) {
         return errno == ENOENT ? ESP_OK : ESP_FAIL;
     }
     if (!S_ISDIR(info.st_mode)) return ESP_ERR_NOT_ALLOWED;
     exists = true;
-    DIR *dir = opendir(kResetStaging);
+    DIR *dir = opendir(directory);
     if (dir == nullptr) return ESP_FAIL;
     for (;;) {
         errno = 0;
@@ -566,22 +582,178 @@ esp_err_t reset_staging_entries(size_t &entries, bool &exists)
     }
 }
 
-esp_err_t prepare_reset_staging_locked(bool create, bool require_empty)
+esp_err_t reset_staging_entries(size_t &entries, bool &exists)
+{
+    return reset_directory_entries(kResetStaging, entries, exists);
+}
+
+esp_err_t prepare_reset_directory_locked(const char *directory, bool create, bool require_empty)
 {
     bool exists = false;
     size_t entries = 0;
-    esp_err_t err = reset_staging_entries(entries, exists);
+    esp_err_t err = reset_directory_entries(directory, entries, exists);
     if (err != ESP_OK) return err;
     if (require_empty && entries != 0) return ESP_ERR_NOT_ALLOWED;
     if (exists || !create) return ESP_OK;
     err = ensure_system_folder();
     if (err != ESP_OK) return err;
-    if (make_directory(kResetStaging) == 0) return ESP_OK;
+    if (make_directory(directory) == 0) return ESP_OK;
     return errno == EEXIST ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t prepare_reset_staging_locked(bool create, bool require_empty)
+{
+    return prepare_reset_directory_locked(kResetStaging, create, require_empty);
+}
+
+esp_err_t reset_component_path(const char *name, char *out, size_t size)
+{
+    const int written = snprintf(out, size, "%s/%s", kResetComponents, name);
+    return written < 0 || static_cast<size_t>(written) >= size ? ESP_ERR_INVALID_SIZE : ESP_OK;
+}
+
+esp_err_t root_frame_path(const char *name, char *out, size_t size)
+{
+    const int written = snprintf(out, size, "%s/%s", BOARD_SD_MOUNT_POINT, name);
+    return written < 0 || static_cast<size_t>(written) >= size ? ESP_ERR_INVALID_SIZE : ESP_OK;
+}
+
+esp_err_t reset_work_path(char *out, size_t size)
+{
+    const int written = snprintf(out, size, "%s/%s", kResetComponents, kResetWorkTempName);
+    return written < 0 || static_cast<size_t>(written) >= size ? ESP_ERR_INVALID_SIZE : ESP_OK;
+}
+
+esp_err_t read_file_regular(const char *path, uint8_t *&bytes, size_t &size, size_t limit)
+{
+    bytes = nullptr;
+    size = 0;
+    struct stat info = {};
+    if (stat(path, &info) != 0) return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+    if (!S_ISREG(info.st_mode) || info.st_size < 0) return ESP_ERR_NOT_ALLOWED;
+    if (static_cast<uint64_t>(info.st_size) > limit || info.st_size == 0) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    const size_t expected = static_cast<size_t>(info.st_size);
+    bytes = static_cast<uint8_t *>(heap_caps_malloc(expected, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (bytes == nullptr) return ESP_ERR_NO_MEM;
+    FILE *file = fopen(path, "rb");
+    if (file == nullptr) {
+        heap_caps_free(bytes);
+        bytes = nullptr;
+        return ESP_FAIL;
+    }
+    const bool read = fread(bytes, 1, expected, file) == expected;
+    const bool complete = fgetc(file) == EOF && !ferror(file);
+    fclose(file);
+    if (!read || !complete) {
+        heap_caps_free(bytes);
+        bytes = nullptr;
+        return ESP_FAIL;
+    }
+    size = expected;
+    return ESP_OK;
+}
+
+esp_err_t write_file_synced(const char *path, const uint8_t *bytes, size_t size)
+{
+    FILE *file = fopen(path, "wb");
+    if (file == nullptr) return errno == ENOSPC ? ESP_ERR_NO_MEM : ESP_FAIL;
+    const bool written = size == 0 || fwrite(bytes, 1, size, file) == size;
+    const bool synced = written && sync_file(file);
+    const bool closed = fclose(file) == 0;
+    if (!written || !synced || !closed) {
+        unlink(path);
+        return errno == ENOSPC ? ESP_ERR_NO_MEM : ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+esp_err_t root_file_matches(const char *path, const uint8_t *bytes, size_t size, bool &matches)
+{
+    matches = false;
+    struct stat info = {};
+    if (stat(path, &info) != 0) return errno == ENOENT ? ESP_OK : ESP_FAIL;
+    if (!S_ISREG(info.st_mode) || info.st_size < 0 ||
+        static_cast<size_t>(info.st_size) != size) {
+        return ESP_OK;
+    }
+    FILE *file = fopen(path, "rb");
+    if (file == nullptr) return errno == ENOENT ? ESP_OK : ESP_FAIL;
+    uint8_t chunk[512];
+    size_t offset = 0;
+    bool equal = true;
+    while (offset < size) {
+        const size_t want = std::min(sizeof(chunk), size - offset);
+        if (fread(chunk, 1, want, file) != want || memcmp(chunk, bytes + offset, want) != 0) {
+            equal = false;
+            break;
+        }
+        offset += want;
+    }
+    if (equal && fgetc(file) != EOF) equal = false;
+    if (ferror(file)) equal = false;
+    fclose(file);
+    matches = equal;
+    return ESP_OK;
+}
+
+/**
+ * @brief 在 SD 锁内将根目录文件原子替换为指定字节。
+ * @note 先完整写入事务目录内的临时文件并同步；替换窗口依赖恢复标记在重启后重做。
+ */
+esp_err_t replace_root_file_locked(const char *name, const uint8_t *bytes, size_t size,
+                                   const char *before_replace_point,
+                                   const char *after_replace_point)
+{
+    char work[sizeof(kResetComponents) + sizeof(kResetWorkTempName) + 2];
+    esp_err_t err = reset_work_path(work, sizeof(work));
+    if (err != ESP_OK) return err;
+    err = write_file_synced(work, bytes, size);
+    if (err != ESP_OK) return err;
+
+    char root[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
+    err = root_frame_path(name, root, sizeof(root));
+    if (err != ESP_OK) {
+        unlink(work);
+        return err;
+    }
+    struct stat info = {};
+    if (stat(root, &info) == 0) {
+        if (!S_ISREG(info.st_mode)) {
+            unlink(work);
+            return ESP_ERR_NOT_ALLOWED;
+        }
+        if (LUMEN_STORAGE_FAIL_POINT("factory.component_replace_unlink")) {
+            unlink(work);
+            return ESP_FAIL;
+        }
+        if (unlink(root) != 0) {
+            const int unlink_errno = errno;
+            unlink(work);
+            if (unlink_errno != ENOENT) return ESP_FAIL;
+        }
+        LUMEN_STORAGE_FAULT_POINT("factory.component_after_unlink_root");
+    } else if (errno != ENOENT) {
+        unlink(work);
+        return ESP_FAIL;
+    }
+    LUMEN_STORAGE_FAULT_POINT(before_replace_point);
+    if (LUMEN_STORAGE_FAIL_POINT("factory.component_replace_move")) {
+        unlink(work);
+        return ESP_FAIL;
+    }
+    if (rename(work, root) != 0) {
+        unlink(work);
+        return errno == ENOSPC ? ESP_ERR_NO_MEM : ESP_FAIL;
+    }
+    LUMEN_STORAGE_FAULT_POINT(after_replace_point);
+    return ESP_OK;
 }
 
 struct ResetRootList {
     char (*photos)[BOARD_SD_FRAME_NAME_BYTES] = nullptr;
+    char (*components)[BOARD_SD_FRAME_NAME_BYTES] = nullptr;
     size_t photo_count = 0;
     size_t component_count = 0;
     size_t uncertain_count = 0;
@@ -590,6 +762,7 @@ struct ResetRootList {
 void free_reset_root_list(ResetRootList &list)
 {
     heap_caps_free(list.photos);
+    heap_caps_free(list.components);
     list = {};
 }
 
@@ -597,7 +770,7 @@ void free_reset_root_list(ResetRootList &list)
  * @brief 只读扫描根目录并分类；需要删除或移动时先收集名称，关闭目录后再改目录项。
  * @note 调用者持有 s_sd_mutex。目录遍历期间绝不重命名或删除，避免 FATFS 迭代失效。
  */
-esp_err_t scan_root_reset_locked(ResetRootList &list, bool collect_photos)
+esp_err_t scan_root_reset_locked(ResetRootList &list, bool collect_entries)
 {
     free_reset_root_list(list);
     for (int pass = 0; pass < 2; ++pass) {
@@ -636,6 +809,13 @@ esp_err_t scan_root_reset_locked(ResetRootList &list, bool collect_photos)
                 }
                 ++photos;
             } else if (scan.kind == lumenfolio::storage::ResetEntryKind::component) {
+                if (pass == 1) {
+                    if (components >= list.component_count) {
+                        err = ESP_FAIL;
+                        break;
+                    }
+                    strlcpy(list.components[components], name, BOARD_SD_FRAME_NAME_BYTES);
+                }
                 ++components;
             } else if (scan.kind == lumenfolio::storage::ResetEntryKind::uncertain) {
                 if (pass == 0 && uncertain < kResetLogNames) {
@@ -653,11 +833,26 @@ esp_err_t scan_root_reset_locked(ResetRootList &list, bool collect_photos)
             list.photo_count = photos;
             list.component_count = components;
             list.uncertain_count = uncertain;
-            if (!collect_photos || photos == 0) return ESP_OK;
-            if (photos > SIZE_MAX / sizeof(list.photos[0])) return ESP_ERR_NO_MEM;
-            list.photos = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
-                heap_caps_calloc(photos, sizeof(list.photos[0]), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-            if (list.photos == nullptr) return ESP_ERR_NO_MEM;
+            if (!collect_entries || (photos == 0 && components == 0)) return ESP_OK;
+            if (photos > SIZE_MAX / sizeof(list.photos[0]) ||
+                components > SIZE_MAX / sizeof(list.components[0])) {
+                return ESP_ERR_NO_MEM;
+            }
+            if (photos != 0) {
+                list.photos = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
+                    heap_caps_calloc(photos, sizeof(list.photos[0]),
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+                if (list.photos == nullptr) return ESP_ERR_NO_MEM;
+            }
+            if (components != 0) {
+                list.components = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
+                    heap_caps_calloc(components, sizeof(list.components[0]),
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+                if (list.components == nullptr) {
+                    free_reset_root_list(list);
+                    return ESP_ERR_NO_MEM;
+                }
+            }
         } else if (photos != list.photo_count || components != list.component_count ||
                    uncertain != list.uncertain_count) {
             free_reset_root_list(list);
@@ -723,6 +918,355 @@ esp_err_t rollback_staged_photos_locked()
     }
     if (err == ESP_OK && rmdir(kResetStaging) != 0 && errno != ENOENT) err = ESP_FAIL;
     return err;
+}
+
+const ResetCacheFile *reset_cache_by_backup_name(const char *name)
+{
+    if (name == nullptr) return nullptr;
+    for (const auto &entry : kResetCacheFiles) {
+        if (strcmp(entry.backup_name, name) == 0) return &entry;
+    }
+    return nullptr;
+}
+
+esp_err_t remove_weather_cache_locked()
+{
+    esp_err_t err = ESP_OK;
+    for (const auto &entry : kResetCacheFiles) {
+        if (unlink(entry.path) != 0 && errno != ENOENT) err = ESP_FAIL;
+    }
+    return err;
+}
+
+esp_err_t first_reset_directory_entry(const char *directory, char *name, size_t size, bool &found)
+{
+    found = false;
+    DIR *dir = opendir(directory);
+    if (dir == nullptr) return errno == ENOENT ? ESP_OK : ESP_FAIL;
+    for (;;) {
+        errno = 0;
+        const struct dirent *entry = readdir(dir);
+        if (entry == nullptr) {
+            const bool failed = errno != 0;
+            closedir(dir);
+            return failed ? ESP_FAIL : ESP_OK;
+        }
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+        if (strlen(entry->d_name) >= size) {
+            closedir(dir);
+            return ESP_ERR_INVALID_SIZE;
+        }
+        strlcpy(name, entry->d_name, size);
+        found = true;
+        closedir(dir);
+        return ESP_OK;
+    }
+}
+
+esp_err_t build_component_blank_from_path(const char *path, const char *name, uint8_t *&blank,
+                                          size_t &blank_size)
+{
+    blank = nullptr;
+    blank_size = 0;
+    uint8_t *source = nullptr;
+    size_t source_size = 0;
+    esp_err_t err = read_file_regular(path, source, source_size, kBlankComponentMaxBytes);
+    if (err != ESP_OK) return err;
+    auto *desired = static_cast<uint8_t *>(
+        heap_caps_malloc(kBlankComponentMaxBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (desired == nullptr) {
+        heap_caps_free(source);
+        return ESP_ERR_NO_MEM;
+    }
+    const bool built = build_blank_component(source, source_size, name, desired,
+                                             kBlankComponentMaxBytes, blank_size);
+    heap_caps_free(source);
+    if (!built || blank_size == 0) {
+        heap_caps_free(desired);
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    blank = desired;
+    return ESP_OK;
+}
+
+esp_err_t stage_component_locked(const char *name, bool keep_backup)
+{
+    char root[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
+    char backup[sizeof(kResetComponents) + BOARD_SD_FRAME_NAME_BYTES];
+    esp_err_t err = root_frame_path(name, root, sizeof(root));
+    if (err != ESP_OK) return err;
+    err = reset_component_path(name, backup, sizeof(backup));
+    if (err != ESP_OK) return err;
+
+    uint8_t *blank = nullptr;
+    size_t blank_size = 0;
+    err = build_component_blank_from_path(root, name, blank, blank_size);
+    if (err != ESP_OK) return err;
+    bool canonical = false;
+    err = root_file_matches(root, blank, blank_size, canonical);
+    if (err != ESP_OK) {
+        heap_caps_free(blank);
+        return err;
+    }
+    if (canonical) {
+        heap_caps_free(blank);
+        return ESP_OK;
+    }
+
+    err = prepare_reset_directory_locked(kResetComponents, true, false);
+    struct stat backup_info = {};
+    if (err == ESP_OK && (stat(backup, &backup_info) == 0 || errno != ENOENT)) {
+        err = ESP_ERR_NOT_ALLOWED;
+    }
+    char work[sizeof(kResetComponents) + sizeof(kResetWorkTempName) + 2];
+    if (err == ESP_OK) err = reset_work_path(work, sizeof(work));
+    if (err == ESP_OK) err = write_file_synced(work, blank, blank_size);
+    heap_caps_free(blank);
+    if (err != ESP_OK) return err;
+
+    LUMEN_STORAGE_FAULT_POINT("factory.component_stage_before_move");
+    if (LUMEN_STORAGE_FAIL_POINT("factory.component_stage_move")) {
+        unlink(work);
+        return ESP_FAIL;
+    }
+    if (rename(root, backup) != 0) {
+        const int rename_errno = errno;
+        unlink(work);
+        return rename_errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+    }
+    LUMEN_STORAGE_FAULT_POINT("factory.component_stage_after_move");
+
+    LUMEN_STORAGE_FAULT_POINT("factory.component_before_replace");
+    if (LUMEN_STORAGE_FAIL_POINT("factory.component_replace_move")) {
+        unlink(work);
+        return ESP_FAIL;
+    }
+    if (rename(work, root) != 0) {
+        unlink(work);
+        return ESP_FAIL;
+    }
+    LUMEN_STORAGE_FAULT_POINT("factory.component_after_replace");
+
+    bool verified = false;
+    uint8_t *expected = nullptr;
+    size_t expected_size = 0;
+    err = build_component_blank_from_path(backup, name, expected, expected_size);
+    if (err == ESP_OK) err = root_file_matches(root, expected, expected_size, verified);
+    heap_caps_free(expected);
+    if (err != ESP_OK || !verified) return err == ESP_OK ? ESP_ERR_INVALID_CRC : err;
+    if (!keep_backup) {
+        if (unlink(backup) != 0) return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+esp_err_t normalize_component_backup_locked(const char *name)
+{
+    char backup[sizeof(kResetComponents) + BOARD_SD_FRAME_NAME_BYTES];
+    esp_err_t err = reset_component_path(name, backup, sizeof(backup));
+    if (err != ESP_OK) return err;
+
+    uint8_t *blank = nullptr;
+    size_t blank_size = 0;
+    err = build_component_blank_from_path(backup, name, blank, blank_size);
+    if (err != ESP_OK) return err;
+    char root[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
+    err = root_frame_path(name, root, sizeof(root));
+    bool matches = false;
+    if (err == ESP_OK) err = root_file_matches(root, blank, blank_size, matches);
+    if (err == ESP_OK && !matches) {
+        err = replace_root_file_locked(name, blank, blank_size,
+                                       "factory.resume_component_before_replace",
+                                       "factory.resume_component_after_replace");
+    }
+    if (err == ESP_OK) {
+        matches = false;
+        err = root_file_matches(root, blank, blank_size, matches);
+        if (err == ESP_OK && !matches) err = ESP_ERR_INVALID_CRC;
+    }
+    heap_caps_free(blank);
+    if (err != ESP_OK) return err;
+    LUMEN_STORAGE_FAULT_POINT("factory.resume_component_before_backup_remove");
+    if (unlink(backup) != 0) return errno == ENOENT ? ESP_OK : ESP_FAIL;
+    LUMEN_STORAGE_FAULT_POINT("factory.resume_component_after_backup_remove");
+    return ESP_OK;
+}
+
+esp_err_t restore_component_backup_locked(const char *name)
+{
+    char backup[sizeof(kResetComponents) + BOARD_SD_FRAME_NAME_BYTES];
+    esp_err_t err = reset_component_path(name, backup, sizeof(backup));
+    if (err != ESP_OK) return err;
+    uint8_t *original = nullptr;
+    size_t original_size = 0;
+    err = read_file_regular(backup, original, original_size, kBlankComponentMaxBytes);
+    if (err != ESP_OK) return err;
+    char root[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
+    err = root_frame_path(name, root, sizeof(root));
+    bool matches = false;
+    if (err == ESP_OK) err = root_file_matches(root, original, original_size, matches);
+    if (err == ESP_OK && !matches) {
+        err = replace_root_file_locked(name, original, original_size,
+                                       "factory.rollback_component_before_replace",
+                                       "factory.rollback_component_after_replace");
+    }
+    if (err == ESP_OK) {
+        matches = false;
+        err = root_file_matches(root, original, original_size, matches);
+        if (err == ESP_OK && !matches) err = ESP_ERR_INVALID_CRC;
+    }
+    heap_caps_free(original);
+    if (err != ESP_OK) return err;
+    if (unlink(backup) != 0 && errno != ENOENT) return ESP_FAIL;
+    return ESP_OK;
+}
+
+esp_err_t restore_cache_backup_locked(const ResetCacheFile &cache)
+{
+    char backup[sizeof(kResetComponents) + 64];
+    const int written = snprintf(backup, sizeof(backup), "%s/%s", kResetComponents, cache.backup_name);
+    if (written < 0 || static_cast<size_t>(written) >= sizeof(backup)) return ESP_ERR_INVALID_SIZE;
+    struct stat info = {};
+    if (stat(cache.path, &info) == 0) {
+        if (!S_ISREG(info.st_mode)) return ESP_ERR_NOT_ALLOWED;
+        if (unlink(cache.path) != 0) return ESP_FAIL;
+    } else if (errno != ENOENT) {
+        return ESP_FAIL;
+    }
+    if (rename(backup, cache.path) != 0) return ESP_FAIL;
+    return ESP_OK;
+}
+
+esp_err_t rollback_component_transaction_locked()
+{
+    bool exists = false;
+    size_t entries = 0;
+    esp_err_t err = reset_directory_entries(kResetComponents, entries, exists);
+    if (err != ESP_OK || !exists) return err;
+    while (err == ESP_OK) {
+        char name[256] = {};
+        bool found = false;
+        err = first_reset_directory_entry(kResetComponents, name, sizeof(name), found);
+        if (err != ESP_OK || !found) break;
+        if (strcmp(name, kResetWorkTempName) == 0) {
+            char work[sizeof(kResetComponents) + sizeof(kResetWorkTempName) + 2];
+            err = reset_work_path(work, sizeof(work));
+            if (err == ESP_OK && unlink(work) != 0 && errno != ENOENT) err = ESP_FAIL;
+            continue;
+        }
+        if (const auto *cache = reset_cache_by_backup_name(name)) {
+            err = restore_cache_backup_locked(*cache);
+            continue;
+        }
+        if (has_bin_suffix(name)) {
+            char backup[sizeof(kResetComponents) + 256];
+            snprintf(backup, sizeof(backup), "%s/%s", kResetComponents, name);
+            ResetEntryScan scan;
+            err = classify_reset_path(backup, name, scan);
+            if (err == ESP_OK && scan.kind == lumenfolio::storage::ResetEntryKind::component) {
+                err = restore_component_backup_locked(name);
+                continue;
+            }
+        }
+        err = ESP_ERR_NOT_ALLOWED;
+    }
+    if (err == ESP_OK && rmdir(kResetComponents) != 0 && errno != ENOENT) err = ESP_FAIL;
+    return err;
+}
+
+esp_err_t finish_component_transaction_locked()
+{
+    bool exists = false;
+    size_t entries = 0;
+    esp_err_t err = reset_directory_entries(kResetComponents, entries, exists);
+    if (err != ESP_OK) return err;
+    while (err == ESP_OK && exists) {
+        char name[256] = {};
+        bool found = false;
+        err = first_reset_directory_entry(kResetComponents, name, sizeof(name), found);
+        if (err != ESP_OK || !found) break;
+        if (strcmp(name, kResetWorkTempName) == 0) {
+            char work[sizeof(kResetComponents) + sizeof(kResetWorkTempName) + 2];
+            err = reset_work_path(work, sizeof(work));
+            if (err == ESP_OK && unlink(work) != 0 && errno != ENOENT) err = ESP_FAIL;
+            continue;
+        }
+        if (reset_cache_by_backup_name(name) != nullptr) {
+            char backup[sizeof(kResetComponents) + 256];
+            snprintf(backup, sizeof(backup), "%s/%s", kResetComponents, name);
+            if (unlink(backup) != 0 && errno != ENOENT) err = ESP_FAIL;
+            continue;
+        }
+        if (has_bin_suffix(name)) {
+            char backup[sizeof(kResetComponents) + 256];
+            snprintf(backup, sizeof(backup), "%s/%s", kResetComponents, name);
+            ResetEntryScan scan;
+            err = classify_reset_path(backup, name, scan);
+            if (err == ESP_OK && scan.kind == lumenfolio::storage::ResetEntryKind::component) {
+                err = normalize_component_backup_locked(name);
+                continue;
+            }
+        }
+        err = ESP_ERR_NOT_ALLOWED;
+    }
+    if (err == ESP_OK && exists && rmdir(kResetComponents) != 0 && errno != ENOENT) err = ESP_FAIL;
+    if (err != ESP_OK) return err;
+
+    ResetRootList list;
+    err = scan_root_reset_locked(list, true);
+    if (err != ESP_OK) {
+        free_reset_root_list(list);
+        return err;
+    }
+    for (size_t index = 0; err == ESP_OK && index < list.component_count; ++index) {
+        if (!list.components || list.components[index][0] == '\0') {
+            err = ESP_FAIL;
+            break;
+        }
+        err = stage_component_locked(list.components[index], false);
+    }
+    free_reset_root_list(list);
+    if (err != ESP_OK) return err;
+    err = remove_weather_cache_locked();
+    if (err != ESP_OK) return err;
+    if (rmdir(kResetComponents) != 0 && errno != ENOENT) return ESP_FAIL;
+    LUMEN_STORAGE_FAULT_POINT("factory.resume_after_components");
+    return ESP_OK;
+}
+
+esp_err_t stage_reset_cache_locked()
+{
+    bool any = false;
+    for (const auto &entry : kResetCacheFiles) {
+        struct stat info = {};
+        if (stat(entry.path, &info) == 0) {
+            if (!S_ISREG(info.st_mode)) return ESP_ERR_NOT_ALLOWED;
+            any = true;
+        } else if (errno != ENOENT) {
+            return ESP_FAIL;
+        }
+    }
+    if (!any) return ESP_OK;
+    esp_err_t err = prepare_reset_directory_locked(kResetComponents, true, false);
+    if (err != ESP_OK) return err;
+    for (const auto &entry : kResetCacheFiles) {
+        struct stat info = {};
+        if (stat(entry.path, &info) != 0) {
+            if (errno == ENOENT) continue;
+            return ESP_FAIL;
+        }
+        char backup[sizeof(kResetComponents) + 64];
+        const int written = snprintf(backup, sizeof(backup), "%s/%s", kResetComponents,
+                                     entry.backup_name);
+        if (written < 0 || static_cast<size_t>(written) >= sizeof(backup)) return ESP_ERR_INVALID_SIZE;
+        struct stat backup_info = {};
+        if (stat(backup, &backup_info) == 0 || errno != ENOENT) return ESP_ERR_NOT_ALLOWED;
+        LUMEN_STORAGE_FAULT_POINT("factory.cache_before_move");
+        if (LUMEN_STORAGE_FAIL_POINT("factory.cache_move")) return ESP_FAIL;
+        if (rename(entry.path, backup) != 0) return ESP_FAIL;
+        LUMEN_STORAGE_FAULT_POINT("factory.cache_after_move");
+    }
+    return remove_weather_cache_locked();
 }
 
 }  // namespace
@@ -1839,6 +2383,76 @@ size_t board_sd_widget(const char *name, uint8_t *data)
     return size;
 }
 
+bool board_sd_is_component_frame(const char *name)
+{
+    if (!is_frame_name(name)) return false;
+    std::lock_guard lock(s_sd_mutex);
+    if (s_card == nullptr) return false;
+    char path[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
+    snprintf(path, sizeof(path), "%s/%s", BOARD_SD_MOUNT_POINT, name);
+    ResetEntryScan scan;
+    return classify_reset_path(path, name, scan) == ESP_OK &&
+           scan.kind == lumenfolio::storage::ResetEntryKind::component;
+}
+
+esp_err_t board_sd_weather_status(board_sd_weather_state &state)
+{
+    state = board_sd_weather_state::unavailable;
+    std::lock_guard lock(s_sd_mutex);
+    if (s_card == nullptr) return ESP_ERR_INVALID_STATE;
+    constexpr char path[] = BOARD_SD_MOUNT_POINT "/weather.bin";
+    struct stat info = {};
+    if (stat(path, &info) != 0) {
+        if (errno == ENOENT) {
+            state = board_sd_weather_state::absent;
+            return ESP_OK;
+        }
+        state = board_sd_weather_state::invalid;
+        return ESP_OK;
+    }
+    if (!S_ISREG(info.st_mode) || info.st_size < static_cast<off_t>(EPD_FRAME_RAW_HEADER_BYTES)) {
+        state = board_sd_weather_state::invalid;
+        return ESP_OK;
+    }
+    size_t frame_bytes = 0;
+    FILE *file = open_browse_frame("weather.bin", frame_bytes);
+    if (file == nullptr) {
+        state = board_sd_weather_state::invalid;
+        return ESP_OK;
+    }
+    bool blank = frame_bytes == kBlankEpdFrameBytes &&
+                 static_cast<size_t>(info.st_size) == frame_bytes;
+    if (blank) {
+        uint8_t header[EPD_FRAME_RAW_HEADER_BYTES] = {};
+        blank = fread(header, 1, sizeof(header), file) == sizeof(header);
+        epd_frame_info_t parsed = {};
+        blank = blank && epd_frame_parse_header(header, sizeof(header), &parsed) == ESP_OK &&
+                !parsed.compressed && parsed.frame_bytes == frame_bytes;
+        uint8_t chunk[512];
+        while (blank) {
+            const size_t read = fread(chunk, 1, sizeof(chunk), file);
+            if (read == 0) break;
+            for (size_t index = 0; index < read; ++index) {
+                if (chunk[index] != 0x11) {
+                    blank = false;
+                    break;
+                }
+            }
+        }
+        if (ferror(file)) blank = false;
+    }
+    fclose(file);
+    state = blank ? board_sd_weather_state::blank : board_sd_weather_state::valid;
+    return ESP_OK;
+}
+
+esp_err_t board_sd_remove_weather_cache()
+{
+    std::lock_guard lock(s_sd_mutex);
+    if (s_card == nullptr) return ESP_ERR_INVALID_STATE;
+    return remove_weather_cache_locked();
+}
+
 void board_sd_browse_close()
 {
     std::lock_guard lock(s_sd_mutex);
@@ -2158,6 +2772,14 @@ esp_err_t board_sd_reset_preflight(board_sd_reset_counts &counts, board_sd_card_
         ESP_LOGW(kTag, "恢复出厂暂存目录非空，先不删除任何文件");
         return ESP_ERR_NOT_ALLOWED;
     }
+    bool components_exists = false;
+    size_t component_entries = 0;
+    err = reset_directory_entries(kResetComponents, component_entries, components_exists);
+    if (err != ESP_OK) return err;
+    if (components_exists && component_entries != 0) {
+        ESP_LOGW(kTag, "恢复出厂组件暂存目录非空，先不修改任何文件");
+        return ESP_ERR_NOT_ALLOWED;
+    }
     ResetRootList list;
     err = scan_root_reset_locked(list, false);
     counts.photos = list.photo_count;
@@ -2231,6 +2853,61 @@ esp_err_t board_sd_reset_rollback_photos(const board_sd_card_id &card)
     if (s_card == nullptr) return ESP_ERR_INVALID_STATE;
     if (!card_matches_locked(card)) return ESP_ERR_INVALID_STATE;
     return rollback_staged_photos_locked();
+}
+
+esp_err_t board_sd_reset_stage_components(const board_sd_card_id &card, board_sd_reset_counts &counts)
+{
+    counts = {};
+    std::lock_guard lock(s_sd_mutex);
+    if (s_card == nullptr) return ESP_ERR_INVALID_STATE;
+    if (!card_matches_locked(card)) {
+        ESP_LOGE(kTag, "恢复出厂组件暂存时 SD 卡身份已变化，拒绝修改");
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t err = prepare_reset_directory_locked(kResetComponents, false, true);
+    if (err != ESP_OK) return err;
+    ResetRootList list;
+    err = scan_root_reset_locked(list, true);
+    counts.photos = list.photo_count;
+    counts.components = list.component_count;
+    counts.uncertain = list.uncertain_count;
+    for (size_t index = 0; err == ESP_OK && index < list.component_count; ++index) {
+        if (list.components == nullptr || list.components[index][0] == '\0') {
+            err = ESP_FAIL;
+            break;
+        }
+        err = stage_component_locked(list.components[index], true);
+        if (err != ESP_OK) {
+            ESP_LOGE(kTag, "恢复出厂组件空白化失败：%s（%s）", list.components[index],
+                     esp_err_to_name(err));
+        }
+    }
+    free_reset_root_list(list);
+    if (err == ESP_OK) err = stage_reset_cache_locked();
+    return err;
+}
+
+esp_err_t board_sd_reset_rollback_components(const board_sd_card_id &card)
+{
+    std::lock_guard lock(s_sd_mutex);
+    if (s_card == nullptr) return ESP_ERR_INVALID_STATE;
+    if (!card_matches_locked(card)) return ESP_ERR_INVALID_STATE;
+    return rollback_component_transaction_locked();
+}
+
+esp_err_t board_sd_reset_finish_components(const board_sd_card_id &card)
+{
+    std::lock_guard lock(s_sd_mutex);
+    if (s_card == nullptr) return ESP_ERR_INVALID_STATE;
+    if (!card_matches_locked(card)) {
+        ESP_LOGW(kTag, "恢复出厂组件事务属于另一张 SD 卡，拒绝清理当前卡");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (rename_journal_slots_present_locked()) {
+        ESP_LOGW(kTag, "重命名日志尚未恢复，拒绝继续恢复出厂组件");
+        return ESP_ERR_NOT_ALLOWED;
+    }
+    return finish_component_transaction_locked();
 }
 
 esp_err_t board_sd_reset_finish_photos(const board_sd_card_id &card, board_sd_reset_counts &counts)

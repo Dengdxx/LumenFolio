@@ -606,9 +606,21 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = 
 
     if (multipart) drain_request(request, request->content_len - prefix_bytes - frame_bytes - extra_drained);
 
-    const uint32_t id = app_post_transfer_display(display_cmd::pick_sd, sd_name);
-    char body[32];
-    snprintf(body, sizeof(body), "{\"id\":%" PRIu32 "}", id);
+    const bool component = widget || widget_filename_kind(sd_name) != WidgetKind::none;
+    if (component) {
+        const esp_err_t register_err = playlist_register_widget(sd_name);
+        if (register_err != ESP_OK) {
+            ESP_LOGE("frame-rx", "组件已保存但登记失败：%s（%s）", sd_name,
+                     esp_err_to_name(register_err));
+            return send_text(request, "500 Internal Server Error",
+                             "组件已保存，但轮播登记失败，请重试\n");
+        }
+    }
+    const bool visible = playlist_frame_visible(sd_name);
+    const uint32_t id = visible ? app_post_transfer_display(display_cmd::pick_sd, sd_name) : 0;
+    char body[64];
+    snprintf(body, sizeof(body), "{\"id\":%" PRIu32 ",\"queued\":%s}", id,
+             visible ? "true" : "false");
     httpd_resp_set_status(request, "202 Accepted");
     httpd_resp_set_type(request, "application/json");
     return httpd_resp_sendstr(request, body);
@@ -625,6 +637,9 @@ esp_err_t handle_widget(httpd_req_t *request)
     }
     const FrameTransfer transfer;
     if (app_storage_maintenance_active()) return send_maintenance_busy(request);
+    if (!playlist_frame_visible(id)) {
+        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "组件不存在或未启用");
+    }
     auto *data = static_cast<uint8_t *>(heap_caps_malloc(kWidgetLimit + 1, MALLOC_CAP_SPIRAM));
     if (!data) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
     const size_t size = board_sd_widget(id, data);
@@ -867,6 +882,9 @@ esp_err_t handle_frame_download(httpd_req_t *request)
     }
     const FrameTransfer transfer;
     if (app_storage_maintenance_active()) return send_maintenance_busy(request);
+    if (!playlist_frame_visible(id)) {
+        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "画面不存在或未启用");
+    }
     size_t frame_bytes;
     esp_err_t err = board_sd_browse_open(id, frame_bytes);
     if (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_ARG) {
@@ -911,6 +929,10 @@ void send_thumbnail(const thumbnail_request &job)
     const FrameTransfer transfer;
     const TransferLight transfer_light(job.light);
     const int64_t t0 = esp_timer_get_time();
+    if (!playlist_frame_visible(job.id)) {
+        httpd_resp_send_err(job.http, HTTPD_404_NOT_FOUND, "画面不存在或未启用");
+        return;
+    }
 
     if (job.scale == 2 && job.format == thumb_format::lth2 && board_sd_can_embed_thumb(job.id)) {
         auto *cached = static_cast<uint8_t *>(heap_caps_malloc(kBoardSdThumbMaxBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -1054,6 +1076,9 @@ esp_err_t handle_frame_thumbnail(httpd_req_t *request)
     strcpy(job.id, id);
     const FrameTransfer transfer;
     if (app_storage_maintenance_active()) return send_maintenance_busy(request);
+    if (!playlist_frame_visible(id)) {
+        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "画面不存在或未启用");
+    }
     if (!start_thumbnail_task()) {
         httpd_resp_set_status(request, "503 Service Unavailable");
         return httpd_resp_sendstr(request, "缩略图任务暂不可用\n");
@@ -1082,6 +1107,9 @@ esp_err_t handle_frame_display(httpd_req_t *request)
     }
     const FrameTransfer transfer;
     if (app_storage_maintenance_active()) return send_maintenance_busy(request);
+    if (!playlist_frame_visible(id)) {
+        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "画面不存在或未启用");
+    }
     size_t bytes;
     const esp_err_t err = board_sd_browse_open(id, bytes);
     if (err == ESP_OK) board_sd_browse_close();

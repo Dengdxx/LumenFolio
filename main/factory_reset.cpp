@@ -40,7 +40,6 @@ constexpr uint16_t kScreenMarkerVersion = 1;
 constexpr uint8_t kMaxScreenAttempts = 3;
 constexpr char kWifiNamespace[] = "wifi";
 constexpr char kBleNamespace[] = "nimble_bond";
-constexpr char kWeatherNamespace[] = "qweather";
 constexpr char kPowerNamespace[] = "power";
 constexpr char kWifiDriverNamespace[] = "nvs.net80211";
 
@@ -234,7 +233,6 @@ esp_err_t capture_backup(Backup &backup, bool preserve_power_screen)
     memset(&backup, 0, sizeof(backup));
     esp_err_t err = capture_namespace(backup, kWifiNamespace, preserve_power_screen);
     if (err == ESP_OK) err = capture_namespace(backup, kBleNamespace, preserve_power_screen);
-    if (err == ESP_OK) err = capture_namespace(backup, kWeatherNamespace, preserve_power_screen);
     if (err == ESP_OK) err = capture_namespace(backup, kPowerNamespace, preserve_power_screen);
     if (err == ESP_OK) err = capture_namespace(backup, kWifiDriverNamespace, preserve_power_screen);
     if (err != ESP_OK) clear_backup(backup);
@@ -373,11 +371,8 @@ esp_err_t erase_matching_namespace(const char *namespace_name, bool preserve_pow
 esp_err_t erase_user_settings(bool preserve_power_screen)
 {
     static constexpr const char *kWifiKeys[] = {"ssid", "password", "standby"};
-    static constexpr const char *kWeatherKeys[] = {"jwt"};
     esp_err_t err = erase_known_keys(kWifiNamespace, kWifiKeys, sizeof(kWifiKeys) / sizeof(kWifiKeys[0]));
     if (err == ESP_OK) err = erase_matching_namespace(kBleNamespace, false);
-    if (err == ESP_OK) err = erase_known_keys(kWeatherNamespace, kWeatherKeys,
-                                              sizeof(kWeatherKeys) / sizeof(kWeatherKeys[0]));
     if (err == ESP_OK) err = erase_power_restore_state(preserve_power_screen);
     if (err == ESP_OK) err = erase_matching_namespace(kWifiDriverNamespace, false);
     return err;
@@ -403,7 +398,6 @@ bool restore_backup(const Backup &backup)
 {
     esp_err_t err = restore_entries(backup, kWifiNamespace);
     if (err == ESP_OK) err = restore_entries(backup, kBleNamespace);
-    if (err == ESP_OK) err = restore_entries(backup, kWeatherNamespace);
     if (err == ESP_OK) err = restore_entries(backup, kPowerNamespace);
     if (err == ESP_OK) err = restore_entries(backup, kWifiDriverNamespace);
     return err == ESP_OK;
@@ -693,6 +687,17 @@ esp_err_t apply_factory_reset(bool preserve_power_screen, ResetApplyResult &resu
     bool nvs_touched = false;
     bool playlist_touched = false;
     err = board_sd_reset_stage_photos(card, result.counts);
+    if (err == ESP_OK) {
+        const board_sd_reset_counts photo_counts = result.counts;
+        board_sd_reset_counts component_counts = {};
+        err = board_sd_reset_stage_components(card, component_counts);
+        if (err == ESP_OK) {
+            result.counts.photos = photo_counts.photos;
+            result.counts.deleted = photo_counts.deleted;
+            result.counts.components = component_counts.components;
+            result.counts.uncertain = component_counts.uncertain;
+        }
+    }
     if (err == ESP_OK) LUMEN_STORAGE_FAULT_POINT("factory.after_stage");
     if (err == ESP_OK) {
         nvs_touched = true;
@@ -730,6 +735,11 @@ esp_err_t apply_factory_reset(bool preserve_power_screen, ResetApplyResult &resu
             rollback_ok = false;
         }
         board_wifi_load_config();
+    }
+    const esp_err_t component_rollback = board_sd_reset_rollback_components(card);
+    if (component_rollback != ESP_OK) {
+        ESP_LOGE(kTag, "回滚组件暂存失败：%s", esp_err_to_name(component_rollback));
+        rollback_ok = false;
     }
     const esp_err_t stage_rollback = board_sd_reset_rollback_photos(card);
     if (stage_rollback != ESP_OK) {
@@ -910,6 +920,7 @@ bool factory_reset_resume_sd(bool preserve_power_screen)
     esp_err_t err = erase_user_settings(preserve_power_screen);
     if (err == ESP_OK) board_wifi_load_config();
     board_sd_reset_counts counts = {};
+    if (err == ESP_OK) err = board_sd_reset_finish_components(card);
     if (err == ESP_OK) err = board_sd_reset_finish_photos(card, counts);
     if (err == ESP_OK) LUMEN_STORAGE_FAULT_POINT("factory.resume_after_sd");
     PlaylistFactoryResetPlan playlist_plan = {};

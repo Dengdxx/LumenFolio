@@ -42,16 +42,16 @@ ResetEntryKind classify_reset_entry(const char *name, bool regular, bool frame_v
 
 /**
  * @brief 判断一个 NVS 键是否属于恢复出厂设置应清除的用户设置。
- * @note 仅清除 Wi-Fi 凭据/待机、天气服务凭据、NimBLE 配对对象键、显示恢复状态和用户
- *       STA 副本；BLE local_irk_*、power/chg_drop_mv 校准及其他未知键必须保留。
+ * @note 清除 Wi-Fi 凭据/待机、NimBLE 配对对象键、显示恢复状态和用户 STA 副本；
+ *       天气凭据、BLE local_irk_*、power/chg_drop_mv 校准及其他未知键必须保留。
  */
 bool reset_nvs_entry(const char *namespace_name, const char *key, bool preserve_power_screen);
 
 /**
  * @brief 在已有 JSON 上只重置设置字段，保留未知顶层与 weather 扩展字段。
  * @return 新分配的紧凑 JSON；失败返回 nullptr。调用方用 free_playlist_reset_json() 释放。
- * @note 清空 `order` 与 `photos` 中的全部轮播排序和逐张规则，
- *       将天气展示选项恢复为 WeatherOptions 默认值。
+ * @note 清空 `order` 与 `photos` 中的全部轮播排序和逐张规则,
+ *       天气保留凭据但清除经纬度与位置确认，使地点保持未配置。
  */
 char *build_playlist_reset_json(const char *existing, size_t existing_size, size_t &output_size);
 void free_playlist_reset_json(char *json);

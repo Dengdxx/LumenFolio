@@ -275,6 +275,21 @@ int board_sd_scan_frames(char (*names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_fram
 
 /** @brief 读出组件单文件尾部，调用者提供 kWidgetLimit + 1 字节，失败返回零。 */
 size_t board_sd_widget(const char *name, uint8_t *data);
+/** @brief 判断根目录文件是否按内容或保留名称属于天气/LFW 组件。 */
+bool board_sd_is_component_frame(const char *name);
+
+/** @brief weather.bin 的只读运行状态。 */
+enum class board_sd_weather_state : uint8_t {
+    unavailable,
+    absent,
+    valid,
+    blank,
+    invalid,
+};
+/** @brief 只读识别缺失、合法非空、规范空白或损坏的 weather.bin。 */
+esp_err_t board_sd_weather_status(board_sd_weather_state &state);
+/** @brief 清除 weather.cache 与其 .tmp/.bak、根目录天气临时/备份文件。 */
+esp_err_t board_sd_remove_weather_cache();
 
 inline constexpr size_t kBoardSdThumbHeaderBytes = 260;
 inline constexpr size_t kBoardSdThumbFooterBytes = 8;
@@ -317,6 +332,17 @@ esp_err_t board_sd_reset_stage_photos(const board_sd_card_id &card, board_sd_res
 
 /** @brief 在 card 仍匹配时回滚尚未提交的普通照片暂存移动；无法确认的文件保持原样。 */
 esp_err_t board_sd_reset_rollback_photos(const board_sd_card_id &card);
+
+/**
+ * @brief 暂存组件与天气缓存原稿，并原子生成规范空白模板。
+ * @note 原稿保留在内部组件事务目录直到重启收尾或普通失败回滚完成；缓存路径在提交方向
+ *       立即移出，未知、损坏或无法重建的文件不移动。
+ */
+esp_err_t board_sd_reset_stage_components(const board_sd_card_id &card, board_sd_reset_counts &counts);
+/** @brief 普通失败时精确恢复已暂存的组件与缓存原稿。 */
+esp_err_t board_sd_reset_rollback_components(const board_sd_card_id &card);
+/** @brief 重启后完成组件空模板重建、清理原稿与天气缓存；可重复执行。 */
+esp_err_t board_sd_reset_finish_components(const board_sd_card_id &card);
 
 /**
  * @brief 重启后完成恢复出厂：删除根目录和暂存区的普通照片，保留组件与未知文件。

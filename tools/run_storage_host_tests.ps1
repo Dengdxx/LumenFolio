@@ -78,10 +78,12 @@ if (-not $SkipBuild) {
 
     $policyArgs = @(
         "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror",
-        "-I", "main", "-I", "managed_components/espressif__cjson/cJSON",
+        "-I", "main", "-I", "components/epd_frame/include", "-I", "tools/host_storage/include",
+        "-I", "managed_components/espressif__cjson/cJSON",
         "-include", "tools/host_storage/compat.h",
         "tools/test_storage_policy.cpp", "main/storage_name.cpp",
-        "main/storage_reset_policy.cpp", $cjsonObject,
+        "main/storage_reset_policy.cpp", "main/widget_format.cpp",
+        "main/template_payload.cpp", "main/weather_policy.cpp", $cjsonObject,
         "-static", "-o", $policyExe
     )
     Invoke-Logged -FilePath $gxx -Arguments $policyArgs -LogPath $buildLog -Append
@@ -95,8 +97,9 @@ if (-not $SkipBuild) {
         "-include", "tools/host_storage/default_mount.h",
         "tools/test_storage_host.cpp", "main/board_sd.cpp", "main/playlist.cpp",
         "main/display_reference.cpp", "main/embedded_frame.cpp", "main/reset_marker.cpp",
-        "main/storage_name.cpp",
-        "main/storage_reset_policy.cpp", "tools/host_storage/shim.cpp",
+        "main/storage_name.cpp", "main/storage_reset_policy.cpp",
+        "main/widget.cpp", "main/widget_format.cpp", "main/template_payload.cpp",
+        "main/weather_policy.cpp", "tools/host_storage/shim.cpp",
         "tools/host_storage/host_fs.cpp", $cjsonObject,
         "-static", "-o", $hostExe
     )

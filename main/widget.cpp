@@ -10,19 +10,6 @@
 #include "esp_heap_caps.h"
 
 namespace {
-/** @brief 文件名与内容类型绑定，实例标识使用小程序创建时的毫秒时间戳。 */
-const char *kind(const char *name)
-{
-    if (!strcmp(name, "LF-calendar.bin")) return "calendar";
-    for (const char *type : {"memo", "countdown"}) {
-        const size_t length = strlen(type);
-        if (strncmp(name, "LF-", 3) || strncmp(name + 3, type, length)) continue;
-        const char *id = name + 3 + length;
-        if (*id == '-' && strspn(id + 1, "0123456789") == 13 && !strcmp(id + 14, ".bin")) return type;
-    }
-    return nullptr;
-}
-
 /** @brief 坐标与小程序模板保持一致。所有区域按偶数像素对齐，每字节存两个墨水色码。 */
 struct Sheet {
     uint8_t *pixels;
@@ -140,7 +127,11 @@ struct Sheet {
     {
         const time_t seconds = time_t(today) * 86400;
         tm date = {};
+#ifdef _WIN32
+        gmtime_s(&date, &seconds);
+#else
         gmtime_r(&seconds, &date);
+#endif
         box(290, 190, 460, 176, 1);
         number(date.tm_year + 1900, 290, 190, 108, 0);
         box(835, 205, 336, 224, 1);
@@ -178,7 +169,11 @@ struct Sheet {
 
         const time_t seconds = time_t(today) * 86400;
         tm date = {};
+#ifdef _WIN32
+        gmtime_s(&date, &seconds);
+#else
         gmtime_r(&seconds, &date);
+#endif
         box(290, 190, 460, 176, 1);
         number(date.tm_year + 1900, 290, 190, 108, 0);
         box(835, 205, 336, 224, 1);
@@ -302,24 +297,6 @@ struct Sheet {
 };
 }  // namespace
 
-size_t widget_json_offset(const uint8_t *data, size_t size)
-{
-    if (!data || size <= kWidgetPrefix || size > kWidgetLimit) return 0;
-    if (!memcmp(data, "LFW1", 4)) return kWidgetPrefix;
-    if (!memcmp(data, "LFW3", 4)) {
-        return (size > kAnnivPrefixBytes && size - kAnnivPrefixBytes <= 4096) ? kAnnivPrefixBytes : 0;
-    }
-    if (!memcmp(data, "LFW2", 4)) {
-        if (size <= kCalHeaderBytes) return 0;
-        const uint8_t *hdr = data + kWidgetPrefix + kCalAtlasBytes + kCalQuotesBytes;
-        const size_t day_count = size_t(hdr[2]) | (size_t(hdr[3]) << 8);
-        if (!day_count || day_count > kCalMaxDays) return 0;
-        const size_t offset = kCalHeaderBytes + day_count * kCalDayBytes;
-        return (size > offset && size - offset <= 4096) ? offset : 0;
-    }
-    return 0;
-}
-
 int widget_day()
 {
     const time_t now = time(nullptr);
@@ -328,40 +305,26 @@ int widget_day()
 
 bool widget_dynamic(const char *name)
 {
-    const char *type = kind(name);
-    return type && strcmp(type, "memo");
+    const WidgetKind type = widget_filename_kind(name);
+    return type == WidgetKind::calendar || type == WidgetKind::countdown;
 }
 
 bool widget_valid(const char *name, const uint8_t *data, size_t size)
 {
-    const char *type = kind(name);
-    const size_t offset = widget_json_offset(data, size);
-    if (!type || !offset) return false;
-    if (!memcmp(data, "LFW2", 4)) {
-        if (strcmp(type, "calendar")) return false;
-        const uint8_t *hdr = data + kWidgetPrefix + kCalAtlasBytes + kCalQuotesBytes;
-        const int start_day = int(hdr[0]) | (int(hdr[1]) << 8);
-        if (start_day < 20089 || start_day >= 47482) return false;
-    } else if (!memcmp(data, "LFW3", 4) && strcmp(type, "countdown")) {
+    const WidgetKind filename_kind = widget_filename_kind(name);
+    WidgetPayloadInfo info;
+    if (filename_kind == WidgetKind::none || !widget_payload_inspect(data, size, &info) ||
+        info.kind != filename_kind) {
         return false;
     }
-    const char *json = reinterpret_cast<const char *>(data + offset);
-    const char *end = nullptr;
-    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(
-        cJSON_ParseWithLengthOpts(json, size - offset, &end, false), cJSON_Delete);
-    if (!root || end != reinterpret_cast<const char *>(data + size)) return false;
-    auto get = [&](const char *key) { return cJSON_GetObjectItemCaseSensitive(root.get(), key); };
-    if (!cJSON_IsString(get("kind")) || strcmp(get("kind")->valuestring, type) ||
-        !cJSON_IsString(get("title")) || !cJSON_IsString(get("body"))) return false;
-    if (strcmp(type, "countdown")) return true;
-    const auto *target = get("target");
-    return cJSON_IsNumber(target) && target->valueint == target->valuedouble &&
-           target->valueint >= 0 && target->valueint <= 47481;
+    if (info.version == 2 && filename_kind != WidgetKind::calendar) return false;
+    if (info.version == 3 && filename_kind != WidgetKind::countdown) return false;
+    return true;
 }
 
 size_t widget_read(FILE *file, const char *name, uint8_t *data)
 {
-    if (!kind(name) || fseek(file, EPD_FRAME_MAX_BYTES, SEEK_SET)) return 0;
+    if (widget_filename_kind(name) == WidgetKind::none || fseek(file, EPD_FRAME_MAX_BYTES, SEEK_SET)) return 0;
     const size_t size = fread(data, 1, kWidgetLimit + 1, file);
     return !ferror(file) && widget_valid(name, data, size) ? size : 0;
 }

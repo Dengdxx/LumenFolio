@@ -3,6 +3,7 @@
 #include <ctime>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -63,36 +64,98 @@ bool valid_rule(const cJSON *obj, bool inherit)
            minutes->valueint <= 1440;
 }
 
-bool valid_weather(const cJSON *value)
+bool valid_hours(const cJSON *value)
 {
-    auto *h = field(value, "hours");
-    auto *lat = field(value, "latitude");
-    auto *lon = field(value, "longitude");
-    return valid_rule(value, true) && cJSON_IsNumber(h) &&
-           (h->valuedouble == 6 || h->valuedouble == 12 || h->valuedouble == 24) &&
-           cJSON_IsNumber(lat) && lat->valuedouble >= -90 && lat->valuedouble <= 90 &&
-           cJSON_IsNumber(lon) && lon->valuedouble >= -180 && lon->valuedouble <= 180;
+    return cJSON_IsNumber(value) && (value->valuedouble == 6 || value->valuedouble == 12 ||
+                                     value->valuedouble == 24);
 }
 
-WeatherOptions weather_options()
+cJSON *find_key_ci(const cJSON *object, const char *name)
 {
-    auto *w = field(config.get(), "weather");
-    if (!valid_weather(w)) return {};
-    return {bool(cJSON_IsTrue(field(w, "enabled"))), field(w, "minutes")->valueint,
-            field(w, "hours")->valueint, field(w, "latitude")->valuedouble, field(w, "longitude")->valuedouble};
-}
-
-PhotoRule rule_for(const char *name)
-{
-    auto *rule = cJSON_GetObjectItem(field(config.get(), "photos"), name);
-    if (!valid_rule(rule, true)) {
-        if (strcasecmp(name, kWeatherFile) == 0) {
-            const auto w = weather_options();
-            return {w.enabled, w.minutes};
+    if (!cJSON_IsObject(object) || name == nullptr) return nullptr;
+    for (cJSON *item = object->child; item != nullptr; item = item->next) {
+        if (item->string != nullptr && lumenfolio::storage::same_name(item->string, name)) {
+            return item;
         }
-        return {true, 0};
     }
-    return {bool(cJSON_IsTrue(field(rule, "enabled"))), field(rule, "minutes")->valueint};
+    return nullptr;
+}
+
+bool explicit_rule_locked(const char *name, PhotoRule &rule)
+{
+    const cJSON *entry = find_key_ci(field(config.get(), "photos"), name);
+    if (!valid_rule(entry, true)) return false;
+    rule = {bool(cJSON_IsTrue(field(entry, "enabled"))), field(entry, "minutes")->valueint};
+    return true;
+}
+
+WeatherOptions weather_options_locked()
+{
+    WeatherOptions options;
+    cJSON *weather = field(config.get(), "weather");
+    if (!cJSON_IsObject(weather)) return options;
+    options.enabled = cJSON_IsTrue(field(weather, "enabled"));
+    const cJSON *minutes = field(weather, "minutes");
+    if (cJSON_IsNumber(minutes) && minutes->valuedouble == minutes->valueint &&
+        minutes->valueint >= 0 && minutes->valueint <= 1440) {
+        options.minutes = minutes->valueint;
+    }
+    const cJSON *hours = field(weather, "hours");
+    if (valid_hours(hours)) options.hours = hours->valueint;
+    const cJSON *latitude = field(weather, "latitude");
+    const cJSON *longitude = field(weather, "longitude");
+    options.location_configured = cJSON_IsTrue(field(weather, "location_configured")) &&
+                                  cJSON_IsNumber(latitude) && cJSON_IsNumber(longitude);
+    if (options.location_configured) {
+        options.latitude = latitude->valuedouble;
+        options.longitude = longitude->valuedouble;
+        if (!weather_location_valid(options)) {
+            options.location_configured = false;
+            options.latitude = 0.0;
+            options.longitude = 0.0;
+        }
+    }
+    return options;
+}
+
+bool is_component_frame_locked(const char *name)
+{
+    if (name == nullptr) return false;
+    if (lumenfolio::storage::same_name(name, kWeatherFile)) return true;
+    if (widget_filename_kind(name) != WidgetKind::none) return true;
+    return board_sd_is_component_frame(name);
+}
+
+bool weather_visible_locked()
+{
+    PhotoRule rule = {};
+    if (!explicit_rule_locked(kWeatherFile, rule) || !rule.enabled) return false;
+    const WeatherOptions options = weather_options_locked();
+    return options.enabled && weather_location_valid(options) && weather_configured();
+}
+
+bool component_visible_locked(const char *name)
+{
+    if (name == nullptr) return false;
+    if (lumenfolio::storage::same_name(name, kWeatherFile)) return weather_visible_locked();
+    if (widget_filename_kind(name) == WidgetKind::none) {
+        return !lumenfolio::storage::system_component_name(name) && !board_sd_is_component_frame(name);
+    }
+    PhotoRule rule = {};
+    if (!explicit_rule_locked(name, rule) || !rule.enabled) return false;
+    std::unique_ptr<uint8_t, decltype(&free)> tail(
+        static_cast<uint8_t *>(heap_caps_malloc(kWidgetLimit + 1, MALLOC_CAP_SPIRAM)), free);
+    if (!tail) return false;
+    const size_t size = board_sd_widget(name, tail.get());
+    return size && widget_payload_has_user_data(tail.get(), size);
+}
+
+PhotoRule rule_for_locked(const char *name)
+{
+    PhotoRule rule = {};
+    if (explicit_rule_locked(name, rule)) return rule;
+    if (is_component_frame_locked(name)) return {false, 0};
+    return {true, 0};
 }
 
 bool valid_order_name(const char *name)
@@ -132,6 +195,10 @@ int build_ordered_frames(char (*out_names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_
         return -1;
     }
 
+    for (int i = 0; i < n; ++i) {
+        if (!component_visible_locked(scanned[i])) used[i] = 1;
+    }
+
     int out_count = 0;
     const cJSON *order = field(config.get(), "order");
     if (cJSON_IsArray(order)) {
@@ -164,17 +231,37 @@ int build_ordered_frames(char (*out_names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_
     return out_count;
 }
 
+bool any_playable_locked()
+{
+    const bool photos_on = cJSON_IsTrue(field(config.get(), "enabled"));
+    if (!photos_on) return weather_visible_locked();
+    auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(heap_caps_malloc(
+        sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * kMaxOrderedFrames,
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!names) return false;
+    const int count = build_ordered_frames(names, nullptr, kMaxOrderedFrames, nullptr, nullptr, false);
+    bool found = false;
+    for (int index = 0; index < count; ++index) {
+        if (rule_for_locked(names[index]).enabled) {
+            found = true;
+            break;
+        }
+    }
+    free(names);
+    return found;
+}
+
 void schedule(bool success)
 {
     deadline = 0;
     const bool photos = cJSON_IsTrue(field(config.get(), "enabled"));
-    const auto weather = weather_options();
-    if (!photos && !weather.enabled) {
+    const auto weather = weather_options_locked();
+    if ((!photos && !weather.enabled) || !any_playable_locked()) {
         app_reschedule_power();
         return;
     }
     const int global_minutes = field(config.get(), "minutes")->valueint;
-    const int minutes = rule_for(current).minutes;
+    const int minutes = rule_for_locked(current).minutes;
     int duration = minutes ? minutes : global_minutes;
     if (weather.enabled && (!photos || !strcasecmp(current, kWeatherFile) || !strcmp(current, kWeatherId))) {
         duration = weather.minutes ? weather.minutes : global_minutes;
@@ -185,22 +272,81 @@ void schedule(bool success)
 
 bool set_photo_rule(cJSON *photos_obj, const char *name, bool enabled, int minutes)
 {
-    cJSON_DeleteItemFromObjectCaseSensitive(photos_obj, name);
+    for (;;) {
+        cJSON *existing = find_key_ci(photos_obj, name);
+        if (existing == nullptr) break;
+        cJSON_DetachItemViaPointer(photos_obj, existing);
+        cJSON_Delete(existing);
+    }
     cJSON *entry = cJSON_AddObjectToObject(photos_obj, name);
     return entry && cJSON_AddBoolToObject(entry, "enabled", enabled) &&
            cJSON_AddNumberToObject(entry, "minutes", minutes);
 }
 
+void delete_all_keys(cJSON *object, const char *key)
+{
+    for (;;) {
+        cJSON *existing = cJSON_GetObjectItemCaseSensitive(object, key);
+        if (existing == nullptr) break;
+        cJSON_DetachItemViaPointer(object, existing);
+        cJSON_Delete(existing);
+    }
+}
+
 bool sync_weather_object(cJSON *root, const WeatherOptions &w)
 {
-    cJSON_DeleteItemFromObject(root, "weather");
-    cJSON *target = cJSON_AddObjectToObject(root, "weather");
+    cJSON *target = field(root, "weather");
+    if (!cJSON_IsObject(target)) {
+        cJSON_DeleteItemFromObject(root, "weather");
+        target = cJSON_AddObjectToObject(root, "weather");
+    } else {
+        for (cJSON *item = target->next; item != nullptr;) {
+            cJSON *following = item->next;
+            if (item->string != nullptr && strcmp(item->string, "weather") == 0) {
+                cJSON_DetachItemViaPointer(root, item);
+                cJSON_Delete(item);
+            }
+            item = following;
+        }
+    }
     if (!target) return false;
-    return cJSON_AddNumberToObject(target, "latitude", w.latitude) &&
-           cJSON_AddNumberToObject(target, "longitude", w.longitude) &&
-           cJSON_AddNumberToObject(target, "hours", w.hours) &&
+    for (const char *key : {"latitude", "longitude", "hours", "enabled", "minutes", "location_configured"}) {
+        delete_all_keys(target, key);
+    }
+    if (w.location_configured) {
+        if (!cJSON_AddNumberToObject(target, "latitude", w.latitude) ||
+            !cJSON_AddNumberToObject(target, "longitude", w.longitude)) {
+            return false;
+        }
+    }
+    return cJSON_AddNumberToObject(target, "hours", w.hours) &&
            cJSON_AddBoolToObject(target, "enabled", w.enabled) &&
-           cJSON_AddNumberToObject(target, "minutes", w.minutes);
+           cJSON_AddNumberToObject(target, "minutes", w.minutes) &&
+           cJSON_AddBoolToObject(target, "location_configured", w.location_configured);
+}
+
+enum class CoordinateInput : uint8_t {
+    absent,
+    provided,
+    invalid,
+};
+
+CoordinateInput parse_coordinates(const cJSON *body, double &latitude, double &longitude)
+{
+    const cJSON *lat = field(body, "latitude");
+    const cJSON *lon = field(body, "longitude");
+    const bool lat_absent = lat == nullptr || cJSON_IsNull(lat);
+    const bool lon_absent = lon == nullptr || cJSON_IsNull(lon);
+    if (lat_absent && lon_absent) return CoordinateInput::absent;
+    if (!cJSON_IsNumber(lat) || !cJSON_IsNumber(lon)) return CoordinateInput::invalid;
+    if (!std::isfinite(lat->valuedouble) || !std::isfinite(lon->valuedouble) ||
+        lat->valuedouble < -90.0 || lat->valuedouble > 90.0 ||
+        lon->valuedouble < -180.0 || lon->valuedouble > 180.0) {
+        return CoordinateInput::invalid;
+    }
+    latitude = lat->valuedouble;
+    longitude = lon->valuedouble;
+    return CoordinateInput::provided;
 }
 
 /** @brief 校验输入后只拷贝支持的字段。落盘成功才切换内存快照。 */
@@ -215,7 +361,11 @@ esp_err_t save_rule(cJSON *body)
 
     const bool is_weather_id = cJSON_IsString(id) && !strcmp(id->valuestring, kWeatherId);
     const bool is_weather_file = cJSON_IsString(id) && !strcasecmp(id->valuestring, kWeatherFile);
-    if (is_weather_id && !valid_weather(body)) return ESP_ERR_INVALID_ARG;
+    const bool updates_rule = !order || has_rule;
+    const WeatherOptions previous_weather = weather_options_locked();
+    if (is_weather_id && updates_rule && !valid_hours(field(body, "hours"))) {
+        return ESP_ERR_INVALID_ARG;
+    }
     if (id && !is_weather_id && (!cJSON_IsString(id) || strlen(id->valuestring) >= sizeof(current) ||
                                  board_sd_frame_index(id->valuestring) < 0)) {
         return ESP_ERR_INVALID_ARG;
@@ -254,13 +404,40 @@ esp_err_t save_rule(cJSON *body)
 
     if (!order || has_rule) {
         if (is_weather_id) {
-            const WeatherOptions w{
-                bool(cJSON_IsTrue(field(body, "enabled"))),
-                field(body, "minutes")->valueint,
-                field(body, "hours")->valueint,
-                field(body, "latitude")->valuedouble,
-                field(body, "longitude")->valuedouble,
-            };
+            WeatherOptions w;
+            w.enabled = cJSON_IsTrue(field(body, "enabled"));
+            w.minutes = field(body, "minutes")->valueint;
+            w.hours = field(body, "hours")->valueint;
+            const cJSON *location_flag = field(body, "location_configured");
+            if (location_flag != nullptr && !cJSON_IsBool(location_flag)) return ESP_ERR_INVALID_ARG;
+            double latitude = 0.0, longitude = 0.0;
+            const CoordinateInput coords = parse_coordinates(body, latitude, longitude);
+            if (coords == CoordinateInput::invalid) return ESP_ERR_INVALID_ARG;
+            if (location_flag != nullptr && cJSON_IsFalse(location_flag)) {
+                w.location_configured = false;
+            } else if (coords == CoordinateInput::provided) {
+                w.location_configured = true;
+                w.latitude = latitude;
+                w.longitude = longitude;
+            } else {
+                w.location_configured = location_flag != nullptr
+                                            ? cJSON_IsTrue(location_flag)
+                                            : previous_weather.location_configured;
+                if (w.location_configured && !previous_weather.location_configured) return ESP_ERR_INVALID_ARG;
+                if (w.location_configured) {
+                    w.latitude = previous_weather.latitude;
+                    w.longitude = previous_weather.longitude;
+                }
+            }
+            if (!weather_location_valid(w)) {
+                if (location_flag != nullptr && cJSON_IsTrue(location_flag)) return ESP_ERR_INVALID_ARG;
+                w.location_configured = false;
+                w.latitude = 0.0;
+                w.longitude = 0.0;
+            }
+            if (weather_snapshot_options_changed(previous_weather, w) && !weather_invalidate_snapshot()) {
+                return ESP_FAIL;
+            }
             if (!sync_weather_object(next.get(), w) ||
                 !set_photo_rule(field(next.get(), "photos"), kWeatherFile, w.enabled, w.minutes)) {
                 return ESP_ERR_NO_MEM;
@@ -272,7 +449,7 @@ esp_err_t save_rule(cJSON *body)
                 return ESP_ERR_NO_MEM;
             }
             if (is_weather_file) {
-                WeatherOptions w = weather_options();
+                WeatherOptions w = previous_weather;
                 w.enabled = en;
                 w.minutes = mins;
                 if (!sync_weather_object(next.get(), w)) return ESP_ERR_NO_MEM;
@@ -291,7 +468,17 @@ esp_err_t save_rule(cJSON *body)
     if (!data || strlen(data.get()) > kLimit) return ESP_ERR_NO_MEM;
     if (board_sd_save_system("playlist.json", data.get(), strlen(data.get())) != ESP_OK) return ESP_FAIL;
     config.swap(next);
-    if (!order && (!id || is_weather_id || is_weather_file || !strcasecmp(id->valuestring, current))) schedule(true);
+    if (current[0] && !component_visible_locked(current)) {
+        current[0] = '\0';
+        cursor[0] = '\0';
+        displayed_day = 0;
+        midnight_refresh = false;
+        deadline = 0;
+    }
+    if (is_weather_id || is_weather_file) {
+        (void)weather_ensure_file(weather_options_locked());
+    }
+    if (!order) schedule(true);
     app_wake_display();
     return ESP_OK;
 }
@@ -336,18 +523,31 @@ esp_err_t handle_playlist(httpd_req_t *request)
         std::lock_guard lock(config_lock);
         if (input) {
             result = save_rule(input.get());
-            if (result == ESP_OK && field(input.get(), "id") &&
-                strcmp(field(input.get(), "id")->valuestring, kWeatherId) == 0) {
-                weather_ensure_file(weather_options());
-            }
         }
-        const auto w = weather_options();
-        snprintf(reply, sizeof(reply),
-                 "{\"enabled\":%s,\"minutes\":%d,\"weather\":{\"enabled\":%s,\"minutes\":%d,\"hours\":%d,"
-                 "\"latitude\":%.2f,\"longitude\":%.2f,\"configured\":%s,\"busy\":%s,\"status\":\"%s\"}}",
-                 cJSON_IsTrue(field(config.get(), "enabled")) ? "true" : "false", field(config.get(), "minutes")->valueint,
-                 w.enabled ? "true" : "false", w.minutes, w.hours, w.latitude, w.longitude,
-                 weather_configured() ? "true" : "false", weather_busy() ? "true" : "false", weather_status());
+        const auto w = weather_options_locked();
+        const bool location_configured = weather_location_valid(w);
+        const bool credential_configured = weather_configured();
+        const bool configured = location_configured && credential_configured;
+        if (location_configured) {
+            snprintf(reply, sizeof(reply),
+                     "{\"enabled\":%s,\"minutes\":%d,\"weather\":{\"enabled\":%s,\"minutes\":%d,"
+                     "\"hours\":%d,\"latitude\":%.2f,\"longitude\":%.2f,\"location_configured\":true,"
+                     "\"credential_configured\":%s,\"configured\":%s,\"busy\":%s,\"status\":\"%s\"}}",
+                     cJSON_IsTrue(field(config.get(), "enabled")) ? "true" : "false",
+                     field(config.get(), "minutes")->valueint, w.enabled ? "true" : "false",
+                     w.minutes, w.hours, w.latitude, w.longitude,
+                     credential_configured ? "true" : "false", configured ? "true" : "false",
+                     weather_busy() ? "true" : "false", weather_status());
+        } else {
+            snprintf(reply, sizeof(reply),
+                     "{\"enabled\":%s,\"minutes\":%d,\"weather\":{\"enabled\":%s,\"minutes\":%d,"
+                     "\"hours\":%d,\"latitude\":null,\"longitude\":null,\"location_configured\":false,"
+                     "\"credential_configured\":%s,\"configured\":false,\"busy\":%s,\"status\":\"%s\"}}",
+                     cJSON_IsTrue(field(config.get(), "enabled")) ? "true" : "false",
+                     field(config.get(), "minutes")->valueint, w.enabled ? "true" : "false",
+                     w.minutes, w.hours, credential_configured ? "true" : "false",
+                     weather_busy() ? "true" : "false", weather_status());
+        }
     }
     if (result == ESP_ERR_INVALID_ARG) return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "照片、排序或轮播时长无效");
     if (result != ESP_OK) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "无法保存轮播，请检查 SD 卡空间");
@@ -364,8 +564,14 @@ esp_err_t handle_weather(httpd_req_t *request)
         httpd_resp_set_status(request, "409 Conflict");
         return httpd_resp_sendstr(request, "相框正在维护存储，请稍后重试\n");
     }
+    if (!board_sd_mounted() || !playlist_frame_visible(kWeatherFile)) {
+        if (request->method == HTTP_POST) {
+            return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "请先配置地点、凭据并启用天气");
+        }
+        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "尚无天气画面");
+    }
     if (request->method == HTTP_POST) {
-        if (request->content_len || !weather_configured() || !board_sd_mounted()) {
+        if (request->content_len) {
             return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "请检查天气凭据及 SD 卡");
         }
         if (!weather_begin()) {
@@ -474,12 +680,162 @@ bool apply_rename_references(cJSON *root, const char *old_name, const char *new_
     }
     return true;
 }
+
+constexpr char kWidgetRegistryKey[] = "widget_registry_version";
+constexpr int kWidgetRegistryVersion = 1;
+
+void set_bool(cJSON *object, const char *key, bool value)
+{
+    delete_all_keys(object, key);
+    (void)cJSON_AddBoolToObject(object, key, value);
+}
+
+bool saved_widget_registry_version(const cJSON *root)
+{
+    const cJSON *version = field(root, kWidgetRegistryKey);
+    return cJSON_IsNumber(version) && version->valueint == version->valuedouble &&
+           version->valueint >= kWidgetRegistryVersion;
+}
+
+bool legacy_default_location(double latitude, double longitude)
+{
+    return std::fabs(latitude - 39.12) <= 1e-9 && std::fabs(longitude - 117.20) <= 1e-9;
+}
+
+bool normalize_weather_config(cJSON *root)
+{
+    cJSON *weather = field(root, "weather");
+    if (weather == nullptr) return false;
+    bool changed = false;
+    if (!cJSON_IsObject(weather)) {
+        delete_all_keys(root, "weather");
+        weather = cJSON_AddObjectToObject(root, "weather");
+        if (weather == nullptr) return false;
+        changed = true;
+    }
+
+    const cJSON *latitude = field(weather, "latitude");
+    const cJSON *longitude = field(weather, "longitude");
+    WeatherOptions candidate;
+    candidate.location_configured = true;
+    const bool coords_valid = cJSON_IsNumber(latitude) && cJSON_IsNumber(longitude);
+    if (coords_valid) {
+        candidate.latitude = latitude->valuedouble;
+        candidate.longitude = longitude->valuedouble;
+    }
+    const bool valid_coordinates = coords_valid && weather_location_valid(candidate);
+    const cJSON *flag = field(weather, "location_configured");
+    bool confirmed = false;
+    if (cJSON_IsBool(flag)) {
+        confirmed = cJSON_IsTrue(flag) && valid_coordinates;
+        if (cJSON_IsTrue(flag) && !valid_coordinates) changed = true;
+    } else {
+        confirmed = valid_coordinates && !legacy_default_location(
+            latitude ? latitude->valuedouble : 0.0, longitude ? longitude->valuedouble : 0.0);
+        changed = true;
+    }
+
+    if (confirmed) {
+        if (!cJSON_IsTrue(flag)) {
+            set_bool(weather, "location_configured", true);
+            changed = true;
+        }
+    } else {
+        if (latitude != nullptr || longitude != nullptr) {
+            delete_all_keys(weather, "latitude");
+            delete_all_keys(weather, "longitude");
+            changed = true;
+        }
+        if (!cJSON_IsFalse(flag)) {
+            set_bool(weather, "location_configured", false);
+            changed = true;
+        }
+        if (!cJSON_IsFalse(field(weather, "enabled"))) {
+            set_bool(weather, "enabled", false);
+            changed = true;
+        }
+    }
+
+    cJSON *photos = field(root, "photos");
+    if (cJSON_IsObject(photos)) {
+        cJSON *rule = find_key_ci(photos, kWeatherFile);
+        if (!confirmed) {
+            if (valid_rule(rule, true) && cJSON_IsTrue(field(rule, "enabled"))) {
+                set_bool(rule, "enabled", false);
+                changed = true;
+            }
+        } else if (cJSON_IsTrue(field(weather, "enabled")) && rule == nullptr) {
+            const cJSON *minutes = field(weather, "minutes");
+            const int value = cJSON_IsNumber(minutes) && minutes->valuedouble == minutes->valueint &&
+                                      minutes->valueint >= 0 && minutes->valueint <= 1440
+                                  ? minutes->valueint
+                                  : 30;
+            if (!set_photo_rule(photos, kWeatherFile, true, value)) return changed;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+bool migrate_widget_registry(cJSON *root, bool had_saved_config, bool &registered)
+{
+    registered = false;
+    if (saved_widget_registry_version(root) || !board_sd_mounted()) return false;
+    cJSON *photos = field(root, "photos");
+    if (!cJSON_IsObject(photos)) {
+        photos = cJSON_AddObjectToObject(root, "photos");
+        if (photos == nullptr) return false;
+    }
+
+    auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(heap_caps_malloc(
+        sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * kMaxOrderedFrames,
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    auto *data = static_cast<uint8_t *>(heap_caps_malloc(kWidgetLimit + 1, MALLOC_CAP_SPIRAM));
+    const int count = names ? board_sd_scan_frames(names, nullptr, kMaxOrderedFrames,
+                                                   nullptr, nullptr, false)
+                            : -1;
+    bool complete = data && count >= 0 && count < kMaxOrderedFrames;
+    for (int index = 0; data && index < count; ++index) {
+        const char *name = names[index];
+        if (widget_filename_kind(name) == WidgetKind::none || find_key_ci(photos, name) != nullptr) {
+            continue;
+        }
+        const size_t size = board_sd_widget(name, data);
+        WidgetPayloadInfo info;
+        if (size == 0 || !widget_payload_inspect(data, size, &info) || !info.user_data) continue;
+        if (!set_photo_rule(photos, name, true, 0)) {
+            complete = false;
+            break;
+        }
+        registered = true;
+    }
+    free(data);
+    free(names);
+    if (!complete || (!had_saved_config && !registered)) return false;
+    delete_all_keys(root, kWidgetRegistryKey);
+    return cJSON_AddNumberToObject(root, kWidgetRegistryKey, kWidgetRegistryVersion) != nullptr;
+}
+
+bool persist_config_locked(const char *reason)
+{
+    std::unique_ptr<char, decltype(&cJSON_free)> data(cJSON_PrintUnformatted(config.get()), cJSON_free);
+    if (!data || strlen(data.get()) > kLimit) {
+        ESP_LOGE("playlist", "%s配置序列化失败", reason);
+        return false;
+    }
+    const esp_err_t err = board_sd_save_system("playlist.json", data.get(), strlen(data.get()));
+    if (err != ESP_OK) {
+        ESP_LOGW("playlist", "%s配置持久化失败：%s", reason, esp_err_to_name(err));
+        return false;
+    }
+    return true;
+}
 }  // namespace
 
 WeatherOptions playlist_weather()
 {
     std::lock_guard lock(config_lock);
-    return weather_options();
+    return weather_options_locked();
 }
 
 esp_err_t playlist_recover_rename()
@@ -552,10 +908,13 @@ esp_err_t playlist_recover_rename()
 esp_err_t playlist_init(bool load_saved)
 {
     std::unique_ptr<char, decltype(&free)> data(static_cast<char *>(heap_caps_calloc(kLimit + 1, 1, MALLOC_CAP_SPIRAM)), free);
+    bool had_saved_config = false;
     if (load_saved && data && board_sd_read_system("playlist.json", data.get(), kLimit)) {
         config.reset(cJSON_ParseWithOpts(data.get(), nullptr, true));
+        had_saved_config = valid_rule(config.get(), false) &&
+                           cJSON_IsObject(field(config.get(), "photos"));
     }
-    if (!load_saved || !valid_rule(config.get(), false) || !cJSON_IsObject(field(config.get(), "photos"))) {
+    if (!load_saved || !had_saved_config) {
         config.reset(cJSON_Parse(R"({"enabled":false,"minutes":60,"photos":{}})"));
         deadline = 0;
         displayed_day = 0;
@@ -564,8 +923,31 @@ esp_err_t playlist_init(bool load_saved)
         cursor[0] = '\0';
     }
     if (!config) return ESP_ERR_NO_MEM;
-    if (load_saved) weather_ensure_file(weather_options());
-    if (!deadline || (!weather_options().enabled && !cJSON_IsTrue(field(config.get(), "enabled")))) schedule(true);
+    bool persist_migration = false;
+    if (load_saved) {
+        std::lock_guard lock(config_lock);
+        const bool weather_changed = normalize_weather_config(config.get());
+        bool registered = false;
+        const bool registry_changed =
+            migrate_widget_registry(config.get(), had_saved_config, registered);
+        persist_migration = weather_changed || registered || (had_saved_config && registry_changed);
+        if (current[0] && !component_visible_locked(current)) {
+            current[0] = '\0';
+            cursor[0] = '\0';
+            displayed_day = 0;
+            midnight_refresh = false;
+            deadline = 0;
+        }
+        if (persist_migration) (void)persist_config_locked("恢复旧版");
+        const auto weather = weather_options_locked();
+        if (!deadline || (!weather.enabled && !cJSON_IsTrue(field(config.get(), "enabled")))) {
+            schedule(true);
+        }
+    } else {
+        std::lock_guard lock(config_lock);
+        schedule(true);
+    }
+    if (load_saved) weather_ensure_file(playlist_weather());
     for (auto method : {HTTP_GET, HTTP_POST}) {
         httpd_uri_t route = {.uri = "/playlist", .method = method, .handler = handle_playlist, .user_ctx = nullptr};
         esp_err_t err = otaServiceRegisterHandler(&route);
@@ -581,6 +963,17 @@ esp_err_t playlist_init(bool load_saved)
 void playlist_resume(const char *name, int day)
 {
     std::lock_guard lock(config_lock);
+    if (name == nullptr || name[0] == '\0' || !component_visible_locked(name)) {
+        if (name == nullptr || name[0] == '\0' ||
+            (current[0] && lumenfolio::storage::same_name(current, name))) {
+            current[0] = '\0';
+            cursor[0] = '\0';
+            displayed_day = 0;
+            midnight_refresh = false;
+            deadline = 0;
+        }
+        return;
+    }
     const bool retained = current[0] && !strcasecmp(current, name);
     strlcpy(current, name, sizeof(current));
     strlcpy(cursor, name, sizeof(cursor));
@@ -593,7 +986,12 @@ void playlist_resume(const char *name, int day)
 void playlist_current(char *name, size_t size)
 {
     std::lock_guard lock(config_lock);
-    strlcpy(name, current, size);
+    if (size == 0) return;
+    if (current[0] && component_visible_locked(current)) {
+        strlcpy(name, current, size);
+    } else {
+        name[0] = '\0';
+    }
 }
 
 bool playlist_replacement(int start, const char *skip, char *name, size_t size)
@@ -604,12 +1002,16 @@ bool playlist_replacement(int start, const char *skip, char *name, size_t size)
     if (!names) return false;
     const int count = build_ordered_frames(names, nullptr, kMaxOrderedFrames, nullptr, nullptr, true);
     bool found = false;
-    for (int i = 0; i < count; ++i) {
-        const char *candidate = names[(start + i) % count];
-        if (!strcasecmp(candidate, skip) || !rule_for(candidate).enabled) continue;
-        strlcpy(name, candidate, size);
-        found = true;
-        break;
+    if (count > 0) {
+        const int first = ((start % count) + count) % count;
+        for (int i = 0; i < count; ++i) {
+            const char *candidate = names[(first + i) % count];
+            if (skip != nullptr && !strcasecmp(candidate, skip)) continue;
+            if (!rule_for_locked(candidate).enabled) continue;
+            strlcpy(name, candidate, size);
+            found = true;
+            break;
+        }
     }
     free(names);
     return found;
@@ -884,7 +1286,7 @@ int playlist_frame_count()
     if (!board_sd_mounted()) return 0;
     auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
         heap_caps_malloc(sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * kMaxOrderedFrames, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!names) return board_sd_frame_count();
+    if (!names) return 0;
     const int n = build_ordered_frames(names, nullptr, kMaxOrderedFrames, nullptr, nullptr, false);
     free(names);
     return n < 0 ? 0 : n;
@@ -897,7 +1299,7 @@ esp_err_t playlist_frame_at(int index, char *path, size_t size)
     if (!board_sd_mounted()) return ESP_ERR_INVALID_STATE;
     auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
         heap_caps_malloc(sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * kMaxOrderedFrames, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!names) return board_sd_frame_at(index, path, size);
+    if (!names) return ESP_ERR_NO_MEM;
     const int n = build_ordered_frames(names, nullptr, kMaxOrderedFrames, nullptr, nullptr, false);
     esp_err_t err = ESP_ERR_NOT_FOUND;
     if (index >= 0 && index < n) {
@@ -915,7 +1317,7 @@ int playlist_frame_index(const char *name)
     if (!board_sd_mounted()) return -1;
     auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
         heap_caps_malloc(sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * kMaxOrderedFrames, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!names) return board_sd_frame_index(name);
+    if (!names) return -1;
     const int n = build_ordered_frames(names, nullptr, kMaxOrderedFrames, nullptr, nullptr, false);
     int found = -1;
     for (int i = 0; i < n; ++i) {
@@ -987,16 +1389,25 @@ esp_err_t playlist_browse_page(const char *after, int limit, board_sd_frame_page
     return ESP_OK;
 }
 
+bool playlist_frame_visible(const char *name)
+{
+    if (name == nullptr) return false;
+    std::lock_guard lock(config_lock);
+    return component_visible_locked(name);
+}
+
 PhotoRule playlist_rule(const char *name)
 {
     std::lock_guard lock(config_lock);
-    return rule_for(name);
+    return rule_for_locked(name);
 }
 
 bool playlist_due()
 {
     std::lock_guard lock(config_lock);
-    return (deadline != 0 && esp_rtc_get_time_us() >= deadline) || date_changed();
+    const bool visible_current = current[0] && component_visible_locked(current);
+    return (deadline != 0 && esp_rtc_get_time_us() >= deadline) ||
+           (visible_current && date_changed());
 }
 
 uint32_t playlist_power_wait_ms()
@@ -1016,8 +1427,9 @@ uint32_t playlist_sleep_seconds()
     std::lock_guard lock(config_lock);
     const auto now = esp_rtc_get_time_us();
     uint32_t check = lumenfolio::board_sleep::kTimerWakeSeconds;
-    if (date_changed()) return 1;
-    if (widget_dynamic(current) && widget_day()) {
+    const bool visible_current = current[0] && component_visible_locked(current);
+    if (visible_current && date_changed()) return 1;
+    if (visible_current && widget_dynamic(current) && widget_day()) {
         const uint32_t midnight = 86400 - (time(nullptr) + 28800) % 86400;
         check = std::min(check, midnight);
     }
@@ -1029,16 +1441,17 @@ uint32_t playlist_sleep_seconds()
 bool playlist_next(char *name, size_t size)
 {
     std::lock_guard lock(config_lock);
+    if (name == nullptr || size == 0) return false;
+    const bool visible_current = current[0] && component_visible_locked(current);
     if (!deadline || esp_rtc_get_time_us() < deadline) {
-        if (!date_changed()) return false;
+        if (!visible_current || !date_changed()) return false;
         midnight_refresh = true;
         strlcpy(name, current, size);
         return true;
     }
     const bool photos_on = cJSON_IsTrue(field(config.get(), "enabled"));
-    const bool weather_on = weather_options().enabled;
     if (!photos_on) {
-        if (weather_on && weather_configured()) {
+        if (weather_visible_locked()) {
             strlcpy(name, kWeatherFile, size);
             return true;
         }
@@ -1070,7 +1483,7 @@ bool playlist_next(char *name, size_t size)
     for (int i = 1; i <= total; ++i) {
         const int index = (previous + i) % total;
         const char *id = names[index];
-        if (!rule_for(id).enabled) continue;
+        if (!component_visible_locked(id) || !rule_for_locked(id).enabled) continue;
         const bool is_weather = strcasecmp(id, kWeatherFile) == 0;
         if (!is_weather && !strcasecmp(current, id) && !date_changed()) break;
         strlcpy(name, id, size);
@@ -1093,8 +1506,38 @@ void playlist_shown(const char *name, bool success)
     }
     if (success) {
         displayed_day = widget_day();
-        strlcpy(current, name, sizeof(current));
-        strlcpy(cursor, name, sizeof(cursor));
+        if (name != nullptr && component_visible_locked(name)) {
+            strlcpy(current, name, sizeof(current));
+            strlcpy(cursor, name, sizeof(cursor));
+        }
     }
     schedule(success);
+}
+
+esp_err_t playlist_register_widget(const char *name)
+{
+    if (widget_filename_kind(name) == WidgetKind::none) return ESP_ERR_INVALID_ARG;
+    std::lock_guard lock(config_lock);
+    if (!board_sd_mounted()) return ESP_ERR_INVALID_STATE;
+    auto *tail = static_cast<uint8_t *>(heap_caps_malloc(kWidgetLimit + 1, MALLOC_CAP_SPIRAM));
+    if (tail == nullptr) return ESP_ERR_NO_MEM;
+    const size_t size = board_sd_widget(name, tail);
+    WidgetPayloadInfo info;
+    const bool valid = size != 0 && widget_payload_inspect(tail, size, &info);
+    free(tail);
+    if (!valid) return ESP_ERR_NOT_FOUND;
+    if (!info.user_data) return ESP_OK;
+    if (find_key_ci(field(config.get(), "photos"), name) != nullptr) return ESP_OK;
+
+    Json next(cJSON_Duplicate(config.get(), true), cJSON_Delete);
+    if (!next) return ESP_ERR_NO_MEM;
+    cJSON *photos = field(next.get(), "photos");
+    if (!cJSON_IsObject(photos)) photos = cJSON_AddObjectToObject(next.get(), "photos");
+    if (photos == nullptr || !set_photo_rule(photos, name, true, 0)) return ESP_ERR_NO_MEM;
+    std::unique_ptr<char, decltype(&cJSON_free)> data(cJSON_PrintUnformatted(next.get()), cJSON_free);
+    if (!data || strlen(data.get()) > kLimit) return ESP_ERR_NO_MEM;
+    if (board_sd_save_system("playlist.json", data.get(), strlen(data.get())) != ESP_OK) return ESP_FAIL;
+    config.swap(next);
+    app_wake_display();
+    return ESP_OK;
 }

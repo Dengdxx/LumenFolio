@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -5,8 +6,11 @@
 #include <vector>
 
 #include "cJSON.h"
+#include "epd_frame.h"
 #include "storage_name.h"
 #include "storage_reset_policy.h"
+#include "template_payload.h"
+#include "weather_policy.h"
 #include "widget.h"
 
 namespace {
@@ -109,7 +113,7 @@ void test_nvs_policy()
     check(!reset_nvs_entry("nimble_bond", "peer_sec_x", false), "malformed BLE peer key preserved");
     check(!reset_nvs_entry("nimble_bond", "peer_sec_", false), "empty BLE suffix preserved");
     check(!reset_nvs_entry("nimble_bond", "vendor_future", false), "unknown BLE key preserved");
-    check(reset_nvs_entry("qweather", "jwt", false), "weather credential cleared");
+    check(!reset_nvs_entry("qweather", "jwt", false), "weather credential preserved");
     check(!reset_nvs_entry("qweather", "unknown", false), "unknown weather key preserved");
     check(reset_nvs_entry("wifi", "ssid", false), "Wi-Fi SSID cleared");
     check(reset_nvs_entry("wifi", "password", false), "Wi-Fi password cleared");
@@ -185,10 +189,12 @@ void test_playlist_reset_json()
     const cJSON *weather_hours = weather ? cJSON_GetObjectItemCaseSensitive(weather, "hours") : nullptr;
     const cJSON *lat = weather ? cJSON_GetObjectItemCaseSensitive(weather, "latitude") : nullptr;
     const cJSON *lon = weather ? cJSON_GetObjectItemCaseSensitive(weather, "longitude") : nullptr;
+    const cJSON *location_configured =
+        weather ? cJSON_GetObjectItemCaseSensitive(weather, "location_configured") : nullptr;
     check(cJSON_IsNumber(weather_minutes) && weather_minutes->valueint == 30, "weather default duration");
     check(cJSON_IsNumber(weather_hours) && weather_hours->valueint == 12, "weather default hours");
-    check(lat && lat->valuedouble == 39.12, "weather default latitude");
-    check(lon && lon->valuedouble == 117.20, "weather default longitude");
+    check(lat == nullptr && lon == nullptr, "weather coordinates cleared on reset");
+    check(cJSON_IsFalse(location_configured), "weather location explicitly unconfigured");
     check(cJSON_IsString(extra) && std::strcmp(extra->valuestring, "kept") == 0,
           "unknown weather extension preserved");
     check(cJSON_IsObject(custom) && cJSON_GetObjectItemCaseSensitive(custom, "value")->valueint == 7,
@@ -231,6 +237,146 @@ void test_playlist_reset_json()
     free_playlist_reset_json(deduplicated);
 }
 
+std::vector<uint8_t> minimal_frame(const char *tail, size_t tail_size, bool raw = false)
+{
+    const size_t frame_bytes = raw ? EPD_FRAME_RAW_HEADER_BYTES + EPD_FRAME_PIXEL_BYTES : 24;
+    std::vector<uint8_t> frame(frame_bytes + tail_size, 0);
+    std::memcpy(frame.data(), raw ? "EPD1" : "EPD2", 4);
+    frame[8] = static_cast<uint8_t>(EPD_FRAME_WIDTH & 0xff);
+    frame[9] = static_cast<uint8_t>(EPD_FRAME_WIDTH >> 8);
+    frame[10] = static_cast<uint8_t>(EPD_FRAME_HEIGHT & 0xff);
+    frame[11] = static_cast<uint8_t>(EPD_FRAME_HEIGHT >> 8);
+    if (!raw) {
+        const size_t payload = frame_bytes - EPD_FRAME_ZLIB_HEADER_BYTES;
+        frame[12] = static_cast<uint8_t>(payload & 0xff);
+        frame[13] = static_cast<uint8_t>((payload >> 8) & 0xff);
+    } else {
+        std::memset(frame.data() + EPD_FRAME_RAW_HEADER_BYTES, 0x23, EPD_FRAME_PIXEL_BYTES);
+    }
+    if (tail != nullptr && tail_size != 0) {
+        std::memcpy(frame.data() + frame_bytes, tail, tail_size);
+    }
+    return frame;
+}
+
+std::vector<uint8_t> widget_frame(WidgetKind kind, const char *version, const std::string &json)
+{
+    std::vector<uint8_t> tail;
+    if (std::strcmp(version, "LFW3") == 0) {
+        tail.resize(kAnnivPrefixBytes + json.size(), 0);
+    } else if (std::strcmp(version, "LFW2") == 0) {
+        tail.resize(kCalHeaderBytes + kCalDayBytes + json.size(), 0);
+        uint8_t *header = tail.data() + kWidgetPrefix + kCalAtlasBytes + kCalQuotesBytes;
+        header[0] = 0x89;
+        header[1] = 0x4e;
+        header[2] = 1;
+        header[3] = 0;
+    } else {
+        tail.resize(kWidgetPrefix + json.size(), 0);
+    }
+    (void)kind;
+    std::memcpy(tail.data(), version, 4);
+    const size_t offset = std::strcmp(version, "LFW3") == 0
+                              ? kAnnivPrefixBytes
+                              : (std::strcmp(version, "LFW2") == 0 ? kCalHeaderBytes + kCalDayBytes
+                                                                   : kWidgetPrefix);
+    std::memcpy(tail.data() + offset, json.data(), json.size());
+    for (size_t index = 4; index < offset && index < kWidgetPrefix; ++index) tail[index] = 0x5a;
+    return minimal_frame(reinterpret_cast<const char *>(tail.data()), tail.size());
+}
+
+void test_template_payloads_and_weather_policy()
+{
+    check(!weather_location_valid({}), "default weather has no valid location");
+    WeatherOptions explicit_default;
+    explicit_default.location_configured = true;
+    explicit_default.latitude = 39.12;
+    explicit_default.longitude = 117.20;
+    check(weather_location_valid(explicit_default),
+          "explicitly confirmed legacy default coordinates remain valid");
+    check(weather_cache_matches(explicit_default, 39.12, 117.20, 12),
+          "matching cache accepted for confirmed coordinates");
+    check(!weather_cache_matches(explicit_default, 39.13, 117.20, 12),
+          "cache from another coordinate rejected");
+    check(!weather_cache_matches(explicit_default, 39.12, 117.20, 6),
+          "cache for another forecast duration rejected");
+    WeatherOptions changed = explicit_default;
+    changed.latitude = 31.0;
+    check(weather_snapshot_options_changed(explicit_default, changed),
+          "coordinate change invalidates snapshot");
+
+    auto weather = minimal_frame(nullptr, 0);
+    std::vector<uint8_t> output(kBlankComponentMaxBytes);
+    size_t output_size = 0;
+    check(build_blank_component(weather.data(), weather.size(), "weather.bin", output.data(),
+                                output.size(), output_size),
+          "weather blank template builds");
+    check(output_size == kBlankEpdFrameBytes && is_blank_epd1(output.data(), output_size),
+          "weather output is canonical blank EPD1");
+
+    auto frameless_memo = minimal_frame(nullptr, 0);
+    check(build_blank_component(frameless_memo.data(), frameless_memo.size(), "LF-memo-123.bin",
+                                output.data(), output.size(), output_size),
+          "legacy named widget without tail gets a blank template");
+
+    const char *memo_json = R"({"kind":"memo","title":"private","body":"secret"})";
+    auto memo = widget_frame(WidgetKind::memo, "LFW1", memo_json);
+    output.assign(kBlankComponentMaxBytes, 0xa5);
+    check(build_blank_component(memo.data(), memo.size(), "LF-memo-1234567890123.bin",
+                                output.data(), output.size(), output_size),
+          "memo blank template builds");
+    WidgetPayloadInfo info;
+    check(widget_payload_inspect(output.data() + kBlankEpdFrameBytes, output_size - kBlankEpdFrameBytes,
+                                 &info) &&
+              info.version == 1 && info.kind == WidgetKind::memo && !info.user_data,
+          "memo blank keeps LFW1 and clears user fields");
+    bool digits_preserved = true;
+    for (size_t index = 4; index < kWidgetPrefix; ++index) {
+        if (output[kBlankEpdFrameBytes + index] != 0x5a) {
+            digits_preserved = false;
+            break;
+        }
+    }
+    check(digits_preserved, "memo fixed digit asset preserved");
+    const char needle[] = "private";
+    check(std::search(output.begin() + kBlankEpdFrameBytes, output.begin() + output_size,
+                      needle, needle + sizeof(needle) - 1) == output.begin() + output_size,
+          "memo user title removed");
+
+    const char *calendar_json = R"({"kind":"calendar","title":"title","body":"body"})";
+    auto calendar = widget_frame(WidgetKind::calendar, "LFW2", calendar_json);
+    check(build_blank_component(calendar.data(), calendar.size(), "LF-calendar.bin", output.data(),
+                                output.size(), output_size),
+          "calendar blank template builds");
+    check(widget_payload_inspect(output.data() + kBlankEpdFrameBytes, output_size - kBlankEpdFrameBytes,
+                                 &info) &&
+              info.version == 2 && info.kind == WidgetKind::calendar && !info.user_data,
+          "calendar blank keeps LFW2 and clears user fields");
+    const uint8_t *day_header =
+        output.data() + kBlankEpdFrameBytes + kWidgetPrefix + kCalAtlasBytes + kCalQuotesBytes;
+    check(day_header[0] == 0x79 && day_header[1] == 0x4e && day_header[2] == 1 && day_header[3] == 0,
+          "calendar blank keeps one-day fixed asset frame");
+
+    const char *countdown_json =
+        R"({"kind":"countdown","title":"title","body":"body","target":21000})";
+    auto countdown = widget_frame(WidgetKind::countdown, "LFW3", countdown_json);
+    check(build_blank_component(countdown.data(), countdown.size(), "LF-countdown-1234567890123.bin",
+                                output.data(), output.size(), output_size),
+          "countdown blank template builds");
+    check(widget_payload_inspect(output.data() + kBlankEpdFrameBytes, output_size - kBlankEpdFrameBytes,
+                                 &info) &&
+              info.version == 3 && info.kind == WidgetKind::countdown && !info.user_data,
+          "countdown blank keeps LFW3 and clears user fields");
+    bool header_cleared = true;
+    for (size_t index = kWidgetPrefix; index < kAnnivPrefixBytes; ++index) {
+        if (output[kBlankEpdFrameBytes + index] != 0) {
+            header_cleared = false;
+            break;
+        }
+    }
+    check(header_cleared, "countdown personal header bitmaps cleared");
+}
+
 }  // namespace
 
 int main()
@@ -240,6 +386,7 @@ int main()
     test_nvs_policy();
     test_widget_tail();
     test_playlist_reset_json();
+    test_template_payloads_and_weather_policy();
     if (failures != 0) {
         std::fprintf(stderr, "%d storage policy test(s) failed\n", failures);
         return 1;

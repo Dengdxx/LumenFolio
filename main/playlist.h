@@ -31,7 +31,7 @@ bool playlist_replacement(int start, const char *skip, char *name, size_t size);
 void playlist_current(char *name, size_t size);
 /** @brief 清除 RTC 中的恢复游标与计时，不修改 SD 上的 playlist.json 或内存配置。 */
 void playlist_reset_restore_state();
-/** @brief 按自定义顺序查询根目录帧数量（含 weather.bin）。 */
+/** @brief 按自定义顺序查询图库可见帧数量；未配置组件与停用组件不计入。 */
 int playlist_frame_count();
 /** @brief 按自定义顺序读取第 index 个帧完整路径。 */
 esp_err_t playlist_frame_at(int index, char *path, size_t size);
@@ -41,6 +41,8 @@ int playlist_frame_index(const char *name);
 esp_err_t playlist_browse_frames(board_sd_frame_names &names, int &count);
 /** @brief 按自定义顺序分页列出根目录有效帧（/frames?source=sd&limit=...）。 */
 esp_err_t playlist_browse_page(const char *after, int limit, board_sd_frame_page &page);
+/** @brief 文件是否允许进入 /frames、缩略图、显示任务与恢复游标。 */
+bool playlist_frame_visible(const char *name);
 /** @brief 快照供图库和显示任务查询，文件名遵循 SD 卡排序规则。 */
 PhotoRule playlist_rule(const char *name);
 /** @brief RTC 计时，早期唤醒路径可在挂卡和建立网络前调用。 */
@@ -51,6 +53,8 @@ uint32_t playlist_sleep_seconds();
 bool playlist_next(char *name, size_t size);
 /** @brief 物理刷新结束后重新起算，失败时延迟重试。 */
 void playlist_shown(const char *name, bool success);
+/** @brief 首次保存组件用户数据后登记显式轮播规则；已有规则不被覆盖。 */
+esp_err_t playlist_register_widget(const char *name);
 
 /** @brief 根目录帧重命名对轮播设置与显示恢复引用的影响。 */
 struct PlaylistRenameResult {

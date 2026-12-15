@@ -24,6 +24,7 @@
 #include "storage_name.h"
 #include "storage_reset_policy.h"
 #include "widget.h"
+#include "template_payload.h"
 
 namespace fs = std::filesystem;
 
@@ -847,7 +848,8 @@ void verify_reset_nvs(bool preserve_power_screen)
     const auto irk = hostNvsGet("nimble_bond", "local_irk_0");
     check(irk && std::string(irk->begin(), irk->end()) == "irk-identity", "local IRK preserved");
     check(hostNvsGet("nimble_bond", "vendor_future").has_value(), "unknown BLE key preserved");
-    check(!hostNvsHas("qweather", "jwt"), "weather JWT cleared");
+    const auto jwt = hostNvsGet("qweather", "jwt");
+    check(jwt && std::string(jwt->begin(), jwt->end()) == "secret-jwt", "weather JWT unchanged");
     check(hostNvsGet("qweather", "future").has_value(), "unknown weather key preserved");
     check(!hostNvsHas("power", "frame_v1"), "display restore reference cleared");
     check(hostNvsHas("power", "shut_scr") == preserve_power_screen, "screen marker follows low-power policy");
@@ -872,8 +874,10 @@ void verify_reset_playlist_defaults(bool expect_extensions = true)
     check(weather && cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(weather, "enabled")), "reset weather disabled");
     check(cJSON_GetObjectItemCaseSensitive(weather, "minutes")->valueint == 30, "reset weather minutes");
     check(cJSON_GetObjectItemCaseSensitive(weather, "hours")->valueint == 12, "reset weather hours");
-    check(cJSON_GetObjectItemCaseSensitive(weather, "latitude")->valuedouble == 39.12, "reset latitude");
-    check(cJSON_GetObjectItemCaseSensitive(weather, "longitude")->valuedouble == 117.20, "reset longitude");
+    check(cJSON_GetObjectItemCaseSensitive(weather, "latitude") == nullptr, "reset removes latitude");
+    check(cJSON_GetObjectItemCaseSensitive(weather, "longitude") == nullptr, "reset removes longitude");
+    check(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(weather, "location_configured")),
+          "reset weather location is unconfigured");
     if (expect_extensions) {
         const cJSON *extra = cJSON_GetObjectItemCaseSensitive(weather, "extra");
         check(cJSON_IsString(extra) && std::strcmp(extra->valuestring, "kept") == 0,
@@ -916,6 +920,34 @@ void verify_factory_rollback_state(const std::string &original_playlist)
     check(sta && std::string(sta->begin(), sta->end()) == "driver", "failed reset restores STA driver copy");
 }
 
+void test_blank_widget_visibility()
+{
+    Fixture fixture;
+    const char *name = "LF-memo-1234567890123.bin";
+    auto source = component_photo_frame();
+    std::vector<uint8_t> frame(kBlankComponentMaxBytes);
+    size_t size = 0;
+    check(build_blank_component(source.data(), source.size(), name, frame.data(), frame.size(), size),
+          "generate empty memo");
+    frame.resize(size);
+    write_bytes(test_path(name), frame);
+    write_playlist(R"({"enabled":true,"minutes":60,"photos":{}})");
+    load_playlist(true);
+    char path[160] = {};
+    board_sd_frame_page page = {};
+    check(playlist_browse_page("", 5, page) == ESP_OK && !page.count && !page.more, "empty gallery");
+    check(playlist_frame_count() == 0 && playlist_frame_index(name) == -1 &&
+          playlist_frame_at(0, path, sizeof(path)) == ESP_ERR_NOT_FOUND && !playlist_next(path, sizeof(path)),
+          "no manual or timed switch to blank memo");
+    frame.resize(kBlankEpdFrameBytes);
+    frame.insert(frame.end(), source.begin() + photo_frame().size(), source.end());
+    check(board_sd_save_frame(name, frame.data(), frame.size(), true) == ESP_OK, "overwrite blank template");
+    check(!playlist_frame_visible(name), "unregistered memo hidden");
+    check(playlist_register_widget(name) == ESP_OK && playlist_frame_count() == 1, "first save registers memo");
+    load_playlist(true);
+    check(playlist_frame_visible(name), "registered memo survives restart");
+}
+
 void test_factory_reset_full_and_card_binding()
 {
     Fixture fixture;
@@ -936,8 +968,16 @@ void test_factory_reset_full_and_card_binding()
     check(has_exact_name(root_path, "unknown.bin") && has_exact_name(root_path, "notes.txt") &&
               has_exact_name(root_path, "LumenFolio-rename-0.tmp"),
           "unknown files and similar temporary names preserved");
-    check(read_text(test_path("LumenFolio/weather.cache")) == std::string("\x01\x02\x03\x04", 4),
-          "weather cache preserved");
+    check(!fs::exists(test_path("LumenFolio/weather.cache")), "weather cache cleared");
+    const auto blank = read_bytes(test_path("weather.bin"));
+    check(is_blank_epd1(blank.data(), blank.size()), "blank weather pixels");
+    for (const char *name : {"LF-calendar.bin", "LF-memo-123.bin", "LF-countdown-abc.bin", "renamed-component.bin"}) {
+        const auto bytes = read_bytes(test_path(name));
+        WidgetPayloadInfo info;
+        check(bytes.size() > kBlankEpdFrameBytes && is_blank_epd1(bytes.data(), kBlankEpdFrameBytes) &&
+              widget_payload_inspect(bytes.data() + kBlankEpdFrameBytes, bytes.size() - kBlankEpdFrameBytes, &info) &&
+              !info.user_data && !playlist_frame_visible(name), std::string("hidden empty template ") + name);
+    }
     check(factory_reset_pending(), "marker remains until reboot resume");
     verify_reset_nvs(false);
     verify_reset_playlist_defaults();
@@ -1008,20 +1048,20 @@ void test_factory_reset_rollback_and_resume_interruptions()
     {
         Fixture fixture;
         seed_reset_settings_and_files();
-        const std::string original_playlist = read_text(test_path("LumenFolio/playlist.json"));
         load_playlist(true);
+        const std::string original_playlist = read_text(test_path("LumenFolio/playlist.json"));
         hostArmFailure("factory.stage_move", 2);
         ResetApplyResult result = {};
         check(apply_factory_reset(false, result) == ESP_FAIL, "second photo staging failure returns error");
         check(result.rolled_back, "mid-stage failure rolls back cleanly");
         verify_factory_rollback_state(original_playlist);
     }
-    for (const char *point_text : {"sd.save_system_before_replace", "sd.save_system_after_replace"}) {
+    for (const char *point_text : {"factory.component_replace_move", "factory.cache_move", "sd.save_system_before_replace", "sd.save_system_after_replace"}) {
         const std::string point = point_text;
         Fixture fixture;
         seed_reset_settings_and_files();
-        const std::string original_playlist = read_text(test_path("LumenFolio/playlist.json"));
         load_playlist(true);
+        const std::string original_playlist = read_text(test_path("LumenFolio/playlist.json"));
         hostArmFailure(point);
         ResetApplyResult result = {};
         check(apply_factory_reset(false, result) == ESP_FAIL,
@@ -1029,11 +1069,11 @@ void test_factory_reset_rollback_and_resume_interruptions()
         check(result.rolled_back, "playlist write failure rolls back " + point);
         verify_factory_rollback_state(original_playlist);
     }
-    for (const char *namespace_name : {"wifi", "nimble_bond", "qweather", "power", "nvs.net80211"}) {
+    for (const char *namespace_name : {"wifi", "nimble_bond", "power", "nvs.net80211"}) {
         Fixture fixture;
         seed_reset_settings_and_files();
-        const std::string original_playlist = read_text(test_path("LumenFolio/playlist.json"));
         load_playlist(true);
+        const std::string original_playlist = read_text(test_path("LumenFolio/playlist.json"));
         hostNvsFailCommitsInNamespace(namespace_name, 1);
         ResetApplyResult result = {};
         check(apply_factory_reset(false, result) == ESP_FAIL,
@@ -1045,8 +1085,8 @@ void test_factory_reset_rollback_and_resume_interruptions()
     {
         Fixture fixture;
         seed_reset_settings_and_files();
-        const std::string original_playlist = read_text(test_path("LumenFolio/playlist.json"));
         load_playlist(true);
+        const std::string original_playlist = read_text(test_path("LumenFolio/playlist.json"));
         hostNvsFailCommitsInNamespace("lf_factory", 1);
         ResetApplyResult result = {};
         check(apply_factory_reset(false, result) == ESP_FAIL, "pending marker write failure returns error");
@@ -1071,7 +1111,7 @@ void test_factory_reset_rollback_and_resume_interruptions()
         verify_reset_nvs(false);
         verify_reset_playlist_defaults();
     }
-    for (const char *point_text : {"factory.resume_after_sd", "factory.resume_after_playlist"}) {
+    for (const char *point_text : {"factory.resume_after_components", "factory.resume_after_sd", "factory.resume_after_playlist"}) {
         const std::string point = point_text;
         Fixture fixture;
         seed_reset_settings_and_files();
@@ -1102,6 +1142,7 @@ void test_factory_reset_power_loss_resume()
 {
     for (const char *point_text :
          {"factory.after_marker", "factory.stage_before_move", "factory.stage_after_move",
+          "factory.component_stage_after_move", "factory.component_after_replace", "factory.cache_after_move",
           "factory.after_stage", "factory.after_settings", "factory.after_playlist"}) {
         const std::string point = point_text;
         Fixture fixture;
@@ -1256,7 +1297,7 @@ void test_http_reset_response_and_ble_cleanup()
     check(!hostNvsHas("wifi", "ssid") && !hostNvsHas("wifi", "password") &&
               !hostNvsHas("wifi", "standby"),
           "late Wi-Fi writeback cannot survive reboot resume");
-    check(!hostNvsHas("qweather", "jwt"), "late weather credential cannot survive reboot resume");
+    check(hostNvsGetStr("qweather", "jwt") == "late-jwt", "updated weather credential survives resume");
     check(!hostNvsHas("power", "frame_v1") && !hostNvsHas("power", "shut_scr"),
           "late display state cannot survive reboot resume");
     check(!hostNvsHas("nvs.net80211", "sta.ssid"),
@@ -1550,6 +1591,7 @@ int main(int argc, char **argv)
         {"rename_rollback_failures", test_rename_rollback_failures},
         {"rename_recovery_interruptions", test_rename_recovery_interruptions},
         {"rename_wrong_card_and_stale_display", test_rename_wrong_card_and_stale_display},
+        {"blank_widget_visibility", test_blank_widget_visibility},
         {"factory_reset_full_and_card_binding", test_factory_reset_full_and_card_binding},
         {"factory_reset_rollback_and_resume_interruptions", test_factory_reset_rollback_and_resume_interruptions},
         {"factory_reset_power_loss_resume", test_factory_reset_power_loss_resume},
