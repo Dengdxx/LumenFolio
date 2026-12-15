@@ -91,6 +91,7 @@ function makeSession(weather) {
   return {
     locationResult: () => Promise.resolve({ latitude: 31.2304, longitude: 121.4737 }),
     playlistCalls: [],
+    thumbnailCalls: 0,
     async playlist(rule) {
       this.playlistCalls.push(rule)
       if (!rule) return { enabled: false, minutes: 30, weather }
@@ -102,6 +103,10 @@ function makeSession(weather) {
           configured: true, busy: false,
         },
       }
+    },
+    async thumbnail() {
+      this.thumbnailCalls += 1
+      throw new Error("preview unavailable in test")
     },
   }
 }
@@ -171,6 +176,28 @@ async function testConfirmedLocationIsSaved() {
   assert.equal(saved.jwt, undefined)
   assert.equal(saved.credentials, undefined)
   assert.equal(page.data.editingPlace, false)
+  assert.equal(page.data.weatherVisible, false)
+}
+
+async function testWeatherPreviewOnlyLoadsWhenVisible() {
+  const weather = {
+    enabled: false, minutes: 30, hours: 12, latitude: 31.23, longitude: 121.47,
+    configured: true, location_configured: true, credential_configured: true,
+  }
+  const session = makeSession(weather)
+  current.session = session
+  const { page } = loadPage(session)
+  page.data.kind = "weather"
+  page.data.playlist = { enabled: false, minutes: 30, weather }
+  await page.syncPlaylist()
+  assert.equal(page.data.weatherReady, true)
+  assert.equal(page.data.weatherVisible, false)
+  assert.equal(session.thumbnailCalls, 0)
+
+  await page.updateWeather({ enabled: true })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(page.data.weatherVisible, true)
+  assert.equal(session.thumbnailCalls, 1)
 }
 
 async function testEditPlaceStartsBlankWhenUnconfigured() {
@@ -324,12 +351,15 @@ async function testWeatherLocationControlsAndStates() {
   assert.match(wxml, /天气凭据未配置：请通过 USB 为相框配置和风天气凭据/)
   assert.ok(wxml.includes('wx:if="{{playlist.weather.credential_configured && playlist.weather.location_configured && weatherReady}}"'))
   assert.match(wxml, /天气位置已确认。开启天气后/)
+  assert.ok(wxml.includes('<view class="weather-preview-box" wx:if="{{weatherVisible}}">'))
+  assert.ok(wxml.includes('<button class="task-bar tone-yellow" wx:if="{{weatherVisible}}" bindtap="refreshWeather"'))
 }
 
 Promise.resolve()
   .then(testLocationRequiresConfirmation)
   .then(testNoPostBeforeLocationConfirmation)
   .then(testConfirmedLocationIsSaved)
+  .then(testWeatherPreviewOnlyLoadsWhenVisible)
   .then(testEditPlaceStartsBlankWhenUnconfigured)
   .then(testLocationFailureOpensManualInput)
   .then(testManualInputDoesNotTouchCredentials)

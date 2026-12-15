@@ -46,7 +46,7 @@ Page({
     playlist: null, playlistBusy: false, playlistError: "", weatherBusy: false,
     weatherError: "", weatherLabel: "", editingPlace: false, latitude: "", longitude: "",
     weatherPreview: "", weatherPreviewLoading: false, weatherPreviewError: "",
-    weatherNotice: "", weatherReady: false,
+    weatherNotice: "", weatherReady: false, weatherVisible: false,
   },
 
   onShow() {
@@ -268,17 +268,20 @@ Page({
     try {
       const playlist = await session.playlist(rule)
       if (session !== workspace.current() || ticket !== this.playlistTicket) return
+      const weatherReady = Boolean(playlist.weather && playlist.weather.location_configured &&
+        location.isValidCoordinate(playlist.weather.latitude, playlist.weather.longitude))
+      const weatherVisible = Boolean(weatherReady && playlist.weather.configured && playlist.weather.enabled)
       this.setData({
         playlist, duration: durationLabel(playlist.minutes),
         weatherLabel: playlist.weather ? durationLabel(playlist.weather.minutes) : "",
         editingPlace: false,
-        weatherReady: Boolean(playlist.weather && playlist.weather.location_configured &&
-          location.isValidCoordinate(playlist.weather.latitude, playlist.weather.longitude)),
+        weatherReady,
+        weatherVisible,
       })
       if (playlist.weather && playlist.weather.busy) this.watchWeather(session)
       else {
         this.setData({ weatherBusy: false })
-        if (playlist.weather && playlist.weather.configured) this.loadWeatherPreview(session)
+        if (weatherVisible) this.loadWeatherPreview(session)
       }
     } catch (error) {
       if (ticket === this.playlistTicket) this.setData({ playlistError: error.message, playlist: this.data.playlist })

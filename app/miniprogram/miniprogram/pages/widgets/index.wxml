@@ -55,13 +55,13 @@
             <view class="muted">修改</view>
           </view>
         </view>
-        <view class="weather-preview-box" wx:if="{{weatherReady && playlist.weather.configured}}">
+        <view class="weather-preview-box" wx:if="{{weatherVisible}}">
           <image wx:if="{{weatherPreview}}" class="weather-preview-img" src="{{weatherPreview}}" mode="aspectFit"></image>
           <view wx:elif="{{weatherPreviewLoading}}" class="muted">正在读取天气画面预览…</view>
           <view wx:elif="{{weatherPreviewError}}" class="muted">{{weatherPreviewError}}</view>
           <view wx:else class="muted">尚未生成 weather.bin 预览</view>
         </view>
-        <button class="task-bar tone-yellow" wx:if="{{weatherReady && playlist.weather.configured}}" bindtap="refreshWeather" disabled="{{weatherBusy || busy || playlistBusy || editingPlace}}">
+        <button class="task-bar tone-yellow" wx:if="{{weatherVisible}}" bindtap="refreshWeather" disabled="{{weatherBusy || busy || playlistBusy || editingPlace}}">
           <view class="check-circle solid"><view class="line-icon sm icon-weather"></view></view>
           <view class="task-content"><view class="task-meta">{{playlist.weather.status}}</view><view class="task-title">{{weatherBusy ? '相框正在处理' : '立即更新并显示'}}</view></view>
           <view class="task-pill">天气</view>
