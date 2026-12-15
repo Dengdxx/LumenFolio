@@ -28,6 +28,8 @@ class FrameSession {
     this.previewBusy = 0
     /** 同一时刻的同一条只读请求共用一次传输，避免并发页面各发一份。 */
     this.inflightReads = new Map()
+    /** 最近一次取到的只读结果，供页面重建后短时间复用。 */
+    this.readCache = new Map()
     this.onTransferState = null
     this.lastStatus = null
     this.lastStatusAt = 0
@@ -69,6 +71,37 @@ class FrameSession {
     })
     this.inflightReads.set(key, task)
     return task
+  }
+
+  /**
+   * 记住刚刚取到的列表，供页面重建后直接复用。
+   *
+   * 页面被换掉再重建时，新页面会重新拉一次列表；蓝牙只有一条通道时，
+   * 这条重复请求会把还在途的旧请求挤掉。列表很短，短时间内复用即可。
+   *
+   * @param {string} key
+   * @param {any} value
+   * @param {number} ttlMs
+   */
+  cacheRead(key, value, ttlMs = 5000) {
+    this.readCache.set(key, { value, at: Date.now(), ttl: ttlMs })
+    return value
+  }
+
+  /**
+   * 取用最近一次取到的列表；过期或没有就返回 null。
+   *
+   * @param {string} key
+   * @returns {any}
+   */
+  cachedRead(key) {
+    const entry = this.readCache.get(key)
+    if (!entry) return null
+    if (Date.now() - entry.at > entry.ttl) {
+      this.readCache.delete(key)
+      return null
+    }
+    return entry.value
   }
 
   recordStatus(status) {
@@ -244,6 +277,9 @@ class FrameSession {
   acceptLan(lan, status) {
     if (this.closed || this.link.closed) throw new Error("连接已关闭")
     if (!this.identity || this.identity !== status.identity) throw new Error("局域网设备与蓝牙相框不一致")
+    // 局域网会话与蓝牙会话指向同一台相框，共用同一份在途请求表，
+    // 否则两条通道会各发一份相同的只读请求。
+    lan.inflightReads = this.inflightReads
     this.lanSession = lan
     this.lastLanOkAt = Date.now()
     this.recordStatus(status)
@@ -336,7 +372,9 @@ class FrameSession {
   }
 
   async storage() {
-    return this.shareRead("storage", () => this.readStorage())
+    const cached = this.cachedRead("storage")
+    if (cached) return cached
+    return this.shareRead("storage", () => this.readStorage().then((usage) => this.cacheRead("storage", usage)))
   }
 
   async readStorage() {
@@ -362,7 +400,10 @@ class FrameSession {
   }
 
   async pictures(source, after = "") {
-    return this.shareRead(`pictures:${source}:${after}`, () => this.readPictures(source, after))
+    const key = `pictures:${source}:${after}`
+    const cached = this.cachedRead(key)
+    if (cached) return cached
+    return this.shareRead(key, () => this.readPictures(source, after).then((page) => this.cacheRead(key, page)))
   }
 
   async readPictures(source, after = "") {
