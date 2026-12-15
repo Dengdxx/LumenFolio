@@ -30,6 +30,7 @@ Page({
     cloud: "",
     resetBusy: false,
     resetMessage: "",
+    resetError: "",
     busy: false,
     openSection: "",
     footerText: "Rev 0.3.0 Designed by HankW & Dengdxx",
@@ -58,7 +59,9 @@ Page({
     this.playlistTicket = (this.playlistTicket || 0) + 1
     this.wifiToken = (this.wifiToken || 0) + 1
     this.resetToken = (this.resetToken || 0) + 1
-    if (this.data.resetMessage) this.setData({ resetMessage: "" })
+    if (this.data.resetMessage || this.data.resetError || this.data.resetBusy) {
+      this.setData({ resetMessage: "", resetError: "", resetBusy: false })
+    }
   },
 
   goConnect() {
@@ -290,7 +293,7 @@ Page({
     const session = workspace.current()
     if (!session || session.link.kind !== "bluetooth" || this.data.resetBusy || this.data.busy || this.data.wifiBusy) return
     const token = (this.resetToken = (this.resetToken || 0) + 1)
-    this.setData({ resetBusy: true, resetMessage: "正在恢复出厂，相框即将重启…" })
+    this.setData({ resetBusy: true, resetError: "", resetMessage: "正在恢复出厂，相框即将重启…" })
     try {
       await session.factoryReset()
       if (session !== workspace.current() || token !== this.resetToken) return
@@ -307,7 +310,7 @@ Page({
       wx.showToast({ title: "已提交恢复出厂", icon: "none" })
     } catch (error) {
       if (session === workspace.current() && token === this.resetToken) {
-        this.setData({ resetMessage: "", wifiError: error.message || "恢复出厂失败" })
+        this.setData({ resetMessage: "", resetError: error.message || "恢复出厂失败" })
       }
     } finally {
       if (token === this.resetToken) this.setData({ resetBusy: false })

@@ -321,6 +321,7 @@
       </block>
       <block wx:else>
         <view class="muted">恢复全部设备设置默认值，删除全部普通照片及关联缩略图和失效引用；清除手机配对、Wi-Fi 凭据、休眠、待机、自动轮播和相关设置。小组件、组件内容、校准与硬件身份保留；请先备份照片，完成后需重新配网。</view>
+        <view class="error-banner" wx:if="{{resetError}}">{{resetError}}</view>
         <view class="notice-banner" wx:if="{{resetMessage}}">{{resetMessage}}</view>
         <button class="task-bar tone-coral" bindtap="confirmFactoryReset" disabled="{{resetBusy || busy || wifiBusy}}">
           <view class="task-content">
