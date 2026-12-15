@@ -129,6 +129,13 @@ function normalizeFrameName(value) {
   return source
 }
 
+/** 相框端动态组件与天气画面禁止作为重命名源或目标。 */
+function isProtectedFrameName(value) {
+  const source = String(value || "")
+  return source.toLowerCase() === "weather.bin" ||
+  /^LF-(?:calendar|memo|countdown)(?:-\d+)?\.bin$/i.test(source)
+}
+
 function utf8Length(value) {
   return Array.from(value).reduce((total, char) => {
     const code = char.codePointAt(0)
@@ -152,4 +159,5 @@ module.exports = {
   frameFileName,
   nextFilmName,
   normalizeFrameName,
+  isProtectedFrameName,
 }

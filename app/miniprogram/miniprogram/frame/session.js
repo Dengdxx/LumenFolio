@@ -1,6 +1,6 @@
 /** 相框会话上的取景、图库和固件操作。页面不拼 HTTP。 */
 
-const { formatStatus, formatUsage, frameFileName, identityFromBluetooth, inspectFirmware, nextFilmName, normalizeFrameName, parseMac } = require("./protocol")
+const { formatStatus, formatUsage, frameFileName, identityFromBluetooth, inspectFirmware, isProtectedFrameName, nextFilmName, normalizeFrameName, parseMac } = require("./protocol")
 const { stripThumbTrailer } = require("./dither")
 const { decodeText } = require("./http")
 const { FrameLink, textBytes } = require("./link")
@@ -383,8 +383,10 @@ class FrameSession {
   /** 重命名 SD 根目录画面，服务端迁移顺序与单张规则，客户端只更新当前列表。 */
   async renameFrame(source, id, name) {
     if (source !== "sd") throw new Error("当前画面不支持重命名")
+    if (isProtectedFrameName(id)) throw new Error("天气和小组件不能重命名")
     const nextName = normalizeFrameName(name)
     if (!nextName) throw new Error("名称须为根目录 .bin 文件，且不含路径或控制符")
+    if (isProtectedFrameName(nextName)) throw new Error("不能使用天气和小组件保留名称")
     const oldName = normalizeFrameName(id)
     if (!oldName) throw new Error("原画面名称无效")
     const response = await this.link.request("POST", "/frames/rename", {

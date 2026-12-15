@@ -112,12 +112,35 @@ async function testFrameOperations() {
   const renamed = await session.renameFrame("sd", "old.bin", "new.bin")
   assert.equal(renamed.id, "new.bin")
 
+  await assert.rejects(() => session.renameFrame("sd", "old.bin", "LF-memo-1.bin"), /保留名称/)
+
   session.link.request = async () => ({ status: 409, body: Buffer.from("conflict\n") })
   await assert.rejects(() => session.renameFrame("sd", "old.bin", "new.bin"), /conflict/)
 
   await assert.rejects(() => session.renameFrame("sd", "old.bin", "../bad.bin"), /根目录/)
   await assert.rejects(() => session.renameFrame("wifi", "old.bin", "new.bin"), /当前画面不支持/)
 
+  await assert.rejects(() => session.renameFrame("sd", "weather.bin", "new.bin"), /天气和小组件不能重命名/)
+  const resetSession = new FrameSession({
+    kind: "bluetooth",
+    host: "127.0.0.1",
+    name: "LumenFolio",
+    deviceId: "aa:bb:cc:dd:ee:02",
+    async request(method, path, options) {
+      assert.equal(method, "POST")
+      assert.equal(path, "/factory-reset")
+      assert.equal(options.headers["X-Lumen-BLE"], "1")
+      assert.deepEqual(JSON.parse(Buffer.from(options.body).toString()), { confirm: true })
+      return {
+        status: 200,
+        body: Buffer.from(JSON.stringify({ ok: true, state: "rebooting", reboot_in_ms: 1500 })),
+      }
+    },
+    async close() {},
+  })
+  const reset = await resetSession.factoryReset()
+  assert.equal(reset.state, "rebooting")
+  await assert.rejects(() => resetSession.renameFrame("wifi", "old.bin", "new.bin"), /当前画面不支持/)
 }
 
 Promise.all([testSessionStatusSync(), testFrameOperations()]).then(() => {
