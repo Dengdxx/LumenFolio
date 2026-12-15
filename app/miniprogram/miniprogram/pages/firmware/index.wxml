@@ -248,7 +248,7 @@
           <view class="task-meta">{{!connected ? '尚未连接相框' : (sdMounted ? sd : (sdLoading ? '读取容量中…' : (sdError || '未挂载 SD 卡')))}}</view>
         </view>
       </view>
-      <view class="task-pill">{{!connected ? '未连接' : (sdMounted ? '已挂载' : (sdLoading ? '读取中' : '未挂载')))}}</view>
+      <view class="task-pill">{{!connected ? '未连接' : (sdMounted ? '已挂载' : (sdLoading ? '读取中' : '未挂载'))}}</view>
     </view>
 
     <view class="setting-body stack" wx:if="{{openSection === 'sd'}}">
