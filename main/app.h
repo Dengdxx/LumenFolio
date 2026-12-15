@@ -128,5 +128,7 @@ void app_factory_reset_commit(bool preserve_power_screen);
 bool app_factory_reset_in_progress();
 /** @brief 启动恢复未完成时冻结业务入口，同时保留低功耗睡眠能力。 */
 void app_factory_reset_hold_boot_pending(bool preserve_power_screen);
+/** @brief 启动存储恢复失败时冻结业务写入；不写 SD、NVS，仍允许低功耗睡眠。 */
+void app_storage_hold_boot_pending(bool preserve_power_screen);
 /** @brief 启动恢复阶段清除 RTC 恢复镜像和轮播游标，不写 SD。 */
 void app_factory_reset_clear_boot_restore_state(bool preserve_power_screen);

@@ -7,7 +7,6 @@
 #include "board_ble.h"
 #include "board_sd.h"
 #include "board_wifi.h"
-#include "cJSON.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -18,18 +17,22 @@
 #include "ota_update.h"
 #include "playlist.h"
 #include "request_auth.h"
+#include "reset_marker.h"
+#include "storage_fault_hooks.h"
 #include "storage_reset_policy.h"
 
 namespace {
 
 constexpr const char *kTag = "factory_reset";
 constexpr uint32_t kRebootDelayMs = 1500;
-constexpr size_t kMaxBody = 64;
+constexpr char kConfirmBody[] = "{\"confirm\":true}";
+constexpr size_t kConfirmBytes = sizeof(kConfirmBody) - 1;
 constexpr size_t kMaxBackupEntries = 96;
-constexpr size_t kMaxWifiDriverKeys = 24;
+constexpr size_t kMaxEraseKeys = 64;
 
 constexpr char kMarkerNamespace[] = "lf_factory";
-constexpr char kMarkerKey[] = "pending";
+constexpr char kMarkerKey[] = "pending_v2";
+constexpr char kLegacyMarkerKey[] = "pending";
 constexpr char kWifiNamespace[] = "wifi";
 constexpr char kBleNamespace[] = "nimble_bond";
 constexpr char kWeatherNamespace[] = "qweather";
@@ -52,6 +55,13 @@ struct Backup {
 struct ResetApplyResult {
     board_sd_reset_counts counts;
     bool rolled_back;
+};
+
+enum class MarkerState : uint8_t {
+    none,
+    valid,
+    legacy,
+    invalid,
 };
 
 void clear_backup(Backup &backup)
@@ -302,19 +312,6 @@ esp_err_t erase_known_keys(const char *namespace_name, const char *const *keys, 
     return err;
 }
 
-esp_err_t erase_namespace_all(const char *namespace_name)
-{
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(namespace_name, NVS_READWRITE, &handle);
-    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
-    if (err != ESP_OK) return err;
-    err = nvs_erase_all(handle);
-    if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
-    if (err == ESP_OK) err = nvs_commit(handle);
-    nvs_close(handle);
-    return err;
-}
-
 esp_err_t erase_power_restore_state(bool preserve_power_screen)
 {
     nvs_handle_t handle;
@@ -328,14 +325,14 @@ esp_err_t erase_power_restore_state(bool preserve_power_screen)
     return err;
 }
 
-esp_err_t erase_wifi_driver_state()
+esp_err_t erase_matching_namespace(const char *namespace_name, bool preserve_power_screen)
 {
     nvs_handle_t handle;
-    esp_err_t err = nvs_open(kWifiDriverNamespace, NVS_READWRITE, &handle);
+    esp_err_t err = nvs_open(namespace_name, NVS_READWRITE, &handle);
     if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
     if (err != ESP_OK) return err;
 
-    char keys[kMaxWifiDriverKeys][NVS_KEY_NAME_MAX_SIZE] = {};
+    char keys[kMaxEraseKeys][NVS_KEY_NAME_MAX_SIZE] = {};
     size_t count = 0;
     nvs_iterator_t iterator = nullptr;
     err = nvs_entry_find_in_handle(handle, NVS_TYPE_ANY, &iterator);
@@ -343,8 +340,8 @@ esp_err_t erase_wifi_driver_state()
         nvs_entry_info_t info = {};
         err = nvs_entry_info(iterator, &info);
         if (err != ESP_OK) break;
-        if (lumenfolio::storage::reset_nvs_entry(kWifiDriverNamespace, info.key, false)) {
-            if (count >= kMaxWifiDriverKeys) {
+        if (lumenfolio::storage::reset_nvs_entry(namespace_name, info.key, preserve_power_screen)) {
+            if (count >= kMaxEraseKeys) {
                 err = ESP_ERR_NO_MEM;
                 break;
             }
@@ -367,23 +364,19 @@ esp_err_t erase_user_settings(bool preserve_power_screen)
     static constexpr const char *kWifiKeys[] = {"ssid", "password", "standby"};
     static constexpr const char *kWeatherKeys[] = {"jwt"};
     esp_err_t err = erase_known_keys(kWifiNamespace, kWifiKeys, sizeof(kWifiKeys) / sizeof(kWifiKeys[0]));
-    if (err == ESP_OK) err = erase_namespace_all(kBleNamespace);
+    if (err == ESP_OK) err = erase_matching_namespace(kBleNamespace, false);
     if (err == ESP_OK) err = erase_known_keys(kWeatherNamespace, kWeatherKeys,
                                               sizeof(kWeatherKeys) / sizeof(kWeatherKeys[0]));
     if (err == ESP_OK) err = erase_power_restore_state(preserve_power_screen);
-    if (err == ESP_OK) err = erase_wifi_driver_state();
+    if (err == ESP_OK) err = erase_matching_namespace(kWifiDriverNamespace, false);
     return err;
 }
 
-esp_err_t restore_entries(const Backup &backup, const char *namespace_name, bool erase_all_first)
+esp_err_t restore_entries(const Backup &backup, const char *namespace_name)
 {
     nvs_handle_t handle;
     esp_err_t err = nvs_open(namespace_name, NVS_READWRITE, &handle);
     if (err != ESP_OK) return err;
-    if (erase_all_first) {
-        err = nvs_erase_all(handle);
-        if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
-    }
     for (size_t index = 0; err == ESP_OK && index < backup.count; ++index) {
         const auto &entry = backup.entries[index];
         if (strcmp(entry.namespace_name, namespace_name) == 0) {
@@ -397,26 +390,40 @@ esp_err_t restore_entries(const Backup &backup, const char *namespace_name, bool
 
 bool restore_backup(const Backup &backup)
 {
-    esp_err_t err = restore_entries(backup, kWifiNamespace, false);
-    if (err == ESP_OK) err = restore_entries(backup, kBleNamespace, true);
-    if (err == ESP_OK) err = restore_entries(backup, kWeatherNamespace, false);
-    if (err == ESP_OK) err = restore_entries(backup, kPowerNamespace, false);
-    if (err == ESP_OK) err = restore_entries(backup, kWifiDriverNamespace, false);
+    esp_err_t err = restore_entries(backup, kWifiNamespace);
+    if (err == ESP_OK) err = restore_entries(backup, kBleNamespace);
+    if (err == ESP_OK) err = restore_entries(backup, kWeatherNamespace);
+    if (err == ESP_OK) err = restore_entries(backup, kPowerNamespace);
+    if (err == ESP_OK) err = restore_entries(backup, kWifiDriverNamespace);
     return err == ESP_OK;
 }
 
-esp_err_t write_pending_marker()
+esp_err_t read_pending_marker(bool &pending, MarkerState &state, board_sd_card_id &card);
+
+esp_err_t write_pending_marker(const board_sd_card_id &card)
 {
     nvs_handle_t handle;
     esp_err_t err = nvs_open(kMarkerNamespace, NVS_READWRITE, &handle);
     if (err != ESP_OK) return err;
-    err = nvs_set_u8(handle, kMarkerKey, 1);
+    uint8_t bytes[kResetMarkerBytes] = {};
+    reset_marker_encode(card, bytes);
+    err = nvs_set_blob(handle, kMarkerKey, bytes, sizeof(bytes));
     if (err == ESP_OK) err = nvs_commit(handle);
     nvs_close(handle);
+    if (err == ESP_OK) {
+        bool pending = false;
+        MarkerState state = MarkerState::none;
+        board_sd_card_id stored = {};
+        err = read_pending_marker(pending, state, stored);
+        if (err == ESP_OK &&
+            (!pending || state != MarkerState::valid || memcmp(&stored, &card, sizeof(card)) != 0)) {
+            err = ESP_ERR_INVALID_CRC;
+        }
+    }
     return err;
 }
 
-esp_err_t clear_pending_marker()
+esp_err_t clear_failed_pending_marker()
 {
     nvs_handle_t handle;
     esp_err_t err = nvs_open(kMarkerNamespace, NVS_READWRITE, &handle);
@@ -428,18 +435,72 @@ esp_err_t clear_pending_marker()
     return err;
 }
 
-esp_err_t read_pending_marker(bool &pending)
+esp_err_t read_pending_marker(bool &pending, MarkerState &state, board_sd_card_id &card)
 {
     pending = false;
+    state = MarkerState::none;
+    memset(&card, 0, sizeof(card));
     nvs_handle_t handle;
     esp_err_t err = nvs_open(kMarkerNamespace, NVS_READONLY, &handle);
     if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
     if (err != ESP_OK) return err;
-    uint8_t value = 0;
-    err = nvs_get_u8(handle, kMarkerKey, &value);
+
+    size_t size = 0;
+    err = nvs_get_blob(handle, kMarkerKey, nullptr, &size);
+    if (err == ESP_OK) {
+        pending = true;
+        if (size == kResetMarkerBytes) {
+            uint8_t bytes[kResetMarkerBytes] = {};
+            err = nvs_get_blob(handle, kMarkerKey, bytes, &size);
+            if (err == ESP_OK && size == sizeof(bytes) && reset_marker_decode(bytes, size, card)) {
+                state = MarkerState::valid;
+            } else {
+                state = MarkerState::invalid;
+            }
+        } else {
+            state = MarkerState::invalid;
+        }
+        nvs_close(handle);
+        return err == ESP_OK ? ESP_OK : err;
+    }
+    if (err != ESP_ERR_NVS_NOT_FOUND) {
+        pending = true;
+        state = MarkerState::invalid;
+        nvs_close(handle);
+        return err == ESP_ERR_NVS_TYPE_MISMATCH ? ESP_OK : err;
+    }
+
+    uint8_t legacy = 0;
+    err = nvs_get_u8(handle, kLegacyMarkerKey, &legacy);
     nvs_close(handle);
-    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
-    if (err == ESP_OK) pending = value != 0;
+    if (err == ESP_OK && legacy != 0) {
+        pending = true;
+        state = MarkerState::legacy;
+        return ESP_OK;
+    }
+    return err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : err;
+}
+
+esp_err_t clear_pending_marker(const board_sd_card_id &card)
+{
+    bool pending = false;
+    MarkerState state = MarkerState::none;
+    board_sd_card_id stored = {};
+    const esp_err_t read_err = read_pending_marker(pending, state, stored);
+    if (read_err != ESP_OK) return read_err;
+    if (!pending) return ESP_OK;
+    if (state != MarkerState::valid || memcmp(&stored, &card, sizeof(card)) != 0 ||
+        !board_sd_card_matches(card)) {
+        return ESP_ERR_NOT_ALLOWED;
+    }
+
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(kMarkerNamespace, NVS_READWRITE, &handle);
+    if (err != ESP_OK) return err;
+    err = erase_key_if_present(handle, kMarkerKey);
+    if (err == ESP_OK) err = erase_key_if_present(handle, kLegacyMarkerKey);
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
     return err;
 }
 
@@ -447,8 +508,10 @@ esp_err_t apply_factory_reset(bool preserve_power_screen, ResetApplyResult &resu
 {
     result = {};
     result.rolled_back = true;
+    if (factory_reset_pending()) return ESP_ERR_NOT_ALLOWED;
 
-    esp_err_t err = board_sd_reset_preflight(result.counts);
+    board_sd_card_id card = {};
+    esp_err_t err = board_sd_reset_preflight(result.counts, card);
     if (err != ESP_OK) return err;
 
     PlaylistFactoryResetPlan playlist_plan = {};
@@ -467,25 +530,34 @@ esp_err_t apply_factory_reset(bool preserve_power_screen, ResetApplyResult &resu
         return err;
     }
 
-    err = write_pending_marker();
+    err = write_pending_marker(card);
     if (err != ESP_OK) {
+        const esp_err_t cleanup = clear_failed_pending_marker();
+        if (cleanup != ESP_OK) {
+            ESP_LOGE(kTag, "恢复出厂标记写入失败后无法清理：%s", esp_err_to_name(cleanup));
+        }
+        result.rolled_back = !factory_reset_pending();
         clear_backup(*backup);
         heap_caps_free(backup);
         playlist_free_factory_reset_plan(playlist_plan);
         return err;
     }
+    LUMEN_STORAGE_FAULT_POINT("factory.after_marker");
 
     bool nvs_touched = false;
     bool playlist_touched = false;
-    err = board_sd_reset_stage_photos(result.counts);
+    err = board_sd_reset_stage_photos(card, result.counts);
+    if (err == ESP_OK) LUMEN_STORAGE_FAULT_POINT("factory.after_stage");
     if (err == ESP_OK) {
         nvs_touched = true;
         err = erase_user_settings(preserve_power_screen);
+        if (err == ESP_OK) LUMEN_STORAGE_FAULT_POINT("factory.after_settings");
     }
     if (err == ESP_OK) {
         board_wifi_load_config();
         playlist_touched = true;
         err = playlist_apply_factory_reset(playlist_plan);
+        if (err == ESP_OK) LUMEN_STORAGE_FAULT_POINT("factory.after_playlist");
     }
 
     if (err == ESP_OK) {
@@ -513,13 +585,13 @@ esp_err_t apply_factory_reset(bool preserve_power_screen, ResetApplyResult &resu
         }
         board_wifi_load_config();
     }
-    const esp_err_t stage_rollback = board_sd_reset_rollback_photos();
+    const esp_err_t stage_rollback = board_sd_reset_rollback_photos(card);
     if (stage_rollback != ESP_OK) {
         ESP_LOGE(kTag, "回滚照片暂存失败：%s", esp_err_to_name(stage_rollback));
         rollback_ok = false;
     }
     if (rollback_ok) {
-        const esp_err_t clear = clear_pending_marker();
+        const esp_err_t clear = clear_pending_marker(card);
         if (clear != ESP_OK) {
             ESP_LOGE(kTag, "回滚完成但无法移除恢复标记：%s", esp_err_to_name(clear));
             rollback_ok = false;
@@ -570,14 +642,14 @@ esp_err_t handle_factory_reset(httpd_req_t *request)
         return send_json(request, "403 Forbidden", "forbidden", "恢复出厂设置只能通过蓝牙连接");
     }
     if (httpd_req_get_hdr_value_len(request, "Transfer-Encoding") > 0 ||
-        request->content_len == 0 || request->content_len > kMaxBody) {
+        request->content_len != kConfirmBytes) {
         return send_json(request, "400 Bad Request", "invalid_request", "请求体必须是严格确认 JSON");
     }
 
-    char body[kMaxBody + 1] = {};
+    char body[kConfirmBytes] = {};
     size_t received = 0;
-    while (received < request->content_len) {
-        const int result = httpd_req_recv(request, body + received, request->content_len - received);
+    while (received < kConfirmBytes) {
+        const int result = httpd_req_recv(request, body + received, kConfirmBytes - received);
         if (result == HTTPD_SOCK_ERR_TIMEOUT) {
             return send_json(request, "408 Request Timeout", "invalid_request", "读取请求超时");
         }
@@ -586,23 +658,9 @@ esp_err_t handle_factory_reset(httpd_req_t *request)
         }
         received += static_cast<size_t>(result);
     }
-    if (memchr(body, '\0', received) != nullptr) {
-        return send_json(request, "400 Bad Request", "invalid_request", "请求体含非法空字节");
-    }
-    body[received] = '\0';
-    if (strstr(body, "\\u0000") != nullptr) {
-        return send_json(request, "400 Bad Request", "invalid_request", "请求体含非法空字符转义");
-    }
-    cJSON *root = cJSON_ParseWithOpts(body, nullptr, true);
-    const cJSON *confirm = root ? root->child : nullptr;
-    const bool strict = cJSON_IsObject(root) && confirm != nullptr &&
-                        strcmp(confirm->string, "confirm") == 0 && confirm->next == nullptr &&
-                        cJSON_IsTrue(confirm);
-    if (!strict) {
-        cJSON_Delete(root);
+    if (memcmp(body, kConfirmBody, kConfirmBytes) != 0) {
         return send_json(request, "400 Bad Request", "invalid_request", "需要 {\"confirm\":true}");
     }
-    cJSON_Delete(root);
 
     otaStatus_t ota = {};
     otaUpdateGetStatus(&ota);
@@ -661,12 +719,21 @@ esp_err_t handle_factory_reset(httpd_req_t *request)
 bool factory_reset_resume_pending(bool preserve_power_screen)
 {
     bool pending = false;
-    const esp_err_t read_err = read_pending_marker(pending);
+    MarkerState state = MarkerState::none;
+    board_sd_card_id card = {};
+    const esp_err_t read_err = read_pending_marker(pending, state, card);
     if (read_err != ESP_OK) {
         ESP_LOGE(kTag, "读取恢复出厂标记失败：%s", esp_err_to_name(read_err));
         return false;
     }
     if (!pending) return false;
+    if (state != MarkerState::valid && state != MarkerState::legacy) {
+        ESP_LOGE(kTag, "恢复出厂标记缺少可校验的 SD 卡身份，拒绝清理并保留标记");
+        return true;
+    }
+    if (state == MarkerState::legacy) {
+        ESP_LOGW(kTag, "发现旧版未绑定 SD CID 的恢复出厂标记；仅清理用户设置，绝不修改当前卡");
+    }
     ESP_LOGW(kTag, "检测到未完成的恢复出厂设置，启动早期再次清理用户设置");
     const esp_err_t err = erase_user_settings(preserve_power_screen);
     if (err == ESP_OK) {
@@ -681,23 +748,35 @@ bool factory_reset_resume_pending(bool preserve_power_screen)
 bool factory_reset_resume_sd(bool preserve_power_screen)
 {
     bool pending = false;
-    const esp_err_t marker = read_pending_marker(pending);
+    MarkerState state = MarkerState::none;
+    board_sd_card_id card = {};
+    const esp_err_t marker = read_pending_marker(pending, state, card);
     if (marker != ESP_OK || !pending) return false;
+    if (state != MarkerState::valid) {
+        ESP_LOGE(kTag, "恢复出厂标记未绑定完整 SD CID，拒绝修改当前卡");
+        return false;
+    }
+    if (!board_sd_card_matches(card)) {
+        ESP_LOGW(kTag, "当前 SD 卡与恢复出厂标记绑定卡不一致，拒绝清理、保留标记");
+        return false;
+    }
 
     esp_err_t err = erase_user_settings(preserve_power_screen);
     if (err == ESP_OK) board_wifi_load_config();
     board_sd_reset_counts counts = {};
-    if (err == ESP_OK) err = board_sd_reset_finish_photos(counts);
+    if (err == ESP_OK) err = board_sd_reset_finish_photos(card, counts);
+    if (err == ESP_OK) LUMEN_STORAGE_FAULT_POINT("factory.resume_after_sd");
     PlaylistFactoryResetPlan playlist_plan = {};
     if (err == ESP_OK) err = playlist_prepare_factory_reset(playlist_plan);
     if (err == ESP_OK) err = playlist_apply_factory_reset(playlist_plan);
     playlist_free_factory_reset_plan(playlist_plan);
+    if (err == ESP_OK) LUMEN_STORAGE_FAULT_POINT("factory.resume_after_playlist");
     if (err != ESP_OK) {
         ESP_LOGE(kTag, "启动后完成恢复出厂失败，保留标记：%s", esp_err_to_name(err));
         return false;
     }
     app_factory_reset_clear_boot_restore_state(preserve_power_screen);
-    const esp_err_t cleared = clear_pending_marker();
+    const esp_err_t cleared = clear_pending_marker(card);
     if (cleared != ESP_OK) {
         ESP_LOGE(kTag, "恢复出厂已完成但移除标记失败：%s", esp_err_to_name(cleared));
         return false;
@@ -711,7 +790,9 @@ bool factory_reset_resume_sd(bool preserve_power_screen)
 bool factory_reset_pending()
 {
     bool pending = false;
-    if (read_pending_marker(pending) != ESP_OK) return true;
+    MarkerState state = MarkerState::none;
+    board_sd_card_id card = {};
+    if (read_pending_marker(pending, state, card) != ESP_OK) return true;
     return pending;
 }
 

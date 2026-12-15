@@ -70,6 +70,29 @@ void delete_all(cJSON *object, const char *key)
     }
 }
 
+bool indexed_key(const char *key, const char *prefix)
+{
+    const size_t prefix_length = strlen(prefix);
+    if (strncmp(key, prefix, prefix_length) != 0 || key[prefix_length] == '\0') return false;
+    for (const char *cursor = key + prefix_length; *cursor != '\0'; ++cursor) {
+        if (*cursor < '0' || *cursor > '9') return false;
+    }
+    return true;
+}
+
+bool nimble_peer_key(const char *key)
+{
+    // NimBLE 的 ble_store_nvs.c 为每个配对对象保存带数字下标的独立键；local_irk_* 是
+    // 本机隐私地址身份，必须跨恢复出厂保留，其余未知键也不在清理白名单内。
+    static constexpr const char *kPeerPrefixes[] = {
+        "peer_sec_", "our_sec_", "cccd_sec_", "csfc_sec_", "ead_sec_", "p_dev_rec_", "rpa_rec_",
+    };
+    for (const char *prefix : kPeerPrefixes) {
+        if (indexed_key(key, prefix)) return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 bool has_component_magic(const uint8_t *tail, size_t size)
@@ -129,7 +152,7 @@ ResetEntryKind classify_reset_entry(const char *name, bool regular, bool frame_v
 bool reset_nvs_entry(const char *namespace_name, const char *key, bool preserve_power_screen)
 {
     if (namespace_name == nullptr || key == nullptr) return false;
-    if (strcmp(namespace_name, "nimble_bond") == 0) return true;
+    if (strcmp(namespace_name, "nimble_bond") == 0) return nimble_peer_key(key);
     if (strcmp(namespace_name, "qweather") == 0) return strcmp(key, "jwt") == 0;
     if (strcmp(namespace_name, "wifi") == 0) {
         return strcmp(key, "ssid") == 0 || strcmp(key, "password") == 0 ||

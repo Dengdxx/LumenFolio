@@ -65,6 +65,14 @@ struct PlaylistRenameResult {
  */
 esp_err_t playlist_rename_frame(const char *old_name, const char *new_name, PlaylistRenameResult &result);
 
+/**
+ * @brief 挂载 SD 后、加载轮播配置前，恢复被断电打断的照片重命名。
+ * @return ESP_OK 已恢复或无日志；其余错误表示日志仍在，调用方必须冻结写入并等待重启重试。
+ * @note 使用 SD 上的双槽 CRC 日志和原卡 CID；文件恢复后同步 playlist.json 与 NVS 显示引用，
+ *       任一步失败都不删除日志，也不清空未知文件。
+ */
+esp_err_t playlist_recover_rename();
+
 /** @brief 恢复出厂所需的 playlist.json 原样备份、重置计划与运行时快照。 */
 struct PlaylistFactoryResetPlan {
     uint8_t *original;

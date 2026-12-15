@@ -42,8 +42,8 @@ ResetEntryKind classify_reset_entry(const char *name, bool regular, bool frame_v
 
 /**
  * @brief 判断一个 NVS 键是否属于恢复出厂设置应清除的用户设置。
- * @note 仅清除 Wi-Fi 凭据/待机、天气服务凭据、BLE 绑定、显示恢复状态和用户 STA 副本；
- *       power/chg_drop_mv 校准及其他未知键必须保留。
+ * @note 仅清除 Wi-Fi 凭据/待机、天气服务凭据、NimBLE 配对对象键、显示恢复状态和用户
+ *       STA 副本；BLE local_irk_*、power/chg_drop_mv 校准及其他未知键必须保留。
  */
 bool reset_nvs_entry(const char *namespace_name, const char *key, bool preserve_power_screen);
 

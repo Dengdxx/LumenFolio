@@ -27,6 +27,7 @@
 #include "board_sleep.h"
 #include "board_wifi.h"
 #include "device_status.h"
+#include "display_reference.h"
 #include "driver/gpio.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_attr.h"
@@ -124,12 +125,7 @@ std::atomic<power::Level> s_level{power::Level::normal};
 RTC_DATA_ATTR bool s_shutdown_latched;
 // 沿用 power/shut_scr 的 0、1 兼容旧版本。普通文件名同时是最后成功的轮播游标。
 enum Screen : int32_t { Normal = 0, Shutdown = 1, Refreshing = 2, ShuttingDown = 3, StorageNotice = 4, Diagnostic = 5 };
-struct LastFrame {
-    uint32_t card;
-    int32_t day;
-    uint32_t index;
-    char name[BOARD_SD_FRAME_NAME_BYTES];
-};
+using LastFrame = lumenfolio::storage::FrameReference;
 RTC_DATA_ATTR Screen s_screen;
 std::atomic<Screen> s_visible_screen{Normal};
 LastFrame s_last_frame{}; // 启动阶段读入，随后仅显示任务更新。
@@ -1433,29 +1429,20 @@ esp_err_t app_rename_frame_reference(const char *old_name, const char *new_name,
 {
     changed = false;
     if (old_name == nullptr || new_name == nullptr ||
+        strlen(old_name) >= BOARD_SD_FRAME_NAME_BYTES ||
         strlen(new_name) >= BOARD_SD_FRAME_NAME_BYTES) {
         return ESP_ERR_INVALID_ARG;
     }
     if (strcmp(old_name, new_name) == 0) return ESP_OK;
+    if (!s_nvs_ready) return ESP_OK;
     std::lock_guard lock(s_frame_mutex);
-    if (!s_nvs_ready || s_last_frame.name[0] == '\0' ||
-        !lumenfolio::storage::same_name(s_last_frame.name, old_name)) {
-        return ESP_OK;
-    }
-
-    LastFrame next = s_last_frame;
-    memset(next.name, 0, sizeof(next.name));
-    strlcpy(next.name, new_name, sizeof(next.name));
-    nvs_handle_t handle = 0;
-    esp_err_t err = nvs_open("power", NVS_READWRITE, &handle);
-    if (err == ESP_OK) {
-        err = nvs_set_blob(handle, "frame_v1", &next, sizeof(next));
-        if (err == ESP_OK) err = nvs_commit(handle);
-        nvs_close(handle);
-    }
+    const esp_err_t err = lumenfolio::storage::rename_power_frame_reference(old_name, new_name, changed);
     if (err != ESP_OK) return err;
-    s_last_frame = next;
-    changed = true;
+    if (s_last_frame.card == board_sd_serial() &&
+        lumenfolio::storage::same_name(s_last_frame.name, old_name)) {
+        memset(s_last_frame.name, 0, sizeof(s_last_frame.name));
+        strlcpy(s_last_frame.name, new_name, sizeof(s_last_frame.name));
+    }
     return ESP_OK;
 }
 
@@ -1508,6 +1495,11 @@ bool app_factory_reset_in_progress()
 }
 
 void app_factory_reset_hold_boot_pending(bool preserve_power_screen)
+{
+    app_storage_hold_boot_pending(preserve_power_screen);
+}
+
+void app_storage_hold_boot_pending(bool preserve_power_screen)
 {
     std::lock_guard lock(s_storage_mutex);
     clear_user_restore_state(preserve_power_screen);
@@ -1794,17 +1786,26 @@ extern "C" void app_main(void)
 
     // TF 卡：插着就挂上并把根目录打出来；挂载失败绝不格式化。
     bool reset_pending = factory_reset_pending();
+    bool rename_recovery_pending = false;
     if (board_sd_mount() == ESP_OK) {
         if (reset_pending) {
             (void)factory_reset_resume_sd(preserve_power_screen);
             reset_pending = factory_reset_pending();
         }
+        if (!reset_pending) {
+            const esp_err_t rename_recovery = playlist_recover_rename();
+            if (rename_recovery != ESP_OK) {
+                ESP_LOGE(kTag, "重命名恢复尚未完成：%s", esp_err_to_name(rename_recovery));
+                rename_recovery_pending = true;
+            }
+        }
         const int entries = board_sd_list(BOARD_SD_MOUNT_POINT, 20);
         ESP_LOGI(kTag, "根目录共 %d 个条目", entries);
     }
-    if (reset_pending) {
-        ESP_LOGE(kTag, "恢复出厂启动收尾尚未完成，冻结写入并保留标记；重启后继续");
-        app_factory_reset_hold_boot_pending(preserve_power_screen);
+    const bool storage_recovery_pending = reset_pending || rename_recovery_pending;
+    if (storage_recovery_pending) {
+        ESP_LOGE(kTag, "启动存储恢复尚未完成，冻结写入并保留恢复日志；重启后继续");
+        app_storage_hold_boot_pending(preserve_power_screen);
     }
 
     // HTTP 服务绑定所有接口，先启动回环和路由，BLE 不依赖 Wi-Fi 拿到 IP。
@@ -1812,8 +1813,8 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     otaServiceSetMaintenanceCheck(storage_write_locked_for_ota);
     ESP_ERROR_CHECK(otaServiceStart());
-    ESP_ERROR_CHECK(playlist_init(!reset_pending));
-    if (!reset_pending) resume_frame();
+    ESP_ERROR_CHECK(playlist_init(!storage_recovery_pending));
+    if (!storage_recovery_pending) resume_frame();
     if (board_power_init() == ESP_OK) {
 #if CONFIG_PM_ENABLE
         (void)esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "adc", &s_sampling_lock);

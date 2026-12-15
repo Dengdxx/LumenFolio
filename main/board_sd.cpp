@@ -25,6 +25,19 @@
 #include "sdmmc_cmd.h"
 #include "storage_reset_policy.h"
 #include "storage_name.h"
+#include "storage_fault_hooks.h"
+
+#ifdef _WIN32
+#include <io.h>
+#endif
+#if defined(_WIN32) && defined(LUMEN_STORAGE_HOST_TEST)
+#include "host_fs.h"
+#define fopen(path, mode) host_utf8_fopen((path), (mode))
+#define stat(path, info) host_utf8_stat((path), (info))
+#define rename(old_path, new_path) host_utf8_rename((old_path), (new_path))
+#define unlink(path) host_utf8_unlink((path))
+#define rmdir(path) host_utf8_rmdir((path))
+#endif
 
 namespace {
 
@@ -36,7 +49,19 @@ constexpr size_t kAllocationUnit = 16 * 1024;
 constexpr int kMaxFreqKhz = SDMMC_FREQ_DEFAULT;
 constexpr char kSystemFolder[] = BOARD_SD_MOUNT_POINT "/LumenFolio";
 constexpr char kResetStaging[] = BOARD_SD_MOUNT_POINT "/LumenFolio/factory-reset-photos";
+constexpr char kRenameJournalA[] = BOARD_SD_MOUNT_POINT "/LumenFolio/rename.journal.a";
+constexpr char kRenameJournalB[] = BOARD_SD_MOUNT_POINT "/LumenFolio/rename.journal.b";
+constexpr char kRenameJournalNew[] = BOARD_SD_MOUNT_POINT "/LumenFolio/rename.journal.new";
 constexpr size_t kResetLogNames = 8;
+
+int make_directory(const char *path)
+{
+#if defined(_WIN32) && defined(LUMEN_STORAGE_HOST_TEST)
+    return host_utf8_mkdir(path);
+#else
+    return mkdir(path, 0755);
+#endif
+}
 
 std::atomic<sdmmc_card_t *> s_card = nullptr;
 // 只在访问卡时持锁，避免深睡卸载与读卡交错，网络发送在锁外进行。
@@ -72,6 +97,79 @@ uint32_t board_sd_serial()
     const auto *card = s_card.load();
     return card ? card->cid.serial : 0;
 }
+
+namespace {
+
+bool capture_card_identity_locked(const sdmmc_card_t *card, board_sd_card_id &identity)
+{
+    if (card == nullptr) return false;
+    memset(&identity, 0, sizeof(identity));
+    identity.mfg_id = static_cast<uint32_t>(card->cid.mfg_id);
+    identity.oem_id = static_cast<uint32_t>(card->cid.oem_id);
+    memcpy(identity.name, card->cid.name, sizeof(identity.name));
+    identity.revision = static_cast<uint32_t>(card->cid.revision);
+    identity.serial = static_cast<uint32_t>(card->cid.serial);
+    identity.date = static_cast<uint32_t>(card->cid.date);
+    return true;
+}
+
+bool card_matches_locked(const board_sd_card_id &expected)
+{
+    board_sd_card_id current = {};
+    return capture_card_identity_locked(s_card.load(), current) &&
+           memcmp(&current, &expected, sizeof(current)) == 0;
+}
+
+bool sync_file(FILE *file)
+{
+    if (fflush(file) != 0) return false;
+#ifdef _WIN32
+    return _commit(fileno(file)) == 0;
+#else
+    return fsync(fileno(file)) == 0;
+#endif
+}
+
+}  // namespace
+
+esp_err_t board_sd_card_identity(board_sd_card_id &identity)
+{
+    std::lock_guard lock(s_sd_mutex);
+    return capture_card_identity_locked(s_card.load(), identity)
+               ? ESP_OK
+               : ESP_ERR_INVALID_STATE;
+}
+
+bool board_sd_card_matches(const board_sd_card_id &identity)
+{
+    std::lock_guard lock(s_sd_mutex);
+    return card_matches_locked(identity);
+}
+
+#ifdef LUMEN_STORAGE_HOST_TEST
+namespace {
+sdmmc_card_t s_host_card = {};
+}
+
+void board_sd_test_set_card_identity(const board_sd_card_id &identity)
+{
+    std::lock_guard lock(s_sd_mutex);
+    memset(&s_host_card, 0, sizeof(s_host_card));
+    s_host_card.cid.mfg_id = static_cast<int>(identity.mfg_id);
+    s_host_card.cid.oem_id = static_cast<int>(identity.oem_id);
+    memcpy(s_host_card.cid.name, identity.name, sizeof(identity.name));
+    s_host_card.cid.revision = static_cast<int>(identity.revision);
+    s_host_card.cid.serial = static_cast<int>(identity.serial);
+    s_host_card.cid.date = static_cast<int>(identity.date);
+    s_card = &s_host_card;
+}
+
+void board_sd_test_clear_card()
+{
+    std::lock_guard lock(s_sd_mutex);
+    s_card = nullptr;
+}
+#endif
 
 esp_err_t board_sd_storage(uint64_t &used, uint64_t &total)
 {
@@ -316,7 +414,7 @@ esp_err_t open_browse_path(const char *path, FILE *&file, size_t &size, board_sd
     if (!S_ISREG(stat_info.st_mode)) {
         return ESP_ERR_NOT_FOUND;
     }
-    if (stat_info.st_size < EPD_FRAME_ZLIB_HEADER_BYTES) {
+    if (stat_info.st_size < static_cast<off_t>(EPD_FRAME_ZLIB_HEADER_BYTES)) {
         return ESP_ERR_INVALID_RESPONSE;
     }
     FILE *opened = fopen(path, "rb");
@@ -439,7 +537,7 @@ esp_err_t ensure_system_folder()
         return S_ISDIR(info.st_mode) ? ESP_OK : ESP_ERR_NOT_ALLOWED;
     }
     if (errno != ENOENT) return ESP_FAIL;
-    if (mkdir(kSystemFolder, 0755) == 0 || errno == EEXIST) return ESP_OK;
+    if (make_directory(kSystemFolder) == 0 || errno == EEXIST) return ESP_OK;
     return ESP_FAIL;
 }
 
@@ -478,7 +576,7 @@ esp_err_t prepare_reset_staging_locked(bool create, bool require_empty)
     if (exists || !create) return ESP_OK;
     err = ensure_system_folder();
     if (err != ESP_OK) return err;
-    if (mkdir(kResetStaging, 0755) == 0) return ESP_OK;
+    if (make_directory(kResetStaging) == 0) return ESP_OK;
     return errno == EEXIST ? ESP_OK : ESP_FAIL;
 }
 
@@ -751,6 +849,392 @@ esp_err_t board_sd_browse_open(const char *name, size_t &size)
     return s_browse_file != nullptr ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
 
+namespace {
+
+constexpr size_t kRenameJournalBytes = 512;
+constexpr uint32_t kRenameJournalMagic = 0x4a52464cU;
+constexpr uint16_t kRenameJournalVersion = 2;
+constexpr uint8_t kRenameFlagRollback = 1;
+constexpr uint8_t kRenameFlagCaseOnly = 2;
+
+struct RenameJournalRecord {
+    board_sd_rename_mode mode;
+    bool case_only;
+    uint32_t sequence;
+    char old_name[BOARD_SD_FRAME_NAME_BYTES];
+    char new_name[BOARD_SD_FRAME_NAME_BYTES];
+    char temp_name[64];
+    board_sd_card_id card;
+    uint64_t file_size;
+    uint32_t content_crc;
+};
+
+void put_u16(uint8_t *out, uint16_t value)
+{
+    out[0] = static_cast<uint8_t>(value);
+    out[1] = static_cast<uint8_t>(value >> 8);
+}
+
+void put_u32(uint8_t *out, uint32_t value)
+{
+    for (size_t index = 0; index < 4; ++index) {
+        out[index] = static_cast<uint8_t>(value >> (index * 8));
+    }
+}
+
+uint16_t get_u16(const uint8_t *in)
+{
+    return static_cast<uint16_t>(in[0]) | static_cast<uint16_t>(in[1] << 8);
+}
+
+uint32_t get_u32(const uint8_t *in)
+{
+    uint32_t value = 0;
+    for (size_t index = 0; index < 4; ++index) {
+        value |= static_cast<uint32_t>(in[index]) << (index * 8);
+    }
+    return value;
+}
+
+uint64_t get_u64(const uint8_t *in)
+{
+    uint64_t value = 0;
+    for (size_t index = 0; index < 8; ++index) {
+        value |= static_cast<uint64_t>(in[index]) << (index * 8);
+    }
+    return value;
+}
+
+uint32_t crc32_update(uint32_t crc, const uint8_t *data, size_t size)
+{
+    for (size_t index = 0; index < size; ++index) {
+        crc ^= data[index];
+        for (int bit = 0; bit < 8; ++bit) {
+            crc = (crc >> 1) ^ ((crc & 1U) ? 0xedb88320U : 0U);
+        }
+    }
+    return crc;
+}
+
+uint32_t rename_crc32(const uint8_t *data, size_t size)
+{
+    return crc32_update(0xffffffffU, data, size) ^ 0xffffffffU;
+}
+
+void serialize_rename_record(const RenameJournalRecord &record, uint8_t *out)
+{
+    memset(out, 0, kRenameJournalBytes);
+    put_u32(out + 0, kRenameJournalMagic);
+    put_u16(out + 4, kRenameJournalVersion);
+    out[6] = static_cast<uint8_t>((record.mode == board_sd_rename_mode::rollback ? kRenameFlagRollback : 0) |
+                                  (record.case_only ? kRenameFlagCaseOnly : 0));
+    put_u32(out + 8, record.sequence);
+    memcpy(out + 12, record.old_name, sizeof(record.old_name));
+    memcpy(out + 108, record.new_name, sizeof(record.new_name));
+    memcpy(out + 204, record.temp_name, sizeof(record.temp_name));
+    put_u32(out + 268, record.card.mfg_id);
+    put_u32(out + 272, record.card.oem_id);
+    memcpy(out + 276, record.card.name, sizeof(record.card.name));
+    put_u32(out + 284, record.card.revision);
+    put_u32(out + 288, record.card.serial);
+    put_u32(out + 292, record.card.date);
+    for (size_t index = 0; index < 8; ++index) {
+        out[296 + index] = static_cast<uint8_t>(record.file_size >> (index * 8));
+    }
+    put_u32(out + 304, record.content_crc);
+    put_u32(out + kRenameJournalBytes - 4, rename_crc32(out, kRenameJournalBytes - 4));
+}
+
+bool deserialize_rename_record(const uint8_t *in, RenameJournalRecord &record)
+{
+    if (get_u32(in + 0) != kRenameJournalMagic ||
+        get_u16(in + 4) != kRenameJournalVersion ||
+        get_u32(in + kRenameJournalBytes - 4) != rename_crc32(in, kRenameJournalBytes - 4)) {
+        return false;
+    }
+    memset(&record, 0, sizeof(record));
+    record.mode = (in[6] & kRenameFlagRollback) ? board_sd_rename_mode::rollback
+                                                : board_sd_rename_mode::commit;
+    record.case_only = (in[6] & kRenameFlagCaseOnly) != 0;
+    record.sequence = get_u32(in + 8);
+    memcpy(record.old_name, in + 12, sizeof(record.old_name));
+    memcpy(record.new_name, in + 108, sizeof(record.new_name));
+    memcpy(record.temp_name, in + 204, sizeof(record.temp_name));
+    record.card.mfg_id = get_u32(in + 268);
+    record.card.oem_id = get_u32(in + 272);
+    memcpy(record.card.name, in + 276, sizeof(record.card.name));
+    record.card.revision = get_u32(in + 284);
+    record.card.serial = get_u32(in + 288);
+    record.card.date = get_u32(in + 292);
+    record.file_size = get_u64(in + 296);
+    record.content_crc = get_u32(in + 304);
+    if (record.old_name[sizeof(record.old_name) - 1] != '\0' ||
+        record.new_name[sizeof(record.new_name) - 1] != '\0' ||
+        record.temp_name[sizeof(record.temp_name) - 1] != '\0' || !is_frame_name(record.old_name) ||
+        !is_frame_name(record.new_name) ||
+        lumenfolio::storage::system_component_name(record.old_name) ||
+        lumenfolio::storage::system_component_name(record.new_name) || record.file_size == 0) {
+        return false;
+    }
+    if ((in[6] & static_cast<uint8_t>(~(kRenameFlagRollback | kRenameFlagCaseOnly))) != 0) {
+        return false;
+    }
+    for (size_t index = 308; index < kRenameJournalBytes - 4; ++index) {
+        if (in[index] != 0) return false;
+    }
+    if (record.case_only) {
+        constexpr char kPrefix[] = "LumenFolio-rename-";
+        constexpr char kSuffix[] = ".tmp";
+        const size_t length = strlen(record.temp_name);
+        if (!lumenfolio::storage::same_name(record.old_name, record.new_name) ||
+            strcmp(record.old_name, record.new_name) == 0 ||
+            strncmp(record.temp_name, kPrefix, sizeof(kPrefix) - 1) != 0 ||
+            length <= sizeof(kSuffix) - 1 ||
+            strcmp(record.temp_name + length - (sizeof(kSuffix) - 1), kSuffix) != 0 ||
+            strpbrk(record.temp_name, "/\\:") != nullptr) {
+            return false;
+        }
+    } else {
+        if (lumenfolio::storage::same_name(record.old_name, record.new_name) ||
+            record.temp_name[0] != '\0') {
+            return false;
+        }
+    }
+    return true;
+}
+
+esp_err_t read_rename_journal_slot(const char *path, RenameJournalRecord &record)
+{
+    struct stat info = {};
+    if (stat(path, &info) != 0) {
+        return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+    }
+    if (!S_ISREG(info.st_mode) || info.st_size != static_cast<off_t>(kRenameJournalBytes)) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    FILE *file = fopen(path, "rb");
+    if (file == nullptr) return ESP_FAIL;
+    uint8_t bytes[kRenameJournalBytes] = {};
+    const bool read = fread(bytes, 1, sizeof(bytes), file) == sizeof(bytes);
+    const bool complete = fgetc(file) == EOF && !ferror(file);
+    fclose(file);
+    if (!read || !complete || !deserialize_rename_record(bytes, record)) {
+        return ESP_ERR_INVALID_CRC;
+    }
+    return ESP_OK;
+}
+
+esp_err_t read_latest_rename_journal(RenameJournalRecord &record, int &slot)
+{
+    slot = -1;
+    RenameJournalRecord first = {};
+    RenameJournalRecord second = {};
+    const esp_err_t first_err = read_rename_journal_slot(kRenameJournalA, first);
+    const esp_err_t second_err = read_rename_journal_slot(kRenameJournalB, second);
+    if (first_err != ESP_OK && second_err != ESP_OK) {
+        if (first_err == ESP_ERR_NOT_FOUND && second_err == ESP_ERR_NOT_FOUND) {
+            return ESP_ERR_NOT_FOUND;
+        }
+        return first_err != ESP_ERR_NOT_FOUND ? first_err : second_err;
+    }
+    if (first_err == ESP_OK && second_err == ESP_OK) {
+        if (first.sequence == second.sequence) return ESP_ERR_INVALID_RESPONSE;
+        if (first.sequence > second.sequence) {
+            record = first;
+            slot = 0;
+        } else {
+            record = second;
+            slot = 1;
+        }
+        return ESP_OK;
+    }
+    if (first_err == ESP_OK) {
+        record = first;
+        slot = 0;
+        return ESP_OK;
+    }
+    record = second;
+    slot = 1;
+    return ESP_OK;
+}
+
+bool rename_journal_slots_present_locked()
+{
+    for (const char *path : {kRenameJournalA, kRenameJournalB}) {
+        struct stat info = {};
+        if (stat(path, &info) == 0 || errno != ENOENT) return true;
+    }
+    return false;
+}
+
+esp_err_t write_rename_journal_slot_locked(const RenameJournalRecord &record, const char *slot_path)
+{
+    struct stat target = {};
+    if (stat(slot_path, &target) == 0 || errno != ENOENT) return ESP_ERR_NOT_ALLOWED;
+    uint8_t bytes[kRenameJournalBytes] = {};
+    serialize_rename_record(record, bytes);
+    FILE *file = fopen(kRenameJournalNew, "wb");
+    if (file == nullptr) return ESP_FAIL;
+    const bool written = fwrite(bytes, 1, sizeof(bytes), file) == sizeof(bytes);
+    const bool synced = written && sync_file(file);
+    const bool closed = fclose(file) == 0;
+    if (!written || !synced || !closed) {
+        unlink(kRenameJournalNew);
+        return ESP_FAIL;
+    }
+    if (rename(kRenameJournalNew, slot_path) != 0) {
+        unlink(kRenameJournalNew);
+        return ESP_FAIL;
+    }
+    RenameJournalRecord verified = {};
+    if (read_rename_journal_slot(slot_path, verified) != ESP_OK) {
+        unlink(slot_path);
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+esp_err_t clear_rename_journal_slots_locked()
+{
+    for (const char *path : {kRenameJournalA, kRenameJournalB, kRenameJournalNew}) {
+        if (unlink(path) != 0 && errno != ENOENT) return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+RenameJournalRecord make_rename_record(const board_sd_rename_info &info,
+                                       const board_sd_card_id &card, uint64_t file_size,
+                                       uint32_t content_crc, uint32_t sequence,
+                                       board_sd_rename_mode mode)
+{
+    RenameJournalRecord record = {};
+    record.mode = mode;
+    record.case_only = info.case_only;
+    record.sequence = sequence;
+    strlcpy(record.old_name, info.old_name, sizeof(record.old_name));
+    strlcpy(record.new_name, info.new_name, sizeof(record.new_name));
+    strlcpy(record.temp_name, info.temp_name, sizeof(record.temp_name));
+    record.card = card;
+    record.file_size = file_size;
+    record.content_crc = content_crc;
+    return record;
+}
+
+enum class ExactEntryKind : uint8_t {
+    absent,
+    regular,
+    other,
+};
+
+esp_err_t root_exact_entry_locked(const char *name, ExactEntryKind &kind, size_t *bytes = nullptr)
+{
+    kind = ExactEntryKind::absent;
+    if (bytes != nullptr) *bytes = 0;
+    DIR *root = opendir(BOARD_SD_MOUNT_POINT);
+    if (root == nullptr) return ESP_FAIL;
+    bool found = false;
+    for (;;) {
+        errno = 0;
+        const struct dirent *entry = readdir(root);
+        if (entry == nullptr) {
+            const bool failed = errno != 0;
+            closedir(root);
+            return failed ? ESP_FAIL : ESP_OK;
+        }
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+        if (strcmp(entry->d_name, name) != 0) continue;
+        found = true;
+        break;
+    }
+    closedir(root);
+    if (!found) return ESP_OK;
+    char path[sizeof(BOARD_SD_MOUNT_POINT) + 256];
+    snprintf(path, sizeof(path), "%s/%s", BOARD_SD_MOUNT_POINT, name);
+    struct stat info = {};
+    if (stat(path, &info) != 0) return errno == ENOENT ? ESP_OK : ESP_FAIL;
+    kind = S_ISREG(info.st_mode) ? ExactEntryKind::regular : ExactEntryKind::other;
+    if (bytes != nullptr && S_ISREG(info.st_mode)) *bytes = static_cast<size_t>(info.st_size);
+    return ESP_OK;
+}
+
+esp_err_t root_conflicting_entry_locked(const char *target_name, const char *allowed_exact_a,
+                                        const char *allowed_exact_b, bool &conflict)
+{
+    conflict = false;
+    DIR *root = opendir(BOARD_SD_MOUNT_POINT);
+    if (root == nullptr) return ESP_FAIL;
+    esp_err_t err = ESP_OK;
+    for (;;) {
+        errno = 0;
+        const struct dirent *entry = readdir(root);
+        if (entry == nullptr) {
+            if (errno != 0) err = ESP_FAIL;
+            break;
+        }
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+        if (!lumenfolio::storage::same_name(entry->d_name, target_name)) continue;
+        if (allowed_exact_a != nullptr && strcmp(entry->d_name, allowed_exact_a) == 0) continue;
+        if (allowed_exact_b != nullptr && strcmp(entry->d_name, allowed_exact_b) == 0) continue;
+        conflict = true;
+        break;
+    }
+    closedir(root);
+    return err;
+}
+
+esp_err_t rename_photo_crc_locked(const char *path, uint64_t expected_size, uint32_t &crc)
+{
+    crc = 0;
+    FILE *file = fopen(path, "rb");
+    if (file == nullptr) return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+    uint8_t buffer[512];
+    uint32_t running = 0xffffffffU;
+    uint64_t total = 0;
+    esp_err_t err = ESP_OK;
+    for (;;) {
+        const size_t read = fread(buffer, 1, sizeof(buffer), file);
+        if (read != 0) {
+            running = crc32_update(running, buffer, read);
+            total += read;
+        }
+        if (read < sizeof(buffer)) {
+            if (ferror(file)) err = ESP_FAIL;
+            break;
+        }
+    }
+    fclose(file);
+    if (err != ESP_OK) return err;
+    if (total != expected_size) return ESP_ERR_INVALID_RESPONSE;
+    crc = running ^ 0xffffffffU;
+    return ESP_OK;
+}
+
+esp_err_t validate_rename_photo_locked(const char *path, const char *name, uint64_t expected_size,
+                                       uint32_t expected_crc)
+{
+    const bool journal_temp = name != nullptr && !has_bin_suffix(name);
+    const char *classify_name = journal_temp ? "LumenFolio-photo.bin" : name;
+    ResetEntryScan scan;
+    const esp_err_t err = classify_reset_path(path, classify_name, scan);
+    if (err != ESP_OK) return err;
+    if (scan.kind != lumenfolio::storage::ResetEntryKind::ordinary_photo) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    struct stat info = {};
+    if (stat(path, &info) != 0) return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+    if (!S_ISREG(info.st_mode) || info.st_size < 0 ||
+        static_cast<uint64_t>(info.st_size) != expected_size) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    uint32_t crc = 0;
+    const esp_err_t crc_err = rename_photo_crc_locked(path, expected_size, crc);
+    if (crc_err != ESP_OK) return crc_err;
+    if (crc != expected_crc) return ESP_ERR_INVALID_CRC;
+    return ESP_OK;
+}
+
+}  // namespace
+
 esp_err_t board_sd_delete_frame(const char *name)
 {
     if (!is_frame_name(name)) {
@@ -778,10 +1262,10 @@ esp_err_t board_sd_delete_frame(const char *name)
     return ESP_OK;
 }
 
-esp_err_t board_sd_rename_frame(const char *old_name, const char *new_name, bool &changed,
-                                char *original_name, size_t original_size)
+esp_err_t board_sd_rename_prepare(const char *old_name, const char *new_name,
+                                  board_sd_rename_info &info)
 {
-    changed = false;
+    info = {};
     if (!is_frame_name(old_name) || !is_frame_name(new_name)) return ESP_ERR_INVALID_ARG;
     if (lumenfolio::storage::system_component_name(old_name) ||
         lumenfolio::storage::system_component_name(new_name)) {
@@ -790,8 +1274,10 @@ esp_err_t board_sd_rename_frame(const char *old_name, const char *new_name, bool
 
     std::lock_guard lock(s_sd_mutex);
     if (s_card == nullptr) return ESP_ERR_INVALID_STATE;
+    if (rename_journal_slots_present_locked()) return ESP_ERR_NOT_ALLOWED;
 
     char source_name[BOARD_SD_FRAME_NAME_BYTES] = {};
+    char conflict_name[BOARD_SD_FRAME_NAME_BYTES] = {};
     bool source_regular = false;
     int source_matches = 0;
     bool conflict = false;
@@ -820,16 +1306,18 @@ esp_err_t board_sd_rename_frame(const char *old_name, const char *new_name, bool
             if (source_matches > 1) conflict = true;
         } else if (lumenfolio::storage::same_name(name, new_name)) {
             conflict = true;
+            strlcpy(conflict_name, name, sizeof(conflict_name));
         }
     }
     closedir(dir);
     if (directory_error) return ESP_FAIL;
     if (conflict) {
-        if (source_matches == 1 && !lumenfolio::storage::same_name(source_name, new_name)) {
-            char target_path[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
-            snprintf(target_path, sizeof(target_path), "%s/%s", BOARD_SD_MOUNT_POINT, new_name);
+        if (source_matches == 1 && !lumenfolio::storage::same_name(source_name, new_name) &&
+            conflict_name[0] != '\0') {
+            char target_path[sizeof(BOARD_SD_MOUNT_POINT) + 256];
+            snprintf(target_path, sizeof(target_path), "%s/%s", BOARD_SD_MOUNT_POINT, conflict_name);
             ResetEntryScan target_scan;
-            const esp_err_t target_err = classify_reset_path(target_path, new_name, target_scan);
+            const esp_err_t target_err = classify_reset_path(target_path, conflict_name, target_scan);
             if (target_err == ESP_OK &&
                 (target_scan.kind == lumenfolio::storage::ResetEntryKind::component ||
                  target_scan.tail_kind == lumenfolio::storage::ResetTailKind::component)) {
@@ -856,42 +1344,262 @@ esp_err_t board_sd_rename_frame(const char *old_name, const char *new_name, bool
     if (scan.kind != lumenfolio::storage::ResetEntryKind::ordinary_photo) {
         return ESP_ERR_INVALID_RESPONSE;
     }
-    if (original_name != nullptr && original_size != 0) {
-        strlcpy(original_name, source_name, original_size);
+
+    strlcpy(info.old_name, source_name, sizeof(info.old_name));
+    strlcpy(info.new_name, new_name, sizeof(info.new_name));
+    if (strcmp(old_name, new_name) == 0 || strcmp(source_name, new_name) == 0) {
+        info.changed = false;
+        return ESP_OK;
     }
-
-    if (strcmp(old_name, new_name) == 0) return ESP_OK;
-    if (strcmp(source_name, new_name) == 0) return ESP_OK;
-
-    const bool case_only = lumenfolio::storage::same_name(source_name, new_name);
-    if (case_only) {
-        char temp_path[sizeof(BOARD_SD_MOUNT_POINT) + 40] = {};
+    info.case_only = lumenfolio::storage::same_name(source_name, new_name);
+    if (info.case_only) {
         bool temp_ready = false;
         for (unsigned attempt = 0; attempt < 16; ++attempt) {
-            snprintf(temp_path, sizeof(temp_path), "%s/LumenFolio-rename-%u.tmp",
-                     BOARD_SD_MOUNT_POINT, attempt);
+            char candidate[64] = {};
+            snprintf(candidate, sizeof(candidate), "LumenFolio-rename-%u.tmp", attempt);
+            char temp_path[sizeof(BOARD_SD_MOUNT_POINT) + 64] = {};
+            snprintf(temp_path, sizeof(temp_path), "%s/%s", BOARD_SD_MOUNT_POINT, candidate);
             struct stat temp_info = {};
             if (stat(temp_path, &temp_info) != 0 && errno == ENOENT) {
+                strlcpy(info.temp_name, candidate, sizeof(info.temp_name));
                 temp_ready = true;
                 break;
             }
         }
         if (!temp_ready) return ESP_FAIL;
+    }
+
+    const esp_err_t folder_err = ensure_system_folder();
+    if (folder_err != ESP_OK) return folder_err;
+    struct stat source_info = {};
+    if (stat(source_path, &source_info) != 0 || !S_ISREG(source_info.st_mode)) {
+        return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+    }
+    uint32_t content_crc = 0;
+    const esp_err_t crc_err =
+        rename_photo_crc_locked(source_path, static_cast<uint64_t>(source_info.st_size), content_crc);
+    if (crc_err != ESP_OK) return crc_err;
+    board_sd_card_id card = {};
+    if (!capture_card_identity_locked(s_card.load(), card)) return ESP_ERR_INVALID_STATE;
+    const RenameJournalRecord record =
+        make_rename_record(info, card, static_cast<uint64_t>(source_info.st_size), content_crc, 1,
+                           board_sd_rename_mode::commit);
+    const esp_err_t journal_err = write_rename_journal_slot_locked(record, kRenameJournalA);
+    if (journal_err != ESP_OK) return journal_err;
+    info.changed = true;
+    LUMEN_STORAGE_FAULT_POINT("rename.after_journal");
+    return ESP_OK;
+}
+
+esp_err_t board_sd_rename_apply(const board_sd_rename_info &info)
+{
+    if (!info.changed) return ESP_OK;
+    std::lock_guard lock(s_sd_mutex);
+    if (s_card == nullptr) return ESP_ERR_INVALID_STATE;
+    RenameJournalRecord record = {};
+    int slot = -1;
+    const esp_err_t journal_err = read_latest_rename_journal(record, slot);
+    if (journal_err != ESP_OK) return journal_err;
+    if (record.mode != board_sd_rename_mode::commit || !card_matches_locked(record.card) ||
+        record.case_only != info.case_only || strcmp(record.old_name, info.old_name) != 0 ||
+        strcmp(record.new_name, info.new_name) != 0 ||
+        strcmp(record.temp_name, info.temp_name) != 0) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    char source_path[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
+    char target_path[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
+    char temp_path[sizeof(BOARD_SD_MOUNT_POINT) + 64] = {};
+    snprintf(source_path, sizeof(source_path), "%s/%s", BOARD_SD_MOUNT_POINT, info.old_name);
+    snprintf(target_path, sizeof(target_path), "%s/%s", BOARD_SD_MOUNT_POINT, info.new_name);
+    if (info.case_only) {
+        snprintf(temp_path, sizeof(temp_path), "%s/%s", BOARD_SD_MOUNT_POINT, info.temp_name);
+    }
+    ExactEntryKind source_kind = ExactEntryKind::absent;
+    const esp_err_t source_err = root_exact_entry_locked(info.old_name, source_kind);
+    if (source_err != ESP_OK) return source_err;
+    if (source_kind != ExactEntryKind::regular) return ESP_ERR_NOT_FOUND;
+    const esp_err_t source_validate =
+        validate_rename_photo_locked(source_path, info.old_name, record.file_size, record.content_crc);
+    if (source_validate != ESP_OK) return source_validate;
+    bool target_conflict = false;
+    const esp_err_t conflict_err = root_conflicting_entry_locked(
+        info.new_name, info.case_only ? info.old_name : nullptr, nullptr, target_conflict);
+    if (conflict_err != ESP_OK) return conflict_err;
+    if (target_conflict) return ESP_ERR_NOT_ALLOWED;
+
+    if (info.case_only) {
+        ExactEntryKind temp_kind = ExactEntryKind::absent;
+        const esp_err_t temp_err = root_exact_entry_locked(info.temp_name, temp_kind);
+        if (temp_err != ESP_OK) return temp_err;
+        if (temp_kind != ExactEntryKind::absent) return ESP_ERR_NOT_ALLOWED;
         if (rename(source_path, temp_path) != 0) return ESP_FAIL;
+        LUMEN_STORAGE_FAULT_POINT("rename.after_first_rename");
+        const esp_err_t temp_validate =
+            validate_rename_photo_locked(temp_path, info.temp_name, record.file_size, record.content_crc);
+        if (temp_validate != ESP_OK) return temp_validate;
+        if (LUMEN_STORAGE_FAIL_POINT("rename.before_second_rename")) return ESP_FAIL;
+        const esp_err_t second_conflict =
+            root_conflicting_entry_locked(info.new_name, nullptr, nullptr, target_conflict);
+        if (second_conflict != ESP_OK) return second_conflict;
+        if (target_conflict) return ESP_ERR_NOT_ALLOWED;
         if (rename(temp_path, target_path) != 0) {
             const int second_errno = errno;
-            if (rename(temp_path, source_path) != 0) {
-                ESP_LOGE(kTag, "大小写重命名回滚失败：%s（errno %d）", source_name, errno);
-            }
             return second_errno == EEXIST || second_errno == ENOTEMPTY ? ESP_ERR_NOT_ALLOWED : ESP_FAIL;
         }
-    } else if (rename(source_path, target_path) != 0) {
-        if (errno == ENOENT) return ESP_ERR_NOT_FOUND;
+    } else {
+        if (LUMEN_STORAGE_FAIL_POINT("rename.before_rename")) return ESP_FAIL;
+        if (rename(source_path, target_path) != 0) {
+            if (errno == ENOENT) return ESP_ERR_NOT_FOUND;
+            if (errno == EEXIST || errno == ENOTEMPTY) return ESP_ERR_NOT_ALLOWED;
+            return ESP_FAIL;
+        }
+    }
+    LUMEN_STORAGE_FAULT_POINT("rename.after_second_rename");
+    return ESP_OK;
+}
+
+esp_err_t board_sd_rename_mark_rollback()
+{
+    std::lock_guard lock(s_sd_mutex);
+    if (s_card == nullptr) return ESP_ERR_INVALID_STATE;
+    RenameJournalRecord current = {};
+    int slot = -1;
+    const esp_err_t read_err = read_latest_rename_journal(current, slot);
+    if (read_err != ESP_OK) return read_err;
+    if (!card_matches_locked(current.card)) return ESP_ERR_NOT_ALLOWED;
+    if (current.mode == board_sd_rename_mode::rollback) return ESP_OK;
+    RenameJournalRecord rollback = current;
+    rollback.mode = board_sd_rename_mode::rollback;
+    rollback.sequence = current.sequence + 1;
+    const char *target_slot = slot == 0 ? kRenameJournalB : kRenameJournalA;
+    const esp_err_t write_err = write_rename_journal_slot_locked(rollback, target_slot);
+    if (write_err == ESP_OK) LUMEN_STORAGE_FAULT_POINT("rename.after_rollback_mark");
+    return write_err;
+}
+
+esp_err_t board_sd_rename_recover_files(board_sd_rename_recovery &recovery)
+{
+    recovery = {};
+    std::lock_guard lock(s_sd_mutex);
+    if (s_card == nullptr) return ESP_ERR_INVALID_STATE;
+    RenameJournalRecord record = {};
+    int slot = -1;
+    const esp_err_t read_err = read_latest_rename_journal(record, slot);
+    if (read_err != ESP_OK) return read_err;
+    recovery.mode = record.mode;
+    strlcpy(recovery.old_name, record.old_name, sizeof(recovery.old_name));
+    strlcpy(recovery.new_name, record.new_name, sizeof(recovery.new_name));
+    if (!card_matches_locked(record.card)) {
+        ESP_LOGE(kTag, "重命名日志与当前 SD 卡 CID 不一致，拒绝移动文件");
+        return ESP_ERR_NOT_ALLOWED;
+    }
+
+    const bool rollback = record.mode == board_sd_rename_mode::rollback;
+    const char *desired_name = rollback ? record.old_name : record.new_name;
+    const char *other_name = rollback ? record.new_name : record.old_name;
+    char desired_path[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
+    char other_path[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
+    char temp_path[sizeof(BOARD_SD_MOUNT_POINT) + 64] = {};
+    snprintf(desired_path, sizeof(desired_path), "%s/%s", BOARD_SD_MOUNT_POINT, desired_name);
+    snprintf(other_path, sizeof(other_path), "%s/%s", BOARD_SD_MOUNT_POINT, other_name);
+    if (record.temp_name[0] != '\0') {
+        snprintf(temp_path, sizeof(temp_path), "%s/%s", BOARD_SD_MOUNT_POINT, record.temp_name);
+    }
+
+    ExactEntryKind desired_kind = ExactEntryKind::absent;
+    ExactEntryKind other_kind = ExactEntryKind::absent;
+    ExactEntryKind temp_kind = ExactEntryKind::absent;
+    esp_err_t err = root_exact_entry_locked(desired_name, desired_kind);
+    if (err == ESP_OK) err = root_exact_entry_locked(other_name, other_kind);
+    if (err == ESP_OK && record.temp_name[0] != '\0') {
+        err = root_exact_entry_locked(record.temp_name, temp_kind);
+    }
+    if (err != ESP_OK) return err;
+    bool variant_conflict = false;
+    err = root_conflicting_entry_locked(desired_name, desired_name,
+                                        record.case_only ? other_name : nullptr, variant_conflict);
+    if (err != ESP_OK) return err;
+    if (variant_conflict) return ESP_ERR_NOT_ALLOWED;
+
+    if (!record.case_only) {
+        if (desired_kind == ExactEntryKind::other || other_kind == ExactEntryKind::other) {
+            return ESP_ERR_NOT_ALLOWED;
+        }
+        if (desired_kind == ExactEntryKind::regular) {
+            if (other_kind != ExactEntryKind::absent) return ESP_ERR_NOT_ALLOWED;
+            return validate_rename_photo_locked(desired_path, desired_name, record.file_size,
+                                                record.content_crc);
+        }
+        if (other_kind != ExactEntryKind::regular) return ESP_ERR_NOT_FOUND;
+        err = validate_rename_photo_locked(other_path, other_name, record.file_size, record.content_crc);
+        if (err != ESP_OK) return err;
+        if (rename(other_path, desired_path) != 0) {
+            if (errno == EEXIST || errno == ENOTEMPTY) return ESP_ERR_NOT_ALLOWED;
+            return ESP_FAIL;
+        }
+        LUMEN_STORAGE_FAULT_POINT("rename.recovery_after_second");
+        return validate_rename_photo_locked(desired_path, desired_name, record.file_size,
+                                            record.content_crc);
+    }
+
+    if (record.temp_name[0] == '\0' || temp_kind == ExactEntryKind::other) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    if (desired_kind == ExactEntryKind::other || other_kind == ExactEntryKind::other) {
+        return ESP_ERR_NOT_ALLOWED;
+    }
+    if (desired_kind == ExactEntryKind::regular) {
+        if (other_kind != ExactEntryKind::absent || temp_kind != ExactEntryKind::absent) {
+            return ESP_ERR_NOT_ALLOWED;
+        }
+        return validate_rename_photo_locked(desired_path, desired_name, record.file_size,
+                                            record.content_crc);
+    }
+    if (other_kind == ExactEntryKind::regular) {
+        if (temp_kind != ExactEntryKind::absent) return ESP_ERR_NOT_ALLOWED;
+        err = validate_rename_photo_locked(other_path, other_name, record.file_size, record.content_crc);
+        if (err != ESP_OK) return err;
+        if (rename(other_path, temp_path) != 0) return ESP_FAIL;
+        LUMEN_STORAGE_FAULT_POINT("rename.recovery_after_first");
+        if (rename(temp_path, desired_path) != 0) {
+            if (errno == EEXIST || errno == ENOTEMPTY) return ESP_ERR_NOT_ALLOWED;
+            return ESP_FAIL;
+        }
+        LUMEN_STORAGE_FAULT_POINT("rename.recovery_after_second");
+        return validate_rename_photo_locked(desired_path, desired_name, record.file_size,
+                                            record.content_crc);
+    }
+    if (temp_kind != ExactEntryKind::regular) return ESP_ERR_NOT_FOUND;
+    err = validate_rename_photo_locked(temp_path, record.temp_name, record.file_size, record.content_crc);
+    if (err != ESP_OK) return err;
+    if (rename(temp_path, desired_path) != 0) {
         if (errno == EEXIST || errno == ENOTEMPTY) return ESP_ERR_NOT_ALLOWED;
         return ESP_FAIL;
     }
-    changed = true;
-    return ESP_OK;
+    LUMEN_STORAGE_FAULT_POINT("rename.recovery_after_second");
+    return validate_rename_photo_locked(desired_path, desired_name, record.file_size, record.content_crc);
+}
+
+esp_err_t board_sd_rename_finish()
+{
+    std::lock_guard lock(s_sd_mutex);
+    if (s_card == nullptr) return ESP_ERR_INVALID_STATE;
+    RenameJournalRecord record = {};
+    int slot = -1;
+    const esp_err_t read_err = read_latest_rename_journal(record, slot);
+    if (read_err == ESP_OK) {
+        if (!card_matches_locked(record.card)) return ESP_ERR_NOT_ALLOWED;
+    } else if (read_err != ESP_ERR_NOT_FOUND) {
+        return read_err;
+    }
+    return clear_rename_journal_slots_locked();
+}
+
+bool board_sd_rename_journal_pending()
+{
+    std::lock_guard lock(s_sd_mutex);
+    return s_card != nullptr && rename_journal_slots_present_locked();
 }
 
 esp_err_t board_sd_save_frame(const char *name, const uint8_t *data, size_t size, bool widget)
@@ -1185,7 +1893,7 @@ esp_err_t board_sd_save_system(const char *name, const void *bytes, size_t size)
     std::lock_guard lock(s_sd_mutex);
     if (!s_card) return ESP_ERR_INVALID_STATE;
     constexpr char folder[] = BOARD_SD_MOUNT_POINT "/LumenFolio";
-    if (mkdir(folder, 0755) && errno != EEXIST) return ESP_FAIL;
+    if (make_directory(folder) && errno != EEXIST) return ESP_FAIL;
     char path[96], temp[104], backup[104];
     snprintf(path, sizeof(path), "%s/%s", folder, name);
     snprintf(temp, sizeof(temp), "%s.tmp", path);
@@ -1193,7 +1901,8 @@ esp_err_t board_sd_save_system(const char *name, const void *bytes, size_t size)
     FILE *out = fopen(temp, "wb");
     if (!out) return ESP_FAIL;
     const bool written = size == 0 || fwrite(bytes, 1, size, out) == size;
-    if (fclose(out) || !written) {
+    const bool synced = written && sync_file(out);
+    if (fclose(out) || !written || !synced) {
         unlink(temp);
         return ESP_FAIL;
     }
@@ -1202,10 +1911,16 @@ esp_err_t board_sd_save_system(const char *name, const void *bytes, size_t size)
         unlink(backup);
         if (rename(path, backup)) return ESP_FAIL;
     }
+    if (LUMEN_STORAGE_FAIL_POINT("sd.save_system_before_replace")) {
+        if (stat(backup, &info) == 0) rename(backup, path);
+        unlink(temp);
+        return ESP_FAIL;
+    }
     if (rename(temp, path)) {
         rename(backup, path);
         return ESP_FAIL;
     }
+    if (LUMEN_STORAGE_FAIL_POINT("sd.save_system_after_replace")) return ESP_FAIL;
     unlink(backup);
     return ESP_OK;
 }
@@ -1424,11 +2139,16 @@ int board_sd_scan_frames(char (*names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_fram
     return count;
 }
 
-esp_err_t board_sd_reset_preflight(board_sd_reset_counts &counts)
+esp_err_t board_sd_reset_preflight(board_sd_reset_counts &counts, board_sd_card_id &card)
 {
     counts = {};
+    card = {};
     std::lock_guard lock(s_sd_mutex);
     if (s_card == nullptr) return ESP_ERR_INVALID_STATE;
+    if (rename_journal_slots_present_locked()) {
+        ESP_LOGW(kTag, "重命名日志尚未恢复，拒绝开始恢复出厂");
+        return ESP_ERR_NOT_ALLOWED;
+    }
 
     bool staging_exists = false;
     size_t staging_entries = 0;
@@ -1444,6 +2164,7 @@ esp_err_t board_sd_reset_preflight(board_sd_reset_counts &counts)
     counts.components = list.component_count;
     counts.uncertain = list.uncertain_count;
     if (err == ESP_OK) {
+        if (!capture_card_identity_locked(s_card.load(), card)) return ESP_FAIL;
         ESP_LOGI(kTag, "恢复出厂预检：普通照片=%u，组件=%u，无法确认=%u",
                  static_cast<unsigned>(counts.photos), static_cast<unsigned>(counts.components),
                  static_cast<unsigned>(counts.uncertain));
@@ -1451,11 +2172,15 @@ esp_err_t board_sd_reset_preflight(board_sd_reset_counts &counts)
     return err;
 }
 
-esp_err_t board_sd_reset_stage_photos(board_sd_reset_counts &counts)
+esp_err_t board_sd_reset_stage_photos(const board_sd_card_id &card, board_sd_reset_counts &counts)
 {
     counts = {};
     std::lock_guard lock(s_sd_mutex);
     if (s_card == nullptr) return ESP_ERR_INVALID_STATE;
+    if (!card_matches_locked(card)) {
+        ESP_LOGE(kTag, "恢复出厂暂存时 SD 卡身份已变化，拒绝修改");
+        return ESP_ERR_INVALID_STATE;
+    }
 
     esp_err_t err = prepare_reset_staging_locked(false, true);
     if (err != ESP_OK) return err;
@@ -1477,8 +2202,15 @@ esp_err_t board_sd_reset_stage_photos(board_sd_reset_counts &counts)
         snprintf(path, sizeof(path), "%s/%s", BOARD_SD_MOUNT_POINT, name);
         char target[sizeof(kResetStaging) + 256];
         snprintf(target, sizeof(target), "%s/%s", kResetStaging, name);
+        LUMEN_STORAGE_FAULT_POINT("factory.stage_before_move");
+        if (LUMEN_STORAGE_FAIL_POINT("factory.stage_move")) {
+            err = ESP_FAIL;
+            break;
+        }
         if (rename(path, target) != 0) {
             err = errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+        } else {
+            LUMEN_STORAGE_FAULT_POINT("factory.stage_after_move");
         }
     }
     free_reset_root_list(list);
@@ -1493,18 +2225,27 @@ esp_err_t board_sd_reset_stage_photos(board_sd_reset_counts &counts)
     return err;
 }
 
-esp_err_t board_sd_reset_rollback_photos()
+esp_err_t board_sd_reset_rollback_photos(const board_sd_card_id &card)
 {
     std::lock_guard lock(s_sd_mutex);
     if (s_card == nullptr) return ESP_ERR_INVALID_STATE;
+    if (!card_matches_locked(card)) return ESP_ERR_INVALID_STATE;
     return rollback_staged_photos_locked();
 }
 
-esp_err_t board_sd_reset_finish_photos(board_sd_reset_counts &counts)
+esp_err_t board_sd_reset_finish_photos(const board_sd_card_id &card, board_sd_reset_counts &counts)
 {
     counts = {};
     std::lock_guard lock(s_sd_mutex);
     if (s_card == nullptr) return ESP_ERR_INVALID_STATE;
+    if (!card_matches_locked(card)) {
+        ESP_LOGW(kTag, "恢复出厂残留暂存属于另一张 SD 卡，拒绝清理当前卡");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (rename_journal_slots_present_locked()) {
+        ESP_LOGW(kTag, "重命名日志尚未恢复，拒绝继续恢复出厂");
+        return ESP_ERR_NOT_ALLOWED;
+    }
 
     ResetRootList list;
     esp_err_t err = scan_root_reset_locked(list, true);

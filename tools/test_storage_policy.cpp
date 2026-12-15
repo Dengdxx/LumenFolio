@@ -98,6 +98,17 @@ void test_nvs_policy()
 {
     using lumenfolio::storage::reset_nvs_entry;
     check(reset_nvs_entry("nimble_bond", "peer_sec_0", false), "BLE bond cleared");
+    check(reset_nvs_entry("nimble_bond", "our_sec_0", false), "BLE local security cleared");
+    check(reset_nvs_entry("nimble_bond", "cccd_sec_0", false), "BLE CCCD cleared");
+    check(reset_nvs_entry("nimble_bond", "csfc_sec_0", false), "BLE CSFC cleared");
+    check(reset_nvs_entry("nimble_bond", "ead_sec_0", false), "BLE encrypted adv data cleared");
+    check(reset_nvs_entry("nimble_bond", "p_dev_rec_0", false), "BLE peer record cleared");
+    check(reset_nvs_entry("nimble_bond", "rpa_rec_0", false), "BLE RPA record cleared");
+    check(!reset_nvs_entry("nimble_bond", "local_irk_0", false), "BLE local IRK preserved");
+    check(!reset_nvs_entry("nimble_bond", "local_irk_1", true), "BLE local IRK preserved for low power");
+    check(!reset_nvs_entry("nimble_bond", "peer_sec_x", false), "malformed BLE peer key preserved");
+    check(!reset_nvs_entry("nimble_bond", "peer_sec_", false), "empty BLE suffix preserved");
+    check(!reset_nvs_entry("nimble_bond", "vendor_future", false), "unknown BLE key preserved");
     check(reset_nvs_entry("qweather", "jwt", false), "weather credential cleared");
     check(!reset_nvs_entry("qweather", "unknown", false), "unknown weather key preserved");
     check(reset_nvs_entry("wifi", "ssid", false), "Wi-Fi SSID cleared");
