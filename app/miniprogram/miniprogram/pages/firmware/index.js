@@ -296,32 +296,32 @@ Page({
       return
     }
     wx.showModal({
-      title: "重置连接",
-      content: "将清除手机配对和相框 Wi-Fi 配置，相框会重启。完成后需要重新配网。",
+      title: "恢复出厂",
+      content: "将恢复全部设备设置默认值，删除普通照片并清除手机配对和 Wi-Fi 配置。小组件会保留。请先备份重要照片，完成后需重新配网。",
       confirmText: "继续",
       success: (first) => {
         if (!first.confirm) return
         wx.showModal({
-          title: "再次确认连接重置",
-          content: "警告：联网配置和配对将被永久清除，且无法远程恢复。确定立即执行吗？",
+          title: "再次确认恢复出厂",
+          content: "警告：普通照片和设备设置将被永久删除且无法恢复，小组件、校准与硬件身份会保留。确定立即执行吗？",
           confirmText: "确认清除",
           confirmColor: "#D94F3D",
-          success: (second) => { if (second.confirm) this.resetConnection() },
+          success: (second) => { if (second.confirm) this.factoryReset() },
         })
       },
     })
   },
 
-  async resetConnection() {
+  async factoryReset() {
     const session = workspace.current()
     if (!session || session.link.kind !== "bluetooth" || this.data.resetBusy || this.data.busy || this.data.wifiBusy) return
     const token = (this.resetToken = (this.resetToken || 0) + 1)
-    this.setData({ resetBusy: true, resetMessage: "正在重置连接，相框即将重启…" })
+    this.setData({ resetBusy: true, resetMessage: "正在恢复出厂，相框即将重启…" })
     try {
       await session.factoryReset()
       if (session !== workspace.current() || token !== this.resetToken) return
       this.setData({
-        resetMessage: "已提交连接重置。相框重启后需重新配网；若连接中断，结果仍视为已请求。",
+        resetMessage: "已提交恢复出厂。相框重启后普通照片与设备设置将恢复默认；需重新配网。若连接中断，结果仍视为已请求。",
         wifi: null,
         wifiSummary: "",
         wifiBrief: "",
@@ -330,10 +330,10 @@ Page({
         wifiError: "",
         wifiMessage: "",
       })
-      wx.showToast({ title: "已提交连接重置", icon: "none" })
+      wx.showToast({ title: "已提交恢复出厂", icon: "none" })
     } catch (error) {
       if (session === workspace.current() && token === this.resetToken) {
-        this.setData({ resetMessage: "", wifiError: error.message || "连接重置失败" })
+        this.setData({ resetMessage: "", wifiError: error.message || "恢复出厂失败" })
       }
     } finally {
       if (token === this.resetToken) this.setData({ resetBusy: false })

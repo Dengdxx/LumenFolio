@@ -81,28 +81,28 @@
   </view>
 
   <view class="panel-card stack setting-item">
-    <view class="row-between setting-trigger" data-section="connection-reset" bindtap="toggleSection">
+    <view class="row-between setting-trigger" data-section="factory" bindtap="toggleSection">
       <view class="row grow">
         <view class="check-circle solid"><view class="line-icon sm icon-bluetooth"></view></view>
         <view class="task-content">
-          <view class="task-title">连接重置</view>
-          <view class="task-meta">{{!connected ? '尚未连接相框' : (connectionKind !== 'bluetooth' ? '需通过蓝牙执行' : (resetBusy ? '正在清除连接配置…' : '仅清除配对与联网配置'))}}</view>
+          <view class="task-title">恢复出厂</view>
+          <view class="task-meta">{{!connected ? '尚未连接相框' : (connectionKind !== 'bluetooth' ? '需通过蓝牙执行' : (resetBusy ? '正在恢复出厂…' : '重置设置并删除普通照片'))}}</view>
         </view>
       </view>
       <view class="task-pill">{{!connected ? '未连接' : (connectionKind !== 'bluetooth' ? '需蓝牙' : (resetBusy ? '处理中' : '准备就绪'))}}</view>
     </view>
 
-    <view class="setting-body stack" wx:if="{{openSection === 'connection-reset'}}">
+    <view class="setting-body stack" wx:if="{{openSection === 'factory'}}">
       <view class="empty-card stack" wx:if="{{!connected}}">
         <view class="line-icon icon-bluetooth"></view>
         <view class="heading">尚未连接相框</view>
-        <view class="muted">先用蓝牙连接相框，才能重置连接。</view>
+        <view class="muted">先用蓝牙连接相框，才能恢复出厂。</view>
       </view>
       <block wx:elif="{{connectionKind !== 'bluetooth'}}">
         <view class="muted">当前是 Wi-Fi 会话。请先到连接页改用蓝牙，避免可信认证通道降级。</view>
       </block>
       <block wx:else>
-        <view class="muted">仅清除手机配对、Wi-Fi 凭据和相关连接会话。小组件配置、播放列表、显示/RTC 恢复状态、待机档位和 SD 内容都会保留；完成后需要重新配网。</view>
+        <view class="muted">恢复全部设备设置默认值，删除全部普通照片及关联缩略图和失效引用；清除手机配对、Wi-Fi 凭据、休眠、待机、自动轮播和相关设置。小组件、组件内容、校准与硬件身份保留；请先备份照片，完成后需重新配网。</view>
         <view class="notice-banner" wx:if="{{resetMessage}}">{{resetMessage}}</view>
         <button class="task-bar tone-coral" bindtap="confirmResetConnection" disabled="{{resetBusy || busy || wifiBusy}}">
           <view class="check-circle solid">
@@ -110,7 +110,7 @@
           </view>
           <view class="task-content">
             <view class="task-meta">{{resetBusy ? '请勿重复提交或关闭小程序' : '两次确认后立即执行'}}</view>
-            <view class="task-title">{{resetBusy ? '正在重置连接…' : '清除配对与 Wi-Fi 配置'}}</view>
+            <view class="task-title">{{resetBusy ? '正在恢复出厂…' : '删除普通照片并重置设置'}}</view>
           </view>
           <view class="task-pill">清除</view>
         </button>

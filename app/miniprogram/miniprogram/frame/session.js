@@ -402,19 +402,19 @@ class FrameSession {
     return result
   }
 
-  /** 通过蓝牙重置连接配置；绝不自动回落 Wi-Fi，重复提交由调用方禁用。 */
+  /** 通过蓝牙恢复出厂：删除普通照片并恢复设置默认，保留组件、校准与身份。 */
   async factoryReset() {
-    if (this.link.kind !== "bluetooth") throw new Error("连接重置只能通过蓝牙执行")
+    if (this.link.kind !== "bluetooth") throw new Error("恢复出厂只能通过蓝牙执行")
     const response = await this.link.request("POST", "/factory-reset", {
       headers: { "Content-Type": "application/json", "X-Lumen-BLE": "1" },
       body: textBytes(JSON.stringify({ confirm: true })),
     })
-    if (response.status === 403) throw new Error("只能通过蓝牙重置连接")
-    if (response.status === 404) throw new Error("请升级相框固件以支持连接重置")
-    if (response.status !== 200) throw fail(response.status, response.body, "连接重置失败")
+    if (response.status === 403) throw new Error("只能通过蓝牙恢复出厂")
+    if (response.status === 404) throw new Error("请升级相框固件以支持恢复出厂")
+    if (response.status !== 200) throw fail(response.status, response.body, "恢复出厂失败")
     const result = json(response.body)
     if (!result || result.ok !== true || result.state !== "rebooting") {
-      throw new Error("相框没有确认连接重置")
+      throw new Error("相框没有确认恢复出厂")
     }
     return result
   }
