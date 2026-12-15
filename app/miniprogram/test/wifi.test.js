@@ -32,3 +32,19 @@ assert.equal(standbyMode({ standby: false, standby_mode: 9 }), 2)
 assert.equal(standbyInfo({ standby_mode: 1 }).short, "间歇(推荐)")
 assert.equal(standbyInfo({ standby_mode: 2 }).short, "持续")
 console.log("wifi ok")
+
+const { FrameSession } = require("../miniprogram/frame/session")
+const { test } = require("node:test")
+test("unconfigured firmware fallback is not a saved network", async () => {
+  const status = { configured: false, connected: false, ssid: "fallback" }
+  const session = new FrameSession({
+    kind: "bluetooth",
+    async request() {
+      const body = Uint8Array.from(Buffer.from(JSON.stringify(status))).buffer
+      return { status: 200, body }
+    },
+  })
+  assert.equal((await session.wifiStatus()).ssid, "")
+  status.configured = true
+  assert.equal((await session.wifiStatus()).ssid, "fallback")
+})

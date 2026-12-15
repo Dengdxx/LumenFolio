@@ -273,7 +273,10 @@ class FrameSession {
     if (response.status === 404) throw new Error("相框固件暂不支持 Wi-Fi 配置，请先升级固件")
     if (response.status === 403) throw new Error("只能通过蓝牙修改相框 Wi-Fi")
     if (response.status !== 200) throw fail(response.status, response.body, "读不到相框 Wi-Fi")
-    return json(response.body)
+    const wifi = json(response.body)
+    // Older firmware reports its built-in hotspot even with no saved profile.
+    if (wifi.configured === false && !wifi.connected) wifi.ssid = ""
+    return wifi
   }
 
   /** BLE 保持控制权，只有数据传输会临时借用同一设备的局域网连接。 */
@@ -318,6 +321,7 @@ class FrameSession {
         if (!status) throw error
         return this.acceptLan(candidate, status)
       }
+      if (wifi.configured === false && !wifi.connected) throw new Error("相框尚未配网")
       if (!wifi.connected || !wifi.ip) {
         // ESP32-S3 启动 STA + 关联 + DHCP 通常需要 1.5–2.5 s，先等过握手前期再低频轮询蓝牙。
         await new Promise((resolve) => setTimeout(resolve, 900))

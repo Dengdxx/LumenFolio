@@ -49,16 +49,18 @@ std::atomic<bool> stopping{false};
 std::atomic<int> disconnect_reason{0};
 std::mutex state_mutex;
 std::mutex operation_mutex;
-char current_ssid[33] = "smd";
-char current_password[64] = "88888888";
+char current_ssid[33] = {};
+char current_password[64] = {};
 char current_ip[16] = {};
 TaskHandle_t retry_task_handle = nullptr;
 
 void load_config()
 {
     std::lock_guard lock(state_mutex);
-    snprintf(current_ssid, sizeof(current_ssid), "%s", lumenfolio::board_wifi::kDefaultSsid);
-    snprintf(current_password, sizeof(current_password), "%s", lumenfolio::board_wifi::kDefaultPassword);
+    memset(current_ssid, 0, sizeof(current_ssid));
+    memset(current_password, 0, sizeof(current_password));
+    current_ip[0] = '\0';
+    standby_mode.store(0);
     provisioned.store(false);
 
     nvs_handle_t handle;
@@ -73,14 +75,14 @@ void load_config()
     }
     size_t length = sizeof(current_ssid);
     const esp_err_t ssid_result = nvs_get_str(handle, kSsidKey, current_ssid, &length);
-    if (ssid_result != ESP_OK || current_ssid[0] == '\0') {
-        snprintf(current_ssid, sizeof(current_ssid), "%s", lumenfolio::board_wifi::kDefaultSsid);
-    } else {
-        provisioned.store(true);
-    }
     length = sizeof(current_password);
-    if (nvs_get_str(handle, kPasswordKey, current_password, &length) != ESP_OK) {
-        snprintf(current_password, sizeof(current_password), "%s", lumenfolio::board_wifi::kDefaultPassword);
+    const esp_err_t password_result = nvs_get_str(handle, kPasswordKey, current_password, &length);
+    // Open networks have a saved empty string. An absent key means an incomplete profile.
+    if (ssid_result == ESP_OK && current_ssid[0] != '\0' && password_result == ESP_OK) {
+        provisioned.store(true);
+    } else {
+        memset(current_ssid, 0, sizeof(current_ssid));
+        memset(current_password, 0, sizeof(current_password));
     }
     nvs_close(handle);
 }
@@ -302,6 +304,7 @@ esp_err_t board_wifi_start_sta(bool for_weather)
 {
     std::lock_guard lock(operation_mutex);
     if (app_factory_reset_in_progress()) return ESP_ERR_INVALID_STATE;
+    if (!provisioned.load()) return ESP_ERR_INVALID_STATE;
     if (!for_weather) board_wifi_touch();
     if (started.load()) return ESP_OK;
     ESP_RETURN_ON_ERROR(init_sta(), kTag, "初始化 STA");

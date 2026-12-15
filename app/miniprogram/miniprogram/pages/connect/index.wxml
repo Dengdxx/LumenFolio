@@ -211,7 +211,7 @@
 
         <view class="wifi-status" wx:if="{{wifi}}">
           <view class="wifi-status-title">{{wifiSummary}}</view>
-          <view class="muted" wx:if="{{!wifi.connected}}">{{wifi.ssid ? '保存的网络：' + wifi.ssid : '尚未保存 Wi-Fi'}}</view>
+          <view class="muted" wx:if="{{!wifi.connected}}">{{wifi.configured && wifi.ssid ? '保存的网络：' + wifi.ssid : '尚未保存 Wi-Fi'}}</view>
         </view>
 
         <input

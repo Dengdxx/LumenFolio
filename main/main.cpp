@@ -1938,7 +1938,9 @@ extern "C" void app_main(void)
     board_ble_resume_update(otaServicePendingVerification());
 
     // 普通定时轮播复用 RTC 时间，只有天气等联网业务按需拉起 STA。
-    if (!s_wake.timer || plugged || otaServicePendingVerification()) {
+    lumenfolio::board_wifi::status_t boot_wifi = {};
+    board_wifi_get_status(&boot_wifi);
+    if (boot_wifi.configured && (!s_wake.timer || plugged || otaServicePendingVerification())) {
         const esp_err_t wifi = board_wifi_start_sta();
         if (wifi != ESP_OK) ESP_LOGW(kTag, "Wi-Fi 未启动：%s", esp_err_to_name(wifi));
     }

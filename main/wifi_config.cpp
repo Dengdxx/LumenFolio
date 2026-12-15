@@ -166,6 +166,9 @@ esp_err_t handle_update(httpd_req_t *request)
 
     // 复用加密 BLE 配网入口，唤醒高速通道与修改热点互不覆盖。
     if (strcmp(body, "action=wake") == 0) {
+        lumenfolio::board_wifi::status_t status = {};
+        board_wifi_get_status(&status);
+        if (!status.configured) return handle_status(request);
         if (board_wifi_start_sta() != ESP_OK) return send_text(request, "503 Service Unavailable", "Wi-Fi 启动失败");
         board_wifi_touch();
         app_wake_guard();

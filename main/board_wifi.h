@@ -17,10 +17,6 @@
 
 namespace lumenfolio::board_wifi {
 
-/** @brief 没有保存过配置时使用的兼容热点。 */
-inline constexpr char kDefaultSsid[] = "smd";
-inline constexpr char kDefaultPassword[] = "88888888";
-
 /** @brief 当前 Wi-Fi 配置与连接状态。密码永远不会出现在这里。 */
 struct status_t {
     bool configured; /**< NVS 中是否保存过用户配网，不代表当前射频已启动。 */
@@ -37,7 +33,7 @@ struct status_t {
 void board_wifi_load_config();
 
 /**
- * @brief 拉起 STA 并开始连接。
+ * @brief 已配网时拉起 STA 并开始连接。未配网时保持关闭并返回 ESP_ERR_INVALID_STATE。
  *
  * @return ESP_OK 表示射频已启动、连接流程已开始，不代表已经连上；
  *         否则返回底层错误码。
