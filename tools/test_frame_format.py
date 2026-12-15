@@ -4,6 +4,7 @@ import struct
 import unittest
 from unittest.mock import patch
 import zlib
+from pathlib import Path
 
 import make_schematic_frame as frame
 
@@ -37,6 +38,38 @@ class FrameFormatTests(unittest.TestCase):
             with self.subTest(rows=len(rows)):
                 with self.assertRaises(SystemExit):
                     frame.pack(rows)
+
+    def test_factory_reset_frame_asset_is_branded_sample(self):
+        root = Path(__file__).resolve().parents[1] / "main"
+        blob = (root / "factory_reset_frame.bin").read_bytes()
+        boot = (root / "boot_frame.bin").read_bytes()
+        magic, x, y, width, height, length = struct.unpack("<4s4HI", blob[:16])
+        self.assertEqual((magic, x, y, width, height), (b"EPD2", 0, 0, 1200, 1600))
+        self.assertEqual(length, len(blob) - 16)
+        payload = zlib.decompress(blob[16:])
+        self.assertEqual(len(payload), 960000)
+        boot_magic = boot[:4]
+        if boot_magic == b"EPD2":
+            boot_length = struct.unpack("<I", boot[12:16])[0]
+            boot_payload = zlib.decompress(boot[16:16 + boot_length])
+        else:
+            self.assertEqual(boot_magic, b"EPD1")
+            boot_payload = boot[12:]
+        self.assertEqual(len(boot_payload), len(payload))
+        row_bytes = frame.WIDTH // 2
+        changed = 0
+        for row in range(frame.HEIGHT):
+            start = row * row_bytes
+            actual = payload[start:start + row_bytes]
+            original = boot_payload[start:start + row_bytes]
+            if 1508 <= row < 1585:
+                self.assertEqual(actual[:215], original[:215])
+                self.assertEqual(actual[385:], original[385:])
+                changed += sum(left != right for left, right in zip(actual[215:385], original[215:385]))
+            else:
+                self.assertEqual(actual, original)
+        self.assertGreater(changed, 1000, "the logo badge must be encoded in the frame payload")
+        self.assertNotEqual(blob, boot)
 
 
 if __name__ == "__main__":
