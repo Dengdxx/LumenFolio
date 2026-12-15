@@ -41,10 +41,11 @@ function simBaseUrl() {
   return String(wx.getStorageSync && wx.getStorageSync("lumenfolio-sim-url") || "").replace(/\/+$/, "")
 }
 
-async function gattRequest(action, session = "", body, timeout = 38000) {
+async function gattRequest(action, session = "", body, timeout = 38000, signal = null) {
   const result = await wifiRequest("POST", `http://127.0.0.1:17863/${action}`, {
-    headers: { "X-Lumen-Gatt": "1", "X-Lumen-Session": session }, body, timeout,
+    headers: { "X-Lumen-Gatt": "1", "X-Lumen-Session": session }, body, timeout, signal,
   }).catch((error) => {
+    if (signal && signal.aborted) throw cancelError("已取消请求")
     const msg = String((error && error.message) || "")
     if (/timeout/i.test(msg)) {
       throw new Error(action === "read" ? "相框没有在时限内返回完整数据" : "蓝牙操作超时，请检查配对窗口")
@@ -206,6 +207,24 @@ class FrameLink {
   }
 
   /**
+   * 向 Windows 蓝牙桥建一次会话。
+   *
+   * 桥只保留一个会话，所以并发建连必须共用同一个 in-flight promise：
+   * 否则每个请求各自发一次 /connect，会互相顶掉会话并让在途请求失败。
+   *
+   * @returns {Promise<{session: string, mtu: number}>}
+   */
+  bridgeConnect() {
+    if (!this.connectPending) {
+      const task = gattRequest("connect", "", textBytes(this.deviceId)).finally(() => {
+        if (this.connectPending === task) this.connectPending = null
+      })
+      this.connectPending = task
+    }
+    return this.connectPending
+  }
+
+  /**
    * Wi-Fi 上传文件时使用 uploadFile，微信只在这个接口提供真实字节进度。
    * @param {string} path
    * @param {string} filePath
@@ -225,7 +244,7 @@ class FrameLink {
     if (this.connected && (this.writeId || isDevtools())) return
     if (isDevtools()) {
       if (!simBaseUrl()) {
-        const info = await gattRequest("connect", "", textBytes(this.deviceId))
+        const info = await this.bridgeConnect()
         if (this.closed) {
           await gattRequest("close", info.session).catch(() => {})
           throw new Error("蓝牙会话已关闭")
@@ -335,6 +354,17 @@ class FrameLink {
     if (isDevtools() && !this.bridgeSession) {
       return wifiRequest(method, `${simBaseUrl()}${requestPath(url)}`, options)
     }
+    // 取消必须能真正掐断底层读取：否则取消预取后，旧的请求还会把相框的读取队列占住。
+    const signal = options.signal
+    if (signal) {
+      const previousCancel = signal.cancel
+      const cancel = () => {
+        this.cancelRead()
+        if (typeof previousCancel === "function") previousCancel()
+      }
+      signal.cancel = cancel
+      this.cancelSignal = cancel
+    }
     // 请求串行执行，开始前还留在队列里的值只可能属于上一次已中断的读取。
     this.received.length = 0
     const body = options.body || new ArrayBuffer(0)
@@ -348,7 +378,7 @@ class FrameLink {
     await this.write([OPEN])
     try {
       await this.writePayload(payload, options.onUpload, options.signal)
-      const response = await this.readResponse(options.timeout || 20000)
+      const response = await this.readResponse(options.timeout || 20000, options.signal)
       await this.write([CLOSE]).catch(() => { this.markDisconnected() })
       console.log("[ble] response", response.status)
       return response
@@ -358,7 +388,24 @@ class FrameLink {
       }
       if (error && /蓝牙通道中断/.test(error.message || "")) this.markDisconnected()
       throw error
+    } finally {
+      if (signal && signal.cancel === this.cancelSignal) {
+        signal.cancel = null
+        this.cancelSignal = null
+      }
     }
+  }
+
+  /**
+   * 结束当前一次读取。
+   *
+   * 微信没有可中断的 GATT 读，只能让等待者立即以取消失败收场；
+   * 已经发到相框的字节无法撤回，但客户端不再等待，也不会再触发后续回调。
+   */
+  cancelRead() {
+    const waiter = this.waiter
+    this.waiter = null
+    if (waiter) waiter(null, cancelError())
   }
 
   /** 小包直接走可靠 ATT Write；大载荷启用分窗 writeNoResponse + 长度核对确认，掉包时单窗回退重传。 */
@@ -465,11 +512,12 @@ class FrameLink {
     return this.writeRaw(bytes, "write", true)
   }
 
-  async readResponse(timeout) {
+  async readResponse(timeout, signal = null) {
     const deadline = Date.now() + timeout
     const chunks = []
     while (Date.now() < deadline) {
-      const value = await this.readPacket(deadline - Date.now())
+      if (signal && signal.aborted) throw cancelError("已取消请求")
+      const value = await this.readPacket(deadline - Date.now(), signal)
       if (!value) throw new Error("相框没有在时限内返回完整数据")
       const state = value[0]
       this.readCount += 1
@@ -494,10 +542,10 @@ class FrameLink {
    * 读接口的成功回调只表示这一轮结束，值仍从事件回调交付。
    * @returns {Promise<Uint8Array|null>}
    */
-  readPacket(waitMs) {
+  readPacket(waitMs, signal = null) {
     if (this.closed) return Promise.reject(new Error("相框连接已关闭"))
     if (this.bridgeSession) {
-      return gattRequest("read", this.bridgeSession, undefined, waitMs).catch((error) => {
+      return gattRequest("read", this.bridgeSession, undefined, waitMs, signal).catch((error) => {
         if (/蓝牙连接已断开|蓝牙桥无响应/.test((error && error.message) || "")) {
           this.markDisconnected()
         }
@@ -575,9 +623,11 @@ function wifiRequest(method, url, options) {
         body: result.data instanceof ArrayBuffer ? result.data : textBytes(JSON.stringify(result.data || "")),
       }),
       fail: (error) => reject(signal && signal.aborted ? cancelError("已取消请求") : new Error(error.errMsg || "无法连接相框")),
-      complete: () => { if (signal) signal.cancel = null },
+      complete: () => { if (signal && signal.cancel === cancel) signal.cancel = null },
     })
-    if (signal && task && task.abort) signal.cancel = () => task.abort()
+    // 只覆盖属于自己的取消钩子，避免抹掉上层（蓝牙传输）已经装好的取消逻辑。
+    const cancel = task && task.abort ? () => task.abort() : null
+    if (signal && cancel) signal.cancel = cancel
     if (options.onUpload && task && task.onProgressUpdate) {
       task.onProgressUpdate((event) => options.onUpload(event.totalBytesSent, event.totalBytesExpectedToSend))
     }

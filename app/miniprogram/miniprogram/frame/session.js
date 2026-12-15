@@ -26,6 +26,8 @@ class FrameSession {
     this.lastLanOkAt = 0
     this.borrowingWifi = 0
     this.previewBusy = 0
+    /** 同一时刻的同一条只读请求共用一次传输，避免并发页面各发一份。 */
+    this.inflightReads = new Map()
     this.onTransferState = null
     this.lastStatus = null
     this.lastStatusAt = 0
@@ -48,6 +50,25 @@ class FrameSession {
 
   notifyState() {
     if (this.onTransferState) this.onTransferState()
+  }
+
+  /**
+   * 共用同一条只读请求的在途结果。
+   *
+   * 页面切换或并发刷新时，相同的 GET 会并发打到相框，蓝桥只有一条通道时
+   * 后一条会挤掉前一条。这里按 key 复用同一个 promise。
+   *
+   * @param {string} key
+   * @param {() => Promise<any>} run
+   */
+  shareRead(key, run) {
+    const existing = this.inflightReads.get(key)
+    if (existing) return existing
+    const task = run().finally(() => {
+      if (this.inflightReads.get(key) === task) this.inflightReads.delete(key)
+    })
+    this.inflightReads.set(key, task)
+    return task
   }
 
   recordStatus(status) {
@@ -315,6 +336,10 @@ class FrameSession {
   }
 
   async storage() {
+    return this.shareRead("storage", () => this.readStorage())
+  }
+
+  async readStorage() {
     const response = await this.link.request("GET", "/frames/storage")
     if (response.status === 404) throw new Error("相框固件暂不支持读取容量")
     if (response.status !== 200) throw fail(response.status, response.body)
@@ -337,6 +362,10 @@ class FrameSession {
   }
 
   async pictures(source, after = "") {
+    return this.shareRead(`pictures:${source}:${after}`, () => this.readPictures(source, after))
+  }
+
+  async readPictures(source, after = "") {
     const query = { source }
     if (source === "sd") {
       query.limit = "32"
