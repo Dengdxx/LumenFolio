@@ -30,7 +30,12 @@
         <switch color="#249970" checked="{{playlist.weather.enabled}}" disabled="{{playlistBusy || busy || !playlist.weather.configured}}" bindchange="toggleWeather" />
       </view>
       <view class="muted">{{playlist.enabled ? '天气（weather.bin）可在图库调整顺序，展示时自动联网更新。' : '单独开启时，相框按展示时长更新天气。'}}</view>
-      <block wx:if="{{playlist.weather.configured}}">
+      <view class="muted" wx:if="{{!playlist.weather.location_configured}}">尚未设置天气位置。首次使用请点击“获取当前位置”或手动输入，确认后才会写入相框。</view>
+      <view class="muted" wx:if="{{!playlist.weather.credential_configured}}">天气凭据未配置：请通过 USB 为相框配置和风天气凭据。</view>
+      <view class="muted" wx:if="{{playlist.weather.credential_configured && playlist.weather.location_configured && weatherReady}}">天气位置已确认。开启天气后，相框会按展示时长联网更新天气。</view>
+      <button class="primary" wx:if="{{!weatherReady && !editingPlace}}" bindtap="detectLocation" disabled="{{playlistBusy || busy}}">获取当前位置</button>
+      <button class="quiet" wx:if="{{!weatherReady && !editingPlace}}" bindtap="editPlace" disabled="{{playlistBusy || busy}}">手动输入位置</button>
+      <block wx:if="{{playlist.weather.location_configured}}">
         <view class="field-group">
           <view class="field-label">展示时长</view>
           <view class="field capsule-field row-between" bindtap="chooseWeatherDuration">
@@ -43,33 +48,33 @@
             <view class="capsule-value">未来 {{playlist.weather.hours}} 小时</view>
           </view>
         </view>
-        <view class="field-group">
+        <view class="field-group" wx:if="{{weatherReady && !editingPlace}}">
           <view class="field-label">天气位置</view>
           <view class="field capsule-field row-between" bindtap="editPlace">
-            <view class="capsule-value">{{playlist.weather.latitude}}, {{playlist.weather.longitude}}</view>
-            <view class="muted" wx:if="{{editingPlace}}">取消</view>
+            <view class="capsule-value">{{playlist.weather.latitude + ', ' + playlist.weather.longitude}}</view>
+            <view class="muted">修改</view>
           </view>
         </view>
-        <block wx:if="{{editingPlace}}">
-          <view class="row">
-            <view class="grow field-group"><view class="field-label">纬度 · 北为正</view><input class="field capsule-field" placeholder-class="field-placeholder" value="{{latitude}}" data-field="latitude" bindinput="changeCoordinate" /></view>
-            <view class="grow field-group"><view class="field-label">经度 · 东为正</view><input class="field capsule-field" placeholder-class="field-placeholder" value="{{longitude}}" data-field="longitude" bindinput="changeCoordinate" /></view>
-          </view>
-          <button class="primary" bindtap="savePlace" disabled="{{playlistBusy}}">保存位置</button>
-        </block>
-        <view class="weather-preview-box">
+        <view class="weather-preview-box" wx:if="{{weatherReady && playlist.weather.configured}}">
           <image wx:if="{{weatherPreview}}" class="weather-preview-img" src="{{weatherPreview}}" mode="aspectFit"></image>
           <view wx:elif="{{weatherPreviewLoading}}" class="muted">正在读取天气画面预览…</view>
           <view wx:elif="{{weatherPreviewError}}" class="muted">{{weatherPreviewError}}</view>
           <view wx:else class="muted">尚未生成 weather.bin 预览</view>
         </view>
-        <button class="task-bar tone-yellow" bindtap="refreshWeather" disabled="{{weatherBusy || busy || playlistBusy || editingPlace}}">
+        <button class="task-bar tone-yellow" wx:if="{{weatherReady && playlist.weather.configured}}" bindtap="refreshWeather" disabled="{{weatherBusy || busy || playlistBusy || editingPlace}}">
           <view class="check-circle solid"><view class="line-icon sm icon-weather"></view></view>
           <view class="task-content"><view class="task-meta">{{playlist.weather.status}}</view><view class="task-title">{{weatherBusy ? '相框正在处理' : '立即更新并显示'}}</view></view>
           <view class="task-pill">天气</view>
         </button>
       </block>
-      <view class="muted" wx:else>请通过 USB 为相框配置和风天气凭据。</view>
+      <block wx:if="{{editingPlace}}">
+        <view class="row">
+          <view class="grow field-group"><view class="field-label">纬度 · 北为正</view><input class="field capsule-field" placeholder-class="field-placeholder" value="{{latitude}}" data-field="latitude" bindinput="changeCoordinate" /></view>
+          <view class="grow field-group"><view class="field-label">经度 · 东为正</view><input class="field capsule-field" placeholder-class="field-placeholder" value="{{longitude}}" data-field="longitude" bindinput="changeCoordinate" /></view>
+        </view>
+        <button class="primary" bindtap="savePlace" disabled="{{playlistBusy || busy}}">保存位置</button>
+        <button class="quiet" bindtap="editPlace" disabled="{{playlistBusy || busy}}">取消</button>
+      </block>
       <view wx:if="{{weatherError}}" class="error-banner">{{weatherError}}</view>
     </view>
   </block>

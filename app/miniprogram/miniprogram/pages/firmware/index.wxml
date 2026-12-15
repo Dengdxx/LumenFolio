@@ -321,12 +321,12 @@
         <view class="muted">当前是 Wi-Fi 会话。请先到连接页改用蓝牙，避免可信认证通道降级。</view>
       </block>
       <block wx:else>
-        <view class="muted">恢复全部设备设置默认值，删除全部普通照片及关联缩略图和失效引用；清除手机配对、Wi-Fi 凭据、休眠、待机、自动轮播和相关设置。小组件、组件内容、校准与硬件身份保留；请先备份照片，完成后需重新配网。</view>
+        <view class="muted">恢复全部设备设置默认值，删除全部普通照片及关联缩略图和失效引用；清除手机配对、Wi-Fi 凭据、休眠、待机、自动轮播、天气位置确认和相关设置。小组件保留为空白模板，组件内容和天气缓存清空，和风天气凭据、校准与硬件身份保留；请先备份照片，完成后需重新配网。</view>
         <view class="error-banner" wx:if="{{resetError}}">{{resetError}}</view>
         <button class="task-bar tone-coral" bindtap="confirmFactoryReset" disabled="{{resetBusy || busy || wifiBusy}}">
           <view class="task-content">
             <view class="task-meta">{{resetBusy ? '请勿重复提交或关闭小程序' : '需两次确认，取消安全'}}</view>
-            <view class="task-title">{{resetBusy ? '正在恢复出厂…' : '删除普通照片并重置设置'}}</view>
+            <view class="task-title">{{resetBusy ? '正在恢复出厂…' : '删除普通照片并清空组件内容'}}</view>
           </view>
           <view class="task-pill">确认清除</view>
         </button>

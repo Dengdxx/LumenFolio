@@ -2,6 +2,7 @@ const { durationLabel, chooseDuration } = require("../../frame/duration")
 const { bmpFromThumb, writeThumbnail, removeFile } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
 const widget = require("../../frame/widget")
+const location = require("../../frame/location")
 
 const types = [
   { kind: "weather", name: "天气", hint: "实时天气与预报", tone: "tone-blue", icon: "icon-weather" },
@@ -45,6 +46,7 @@ Page({
     playlist: null, playlistBusy: false, playlistError: "", weatherBusy: false,
     weatherError: "", weatherLabel: "", editingPlace: false, latitude: "", longitude: "",
     weatherPreview: "", weatherPreviewLoading: false, weatherPreviewError: "",
+    weatherNotice: "", weatherReady: false,
   },
 
   onShow() {
@@ -147,6 +149,8 @@ Page({
       kind, heading: type.name, title: item ? item.title : (kind === "calendar" ? "月历" : type.name), body: item ? item.body : "",
       editing: item ? item.id : "", editingRule: item && item.rule ? item.rule : null, error: "", progress: "",
       date, dateRelation: kind === "countdown" ? describeDate(date) : "",
+      weatherReady: Boolean(item && item.location_configured &&
+        location.isValidCoordinate(item.latitude, item.longitude)),
     }, () => {
       if (kind === "weather") this.syncPlaylist()
       else this.preview()
@@ -165,10 +169,17 @@ Page({
   },
 
   model() {
-    const { kind, title, body, date } = this.data
+    const { kind, title, body, date, weatherReady, playlist } = this.data
+    const weather = playlist && playlist.weather
+    if (kind === "weather" && !(weatherReady && weather && weather.location_configured &&
+      location.isValidCoordinate(weather.latitude, weather.longitude))) {
+      throw new Error("尚未确认天气位置")
+    }
     const target = Math.floor(Date.parse(`${date}T00:00:00Z`) / 86400000)
     const safeTitle = kind === "calendar" ? (title.trim() || "月历") : title.trim()
-    return { kind, title: safeTitle, body, target: kind === "countdown" ? target : 0 }
+    return kind === "weather"
+      ? { kind, title: safeTitle, body, target: 0, latitude: weather.latitude, longitude: weather.longitude }
+      : { kind, title: safeTitle, body, target: kind === "countdown" ? target : 0 }
   },
 
   preview() {
@@ -209,6 +220,46 @@ Page({
     }
   },
 
+  detectLocation() {
+    if (!this.data.playlist || this.data.playlistBusy || this.data.busy) return Promise.resolve()
+    this.setData({ weatherError: "", weatherNotice: "" })
+    return location.requestLocationOnce()
+      .then((result) => {
+        const { latitude, longitude } = result
+        return new Promise((resolve) => {
+          wx.showModal({
+            title: "确认天气位置",
+            content: `${latitude.toFixed(2)}, ${longitude.toFixed(2)}`,
+            confirmText: "保存位置",
+            cancelText: "重新输入",
+            success: ({ confirm }) => {
+              if (this.pageSession !== workspace.current()) {
+                resolve()
+                return
+              }
+              if (!confirm) {
+                this.setData({
+                  editingPlace: true, latitude: String(latitude), longitude: String(longitude),
+                  weatherError: "请在下方确认后点击“保存位置”；如需修改可手动输入。",
+                })
+                resolve()
+                return
+              }
+              this.updateWeather({ latitude, longitude }).then(resolve, resolve)
+            },
+          })
+        })
+      })
+      .catch((error) => {
+        this.setData({
+          editingPlace: true,
+          latitude: "",
+          longitude: "",
+          weatherError: `${error.message || "未能获取当前位置"}。请手动输入纬度和经度。`,
+        })
+      })
+  },
+
   async syncPlaylist(rule) {
     const session = workspace.current()
     if (!session) return
@@ -221,6 +272,8 @@ Page({
         playlist, duration: durationLabel(playlist.minutes),
         weatherLabel: playlist.weather ? durationLabel(playlist.weather.minutes) : "",
         editingPlace: false,
+        weatherReady: Boolean(playlist.weather && playlist.weather.location_configured &&
+          location.isValidCoordinate(playlist.weather.latitude, playlist.weather.longitude)),
       })
       if (playlist.weather && playlist.weather.busy) this.watchWeather(session)
       else {
@@ -235,7 +288,9 @@ Page({
   },
 
   updateWeather(change) {
-    if (this.data.playlistBusy || !this.data.playlist || this.pageSession !== workspace.current()) return
+    if (this.data.playlistBusy || !this.data.playlist || this.pageSession !== workspace.current()) {
+      return Promise.resolve()
+    }
     const { enabled, hours, minutes, latitude, longitude } = this.data.playlist.weather
     this.setData({ weatherError: "" })
     return this.syncPlaylist({ id: "@weather", enabled, hours, minutes, latitude, longitude, ...change })
@@ -258,8 +313,19 @@ Page({
   },
 
   editPlace() {
-    const { latitude, longitude } = this.data.playlist.weather
-    this.setData({ editingPlace: !this.data.editingPlace, latitude: String(latitude), longitude: String(longitude), weatherError: "" })
+    if (this.data.editingPlace) {
+      this.setData({ editingPlace: false, latitude: "", longitude: "", weatherError: "" })
+      return
+    }
+    const weather = (this.data.playlist && this.data.playlist.weather) || {}
+    const hasPlace = weather.location_configured &&
+      location.isValidCoordinate(weather.latitude, weather.longitude)
+    this.setData({
+      editingPlace: true,
+      latitude: hasPlace ? String(weather.latitude) : "",
+      longitude: hasPlace ? String(weather.longitude) : "",
+      weatherError: "",
+    })
   },
 
   changeCoordinate(event) {
@@ -271,14 +337,21 @@ Page({
     const decimal = /^-?\d{1,3}(\.\d+)?$/
     if (!decimal.test(latitude) || !decimal.test(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
       this.setData({ weatherError: "纬度范围为 −90 至 90，经度范围为 −180 至 180。" })
-      return
+      return Promise.resolve()
     }
-    this.updateWeather({ latitude: Number(Number(latitude).toFixed(2)), longitude: Number(Number(longitude).toFixed(2)) })
+    return this.updateWeather({
+      latitude: Number(Number(latitude).toFixed(2)),
+      longitude: Number(Number(longitude).toFixed(2)),
+    })
   },
 
   async refreshWeather() {
     const session = workspace.current()
-    if (!session || this.data.weatherBusy || this.data.playlistBusy) return
+    if (!session || session !== this.pageSession || this.data.weatherBusy || this.data.playlistBusy) return
+    if (!this.data.weatherReady) {
+      this.setData({ weatherError: "请先确认天气位置。" })
+      return
+    }
     this.setData({ weatherBusy: true, weatherError: "", "playlist.weather.status": "正在安排更新…" })
     try {
       await session.refreshWeather()

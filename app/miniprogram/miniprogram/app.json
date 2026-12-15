@@ -57,7 +57,8 @@
   },
   "permission": {
     "scope.userLocation": {
-      "desc": "Android 发现蓝牙设备需要定位权限"
+      "desc": "用于发现附近蓝牙设备，以及经你确认后设置天气地点。"
     }
-  }
+  },
+  "requiredPrivateInfos": ["getLocation"]
 }

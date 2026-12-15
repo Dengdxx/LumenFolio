@@ -285,13 +285,13 @@ Page({
     }
     wx.showModal({
       title: "恢复出厂",
-      content: "将恢复全部设备设置默认值，删除普通照片，保留小组件。请先备份照片，完成后需重新配网。",
+      content: "将恢复全部设备设置默认值，删除普通照片，清空小组件内容并保留空白模板与和风天气凭据，清除天气位置确认。请先备份照片，完成后需重新配网。",
       confirmText: "继续",
       success: (first) => {
         if (!first.confirm) return
         wx.showModal({
           title: "再次确认恢复出厂",
-          content: "警告：普通照片和全部设备设置将被永久删除且无法恢复；小组件会保留。确定立即执行吗？",
+          content: "警告：普通照片和全部设备设置将被永久删除且无法恢复；小组件内容清空后只保留空白模板与和风天气凭据。确定立即执行吗？",
           confirmText: "确认清除",
           confirmColor: "#D94F3D",
           success: (second) => { if (second.confirm) this.factoryReset() },
