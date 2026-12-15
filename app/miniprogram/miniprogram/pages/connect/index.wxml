@@ -19,6 +19,8 @@
     <view class="task-pill">继续 ▸</view>
   </button>
 
+  <view class="notice-banner home-wifi-message" wx:if="{{homeWifiMessage}}">{{homeWifiMessage}}</view>
+
   <button class="task-bar tone-blue" wx:if="{{connected && currentKind === 'bluetooth' && !wifiLoading && wifi && wifi.configured === false}}" bindtap="openDeviceWifi" disabled="{{busy}}">
     <view class="check-circle solid">
       <view class="line-icon sm icon-wifi"></view>

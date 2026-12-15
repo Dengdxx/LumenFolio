@@ -1,3 +1,7 @@
+.home-wifi-message {
+  margin-top: 0 !important;
+}
+
 .sheet-mask {
   position: fixed;
   left: 0;

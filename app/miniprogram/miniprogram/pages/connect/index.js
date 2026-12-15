@@ -33,6 +33,7 @@ Page({
     wifiPassword: "",
     wifiError: "",
     wifiMessage: "",
+    homeWifiMessage: "",
     keyboardBottom: 0,
   },
 
@@ -214,14 +215,19 @@ Page({
   },
 
   async openDeviceWifi() {
+    const session = workspace.current()
+    if (!session || session.link.kind !== "bluetooth") return
+    const token = (this.wifiToken = (this.wifiToken || 0) + 1)
     this.setData({
       step: "deviceWifi",
       wifiError: "",
       wifiMessage: "",
       wifiPassword: "",
+      homeWifiMessage: "",
       keyboardBottom: 0,
     })
     const wifi = await this.loadDeviceWifi(true)
+    if (token !== this.wifiToken || session !== workspace.current() || this.data.step !== "deviceWifi") return
     if (wifi) this.setData({ wifiSsid: wifi.ssid || "" })
   },
 
@@ -231,6 +237,20 @@ Page({
 
   editWifiPassword(event) {
     this.setData({ wifiPassword: event.detail.value, wifiError: "" })
+  },
+
+  hideDeviceWifi(message = "") {
+    if (this.data.step !== "deviceWifi") return
+    this.wifiToken = (this.wifiToken || 0) + 1
+    this.setData({
+      step: "",
+      wifiBusy: false,
+      wifiError: "",
+      wifiMessage: "",
+      wifiPassword: "",
+      keyboardBottom: 0,
+      homeWifiMessage: message,
+    })
   },
 
   async saveDeviceWifi() {
@@ -247,7 +267,7 @@ Page({
     this.setData({ wifiBusy: true, wifiError: "", wifiMessage: "正在保存…" })
     try {
       await session.configureWifi(ssid, password)
-      if (token !== this.wifiToken) return
+      if (token !== this.wifiToken || session !== workspace.current()) return
       this.setData({ wifiMessage: "已保存，相框正在连接…", wifiError: "" })
       let lastStatus = null
       const status = await pollWifi(
@@ -259,8 +279,9 @@ Page({
         { cancelled: () => token !== this.wifiToken },
       )
       if (token !== this.wifiToken) return
-      if (status && status.connected) {
-        this.setData({ wifiError: "", wifiMessage: `已连接 ${status.ssid}，传图时自动使用 Wi-Fi`, wifiPassword: "" })
+      if (session !== workspace.current()) return
+      if (status && status.connected && status.ip) {
+        this.hideDeviceWifi(`已连接 ${status.ssid}，传图时自动使用 Wi-Fi`)
         return
       }
       this.setData({
@@ -270,7 +291,7 @@ Page({
     } catch (error) {
       if (token === this.wifiToken) this.setData({ wifiError: error.message || "保存 Wi-Fi 失败" })
     } finally {
-      this.setData({ wifiBusy: false })
+      if (token === this.wifiToken) this.setData({ wifiBusy: false })
     }
   },
 
