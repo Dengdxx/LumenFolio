@@ -66,10 +66,14 @@ RTC_NOINIT_ATTR uint32_t s_resume_marker;
 ble_npl_event s_open_event;
 ble_npl_event s_refresh_event;
 ble_npl_callout s_window_timer;
+ble_npl_callout s_adv_timer;
+unsigned s_adv_failures = 0;
 int64_t s_window_until_us;
 bool s_synced;
 uint8_t s_addr_type;
 uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
+std::atomic<bool> s_encrypted{false};
+bool s_announced = false;
 int s_socket = -1;
 uint8_t s_read_state = kEnd;
 char s_request_prefix[kRequestPrefixMax];
@@ -281,7 +285,13 @@ int read_response(uint16_t conn, uint16_t, ble_gatt_access_ctxt *context, void *
             data[0] = s_read_state;
         }
     }
-    return os_mbuf_append(context->om, data, size) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    if (os_mbuf_append(context->om, data, size) != 0) return BLE_ATT_ERR_INSUFFICIENT_RES;
+    // 加密探测只读取等待状态。首次返回业务响应时再提示连接可用。
+    if (!s_announced && data[0] == kBytes && size > 1) {
+        s_announced = true;
+        led_event_post(LED_EV_BLE_CONNECTED, 0);
+    }
+    return 0;
 }
 
 const ble_gatt_chr_def kCharacteristics[] = {
@@ -300,6 +310,14 @@ const ble_gatt_svc_def kServices[] = {
 };
 
 int on_gap_event(ble_gap_event *event, void *);
+
+// 断开回调返回后再启动广播，给 NimBLE 留出回收连接资源的时间。
+void schedule_advertising(uint32_t delay_ms)
+{
+    if (!s_stopping && s_synced) {
+        ble_npl_callout_reset(&s_adv_timer, ble_npl_time_ms_to_ticks32(delay_ms) + 1);
+    }
+}
 
 void update_advertising()
 {
@@ -345,10 +363,15 @@ void update_advertising()
     if (result == 0) result = ble_gap_adv_rsp_set_fields(&response);
     if (result == 0) result = ble_gap_adv_start(s_addr_type, nullptr, BLE_HS_FOREVER, &params, on_gap_event, nullptr);
     if (result == 0) {
+        s_adv_failures = 0;
         led_state_set(LED_STATE_PAIR_WAIT, pairing);
         ESP_LOGI(kTag, "BLE %s (%d) interval=%dms", pairing ? "pair" : "bonded", count, interval * 5 / 8);
     } else {
         ESP_LOGW(kTag, "启动 BLE 广播失败：%d", result);
+        if (s_adv_failures < 5) {
+            schedule_advertising(100U << s_adv_failures);
+            ++s_adv_failures;
+        }
     }
 }
 
@@ -358,6 +381,8 @@ int on_gap_event(ble_gap_event *event, void *)
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
+            s_announced = false;
+            s_encrypted.store(false);
             s_conn = event->connect.conn_handle;
             keep_awake();
             app_sample_power_now();
@@ -369,8 +394,10 @@ int on_gap_event(ble_gap_event *event, void *)
         update_advertising();
         break;
     case BLE_GAP_EVENT_ENC_CHANGE:
+        if (event->enc_change.conn_handle != s_conn) break;
         if (event->enc_change.status == 0) {
-            led_event_post(LED_EV_BLE_CONNECTED, 0);
+            ESP_LOGI(kTag, "BLE 加密完成");
+            s_encrypted.store(true);
         } else {
             ESP_LOGW(kTag, "BLE 加密失败（%d），断开异常链路", event->enc_change.status);
             ble_gap_terminate(event->enc_change.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
@@ -388,13 +415,16 @@ int on_gap_event(ble_gap_event *event, void *)
         return BLE_GAP_REPEAT_PAIRING_IGNORE;
     }
     case BLE_GAP_EVENT_DISCONNECT: {
+        ESP_LOGI(kTag, "BLE 断开，reason=%d", event->disconnect.reason);
         close_socket();
+        s_encrypted.store(false);
         s_conn = BLE_HS_CONN_HANDLE_NONE;
-        update_advertising();
+        s_adv_failures = 0;
+        schedule_advertising(120);
         break;
     }
     case BLE_GAP_EVENT_ADV_COMPLETE:
-        update_advertising();
+        schedule_advertising(100);
         break;
     }
     return 0;
@@ -404,6 +434,7 @@ void on_reset(int reason)
 {
     ESP_LOGW(kTag, "BLE 宿主重置：%d", reason);
     s_synced = false;
+    s_encrypted.store(false);
     s_conn = BLE_HS_CONN_HANDLE_NONE;
     close_socket();
     update_advertising();
@@ -429,6 +460,7 @@ void expire_window(ble_npl_event *)
 void open_window(ble_npl_event *)
 {
     if (s_stopping) return;
+    s_adv_failures = 0;
     s_window_until_us = esp_timer_get_time() + kWindowMs * 1000LL;
     keep_awake();
     ble_npl_callout_reset(&s_window_timer, ble_npl_time_ms_to_ticks32(kWindowMs));
@@ -478,6 +510,7 @@ bool start_host()
     ble_store_config_init();
     ble_npl_event_init(&s_open_event, open_window, nullptr);
     ble_npl_event_init(&s_refresh_event, refresh_advertising, nullptr);
+    ble_npl_callout_init(&s_adv_timer, nimble_port_get_dflt_eventq(), refresh_advertising, nullptr);
     ble_npl_callout_init(&s_window_timer, nimble_port_get_dflt_eventq(), expire_window, nullptr);
     nimble_port_freertos_init(run_host);
     return true;
@@ -510,6 +543,11 @@ bool board_ble_needs_full_speed()
     return board_ble_active() && static_cast<int32_t>(s_fast_until_ms.load() - now) > 0;
 }
 
+bool board_ble_encrypted()
+{
+    return s_encrypted.load();
+}
+
 bool board_ble_active()
 {
     const uint32_t until = s_awake_until_s.load();
@@ -524,6 +562,7 @@ void board_ble_suspend()
 
     if (nimble_port_stop() == 0) {
         // 停止宿主后回调不再操作套接字或灯语，才可以释放这些资源。
+        ble_npl_callout_deinit(&s_adv_timer);
         ble_npl_callout_deinit(&s_window_timer);
         close_socket();
         free(s_burst_buf);

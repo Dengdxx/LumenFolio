@@ -1717,6 +1717,7 @@ void app_describe(char *buf, size_t size)
     append(buf, size, &used, "sd=%s screen=%d current=%s\n", board_sd_mounted() ? "mounted" : "none",
            int(s_visible_screen.load()), current[0] ? current : "-");
     int rssi = 0, ch = 0, ps = -1;
+    append(buf, size, &used, "ble_encrypted=%d ble_awake=%d\n", board_ble_encrypted(), board_ble_active());
     if (board_wifi_rf_info(&rssi, &ch, &ps)) {
         append(buf, size, &used, "wifi rssi=%ddBm ch=%d ps=%d ble=%d\n",
                rssi, ch, ps, board_ble_active() ? 1 : 0);

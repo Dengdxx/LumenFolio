@@ -15,6 +15,9 @@ void board_ble_resume_update(bool pending);
 /** @brief 广播窗口或最近有传输活动时，推迟自动深睡。 */
 bool board_ble_active();
 
+/** 当前是否存在加密的 BLE 连接。 */
+bool board_ble_encrypted();
+
 /** @brief 深睡前停止 BLE 宿主与控制器，之后不再开启连接窗口。 */
 void board_ble_suspend();
 
