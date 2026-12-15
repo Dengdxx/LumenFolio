@@ -18,14 +18,19 @@ struct PhotoRule {
     int minutes;
 };
 
-/** @brief 挂卡后加载设置。自动任务沿用深睡前的剩余时间。 */
-esp_err_t playlist_init();
+/**
+ * @brief 挂卡后加载设置。自动任务沿用深睡前的剩余时间。
+ * @param load_saved 恢复出厂尚未完成时传 false，只用内存默认值，禁止加载旧 playlist.json。
+ */
+esp_err_t playlist_init(bool load_saved = true);
 /** @brief 挂卡后按文件名恢复成功画面；深睡保留原截止时间，冷启动重新计时。 */
 void playlist_resume(const char *name, int day);
 /** @brief 以旧位置为起点环形查找可恢复的画面，跳过停用项和无法解码的原件。 */
 bool playlist_replacement(int start, const char *skip, char *name, size_t size);
 /** @brief 复制最后一次成功上屏的文件名，供重刷和手动翻页定位。 */
 void playlist_current(char *name, size_t size);
+/** @brief 清除 RTC 中的恢复游标与计时，不修改 SD 上的 playlist.json 或内存配置。 */
+void playlist_reset_restore_state();
 /** @brief 按自定义顺序查询根目录帧数量（含 weather.bin）。 */
 int playlist_frame_count();
 /** @brief 按自定义顺序读取第 index 个帧完整路径。 */
@@ -46,6 +51,50 @@ uint32_t playlist_sleep_seconds();
 bool playlist_next(char *name, size_t size);
 /** @brief 物理刷新结束后重新起算，失败时延迟重试。 */
 void playlist_shown(const char *name, bool success);
+
+/** @brief 根目录帧重命名对轮播设置与显示恢复引用的影响。 */
+struct PlaylistRenameResult {
+    bool renamed;
+    bool playlist_changed;
+    bool display_changed;
+};
+
+/**
+ * @brief 重命名根目录帧并事务性更新 playlist.json、当前游标与 NVS 显示引用。
+ * @note 调用者需持有画面存储维护窗；失败时恢复原文件名及原设置文件。
+ */
+esp_err_t playlist_rename_frame(const char *old_name, const char *new_name, PlaylistRenameResult &result);
+
+/**
+ * @brief 挂载 SD 后、加载轮播配置前，恢复被断电打断的照片重命名。
+ * @return ESP_OK 已恢复或无日志；其余错误表示日志仍在，调用方必须冻结写入并等待重启重试。
+ * @note 使用 SD 上的双槽 CRC 日志和原卡 CID；文件恢复后同步 playlist.json 与 NVS 显示引用，
+ *       任一步失败都不删除日志，也不清空未知文件。
+ */
+esp_err_t playlist_recover_rename();
+
+/** @brief 恢复出厂所需的 playlist.json 原样备份、重置计划与运行时快照。 */
+struct PlaylistFactoryResetPlan {
+    uint8_t *original;
+    size_t original_length;
+    bool had_file;
+    bool original_exact;
+    char *reset_json;
+    size_t reset_length;
+    uint64_t deadline;
+    int displayed_day;
+    bool midnight_refresh;
+    char current[BOARD_SD_FRAME_NAME_BYTES];
+    char cursor[BOARD_SD_FRAME_NAME_BYTES];
+};
+
+/** @brief 备份现有 playlist.json，生成保留未知字段的设置重置 JSON 并快照 RTC。 */
+esp_err_t playlist_prepare_factory_reset(PlaylistFactoryResetPlan &plan);
+/** @brief 原子写入默认设置、复位内存配置与 RTC；失败时磁盘和内存保持原样。 */
+esp_err_t playlist_apply_factory_reset(const PlaylistFactoryResetPlan &plan);
+/** @brief 失败回滚：恢复原 playlist.json（或删除新建文件）、内存配置和 RTC 快照。 */
+esp_err_t playlist_restore_factory_reset(const PlaylistFactoryResetPlan &plan);
+void playlist_free_factory_reset_plan(PlaylistFactoryResetPlan &plan);
 
 /** @brief 以轮播 RTC 截止时间倒推下一个五分钟采样点，单位毫秒。 */
 uint32_t playlist_power_wait_ms();

@@ -56,6 +56,8 @@ idf.py --preset debug flash
 
 三个应用槽各 4 MiB。resources 预留给系统资源。照片保存在 SD 卡根目录。
 
+恢复出厂默认画面 [`main/factory_reset_frame.bin`](../main/factory_reset_frame.bin) 通过 `EMBED_FILES` 编入应用镜像，占用应用槽空间但不写入 `resources` 分区。
+
 ## 易错点（务必遵守）
 
 - 现象：改了分区表后启动异常、NVS 报错或分区重叠。原因：新旧布局的起点不同，或启动选择仍指向旧槽。解决：先核对旧表；起点相同且仅扩大资产区时可有线更新，起点不同时先迁移数据，不要盲目整片擦除。

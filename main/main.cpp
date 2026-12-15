@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -27,6 +28,8 @@
 #include "board_sleep.h"
 #include "board_wifi.h"
 #include "device_status.h"
+#include "display_reference.h"
+#include "embedded_frame.h"
 #include "driver/gpio.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_attr.h"
@@ -48,10 +51,12 @@
 #include "esp_sleep.h"
 #include "esp_pm.h"
 #include "esp_system.h"
+#include "factory_reset.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "status.h"
+#include "storage_name.h"
 #include "wifi_config.h"
 #ifdef LUMEN_EPD_SELF_TEST
 #include "epd_self_test.h"
@@ -122,16 +127,12 @@ std::atomic<power::Level> s_level{power::Level::normal};
 RTC_DATA_ATTR bool s_shutdown_latched;
 // 沿用 power/shut_scr 的 0、1 兼容旧版本。普通文件名同时是最后成功的轮播游标。
 enum Screen : int32_t { Normal = 0, Shutdown = 1, Refreshing = 2, ShuttingDown = 3, StorageNotice = 4, Diagnostic = 5 };
-struct LastFrame {
-    uint32_t card;
-    int32_t day;
-    uint32_t index;
-    char name[BOARD_SD_FRAME_NAME_BYTES];
-};
+using LastFrame = lumenfolio::storage::FrameReference;
 RTC_DATA_ATTR Screen s_screen;
 std::atomic<Screen> s_visible_screen{Normal};
 LastFrame s_last_frame{}; // 启动阶段读入，随后仅显示任务更新。
 std::atomic<bool> s_restore_requested{false};
+std::atomic<bool> s_factory_screen_attempted{false};
 bool s_nvs_ready = false;
 
 /** @brief 显示任务发布的状态，供电源守护与命令入口读取。 */
@@ -144,12 +145,24 @@ int64_t s_idle_since_us;           // 上一次有命令的时刻
 volatile bool s_sleep_requested;   // 控制台要求立刻睡
 volatile bool s_sleep_hold;        // 本次开机不自动睡（台面调试用）
 std::atomic<int> s_frame_transfer_count{0}; // 正在处理的画面请求计数（HTTP 任务与缩略图后台任务共用）
+std::atomic<int> s_display_submit_count{0}; // post_display 从维护检查到入队的窗口
 std::atomic<bool> s_interactive_wake{true}; // 发生按键/HTTP/BLE 交互时按完整空闲窗等待，否则定时任务完成即速睡
 std::atomic<bool> s_going_to_sleep{false};
+std::atomic<bool> s_factory_reset_active{false};
+std::atomic<bool> s_storage_maintenance_active{false};
+std::atomic<bool> s_boot_reset_pending{false};
+std::mutex s_storage_mutex;
+std::mutex s_frame_mutex;
+bool s_factory_reset_wifi_active = false;
 std::mutex s_sensor_mutex;
 TaskHandle_t s_env_task = nullptr;
 TaskHandle_t s_power_task = nullptr;
 TaskHandle_t s_guard_task = nullptr;
+
+extern "C" bool storage_write_locked_for_ota()
+{
+    return app_storage_maintenance_active() || app_factory_reset_in_progress();
+}
 
 const char *display_state_name()
 {
@@ -236,6 +249,7 @@ void mark_screen(Screen state)
 /** @brief NVS 对整个版本化 blob 做校验，避免文件名、卡号与位置分开提交。 */
 void remember_frame(const char *name, int index)
 {
+    std::lock_guard lock(s_frame_mutex);
     LastFrame next{board_sd_serial(), widget_dynamic(name) ? widget_day() : 0,
                    static_cast<uint32_t>(std::max(index, 0)), {}};
     strlcpy(next.name, name, sizeof(next.name));
@@ -259,32 +273,39 @@ void remember_frame(const char *name, int index)
 /** @brief 挂卡并加载轮播设置后按名字重定位，旧下标只用于原件丢失后的后继选择。 */
 void resume_frame()
 {
+    LastFrame loaded{};
     nvs_handle_t handle = 0;
-    size_t size = sizeof(s_last_frame);
+    size_t size = sizeof(loaded);
     if (nvs_open("power", NVS_READONLY, &handle) == ESP_OK) {
-        const auto err = nvs_get_blob(handle, "frame_v1", &s_last_frame, &size);
+        const auto err = nvs_get_blob(handle, "frame_v1", &loaded, &size);
         nvs_close(handle);
-        if (err != ESP_OK || size != sizeof(s_last_frame) || s_last_frame.name[sizeof(s_last_frame.name) - 1] ||
-            s_last_frame.index > 127 || strpbrk(s_last_frame.name, "/\\:")) s_last_frame = {};
+        if (err != ESP_OK || size != sizeof(loaded) || loaded.name[sizeof(loaded.name) - 1] ||
+            loaded.index > 127 || strpbrk(loaded.name, "/\\:")) loaded = {};
+    }
+    {
+        std::lock_guard lock(s_frame_mutex);
+        s_last_frame = loaded;
     }
     s_frame_count = playlist_frame_count();
-    const bool same_card = s_last_frame.card == board_sd_serial();
-    const int index = same_card && s_last_frame.name[0] ? playlist_frame_index(s_last_frame.name) : -1;
+    const bool same_card = loaded.card == board_sd_serial();
+    const int index = same_card && loaded.name[0] ? playlist_frame_index(loaded.name) : -1;
     if (index >= 0) {
         s_frame_index = index;
-        playlist_resume(s_last_frame.name, s_last_frame.day);
-        ESP_LOGI(kTag, "恢复游标 %s idx=%d screen=%d", s_last_frame.name, index, int(s_screen));
-    } else if (s_last_frame.name[0]) {
-        s_frame_index = same_card && s_frame_count ? s_last_frame.index % s_frame_count : 0;
+        playlist_resume(loaded.name, loaded.day);
+        ESP_LOGI(kTag, "恢复游标 %s idx=%d screen=%d", loaded.name, index, int(s_screen));
+    } else if (loaded.name[0]) {
+        s_frame_index = same_card && s_frame_count ? loaded.index % s_frame_count : 0;
         playlist_resume("", 0);
     }
-    const bool missing = s_last_frame.name[0] && index < 0 && s_frame_count > 0;
+    const bool missing = loaded.name[0] && index < 0 && s_frame_count > 0;
     const bool notice = s_screen == StorageNotice && !s_frame_count;
     s_restore_requested.store(!notice && (s_screen != Normal || missing));
 }
 
 extern const uint8_t s_shutdown_frame_start[] asm("_binary_shutdown_frame_bin_start");
 extern const uint8_t s_shutdown_frame_end[] asm("_binary_shutdown_frame_bin_end");
+extern const uint8_t s_factory_reset_frame_start[] asm("_binary_factory_reset_frame_bin_start");
+extern const uint8_t s_factory_reset_frame_end[] asm("_binary_factory_reset_frame_bin_end");
 
 void IRAM_ATTR charge_edge_isr(void *context)
 {
@@ -338,6 +359,8 @@ bool quiet_for_power()
     otaUpdateGetStatus(&ota);
     return ota.phase == otaIdle &&
            !weather_busy() &&
+           !s_factory_reset_active.load() && !s_storage_maintenance_active.load() &&
+           !app_frame_worker_busy() &&
            s_frame_transfer_count.load() == 0 && !app_storage_transfer_pending();
 }
 
@@ -603,6 +626,12 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_onl
         const int index = playlist_frame_index(sd_name);
         if (index >= 0) s_frame_index = index;
         remember_frame(sd_name, index);
+        if (factory_reset_screen_pending()) {
+            const esp_err_t cleared = factory_reset_finish_screen(true);
+            if (cleared == ESP_OK) {
+                ESP_LOGI(kTag, "用户画面已替代恢复出厂单次画面");
+            }
+        }
         return ESP_OK;
     }
     return err != ESP_OK ? err : ESP_FAIL;
@@ -634,10 +663,26 @@ esp_err_t show_picked_frame(const display_request &request)
     return show_sd_file(request.sd_name, request.transfer_id);
 }
 
-esp_err_t read_embedded_shutdown(void *context, size_t offset, uint8_t *data, size_t size)
+struct embedded_frame_source {
+    const uint8_t *data;
+    size_t size;
+};
+
+size_t embedded_frame_size(const uint8_t *begin, const uint8_t *end)
 {
-    const auto *start = static_cast<const uint8_t *>(context);
-    memcpy(data, start + offset, size);
+    const uintptr_t first = reinterpret_cast<uintptr_t>(begin);
+    const uintptr_t last = reinterpret_cast<uintptr_t>(end);
+    return last > first ? static_cast<size_t>(last - first) : 0;
+}
+
+esp_err_t read_embedded_frame(void *context, size_t offset, uint8_t *data, size_t size)
+{
+    const auto *source = static_cast<const embedded_frame_source *>(context);
+    if (source == nullptr || (data == nullptr && size != 0) || source->data == nullptr ||
+        offset > source->size || size > source->size - offset) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (size != 0) memcpy(data, source->data + offset, size);
     return ESP_OK;
 }
 
@@ -657,13 +702,14 @@ void present_shutdown_screen()
         return;
     }
 
-    const size_t frame_bytes = static_cast<size_t>(s_shutdown_frame_end - s_shutdown_frame_start);
+    embedded_frame_source source{
+        s_shutdown_frame_start,
+        embedded_frame_size(s_shutdown_frame_start, s_shutdown_frame_end),
+    };
     uint8_t *back = epd_fb_back();
     uint8_t *scratch = const_cast<uint8_t *>(epd_fb_front());
-    if (back != nullptr && scratch != nullptr &&
-        epd_frame_decode(read_embedded_shutdown, const_cast<uint8_t *>(s_shutdown_frame_start),
-                         frame_bytes, scratch, back) == ESP_OK) {
-        epd_fb_draw_rows(scratch);
+    if (back != nullptr && scratch != nullptr && source.size != 0 &&
+        epd_decode_and_draw_frame(read_embedded_frame, &source, source.size, scratch, back) == ESP_OK) {
         mark_screen(ShuttingDown);
         if (epd_fb_present(nullptr, nullptr) == ESP_OK) {
             mark_screen(Shutdown);
@@ -679,6 +725,42 @@ void present_shutdown_screen()
         epdParkBus();
         board_power_rail_off();
     }
+}
+
+/** @brief 恢复出厂收尾后单次刷新内嵌中性样片与品牌标识，不读取 SD 卡。 */
+bool present_factory_reset_screen()
+{
+    const DisplayBusyLight busy_light;
+    embedded_frame_source source{
+        s_factory_reset_frame_start,
+        embedded_frame_size(s_factory_reset_frame_start, s_factory_reset_frame_end),
+    };
+    uint8_t *back = epd_fb_back();
+    uint8_t *scratch = const_cast<uint8_t *>(epd_fb_front());
+    if (back == nullptr || scratch == nullptr || source.size == 0) {
+        ESP_LOGE(kTag, "恢复出厂画面缓冲或内嵌资源不可用");
+        (void)factory_reset_finish_screen(false);
+        return false;
+    }
+
+    const esp_err_t decoded =
+        epd_decode_and_draw_frame(read_embedded_frame, &source, source.size, scratch, back);
+    if (decoded != ESP_OK) {
+        ESP_LOGE(kTag, "恢复出厂画面解码失败：%s", esp_err_to_name(decoded));
+        (void)factory_reset_finish_screen(false);
+        return false;
+    }
+    mark_screen(Refreshing);
+    if (!present_back("恢复出厂画面")) {
+        (void)factory_reset_finish_screen(false);
+        return false;
+    }
+    mark_screen(Normal);
+    const esp_err_t finished = factory_reset_finish_screen(true);
+    if (finished != ESP_OK) {
+        ESP_LOGW(kTag, "恢复出厂画面已显示，但清除待办标记失败：%s", esp_err_to_name(finished));
+    }
+    return true;
 }
 
 /**
@@ -714,6 +796,18 @@ void present_shutdown_screen()
     board_power_rail_off();
     s_shutdown_latched = shutdown;
     lumenfolio::board_sleep::enter(shutdown ? power::kChargeCheckSeconds : playlist_sleep_seconds());
+}
+
+/** @brief 与存储维护窗互斥地设置睡眠转换标志，避免清理或重命名中途进入深睡。 */
+bool begin_sleep_transition()
+{
+    std::unique_lock<std::mutex> lock(s_storage_mutex, std::try_to_lock);
+    if (!lock.owns_lock() || s_storage_maintenance_active.load() || s_factory_reset_active.load() ||
+        s_going_to_sleep.load()) {
+        return false;
+    }
+    s_going_to_sleep.store(true);
+    return true;
 }
 
 uint32_t active_idle_timeout_ms()
@@ -761,7 +855,9 @@ void power_guard_task(void *)
         const auto display = s_display_state.load();
         const bool busy = weather_busy() || s_frame_transfer_count.load() > 0 ||
                           display == display_state::starting || display == display_state::busy ||
-                          status.phase != otaIdle || app_storage_transfer_pending();
+                          status.phase != otaIdle || app_storage_transfer_pending() ||
+                          s_factory_reset_active.load() || s_storage_maintenance_active.load() ||
+                          app_frame_worker_busy();
         // 浅睡中可能错过充电边沿，守护任务醒来时用实际电平兜底。
         const bool charging = board_power_charge() != BOARD_CHARGE_IDLE;
         if (charging != s_plugged && s_power_task) xTaskNotify(s_power_task, kPowerNotifyEdge, eSetBits);
@@ -778,12 +874,16 @@ void power_guard_task(void *)
         const auto level = power::current();
         deviceStatusSetWifiIdleMs(powered ? 0 : (level == power::Level::protect ? 3000 : 10000));
         if (level == power::Level::shutdown && !busy && !external_power()) {
+            if (!begin_sleep_transition()) continue;
 #if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
             if (speed_released && awake) esp_pm_lock_acquire(awake);
 #endif
             enter_deep_sleep(true);
         }
-        if (s_sleep_requested && !busy) enter_deep_sleep();
+        if (s_sleep_requested && !busy) {
+            if (!begin_sleep_transition()) continue;
+            enter_deep_sleep();
+        }
         const uint8_t standby_mode = power::effective_mode(board_wifi_standby_mode(), level);
         const bool keep_ble = board_ble_has_bonds() && standby_mode != 0;
 #if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
@@ -820,6 +920,7 @@ void power_guard_task(void *)
         if (esp_timer_get_time() - s_idle_since_us < static_cast<int64_t>(timeout_ms) * 1000) {
             continue;
         }
+        if (!begin_sleep_transition()) continue;
         ESP_LOGI(kTag, "空闲 %u ms 且未接充电器，进入深度睡眠", static_cast<unsigned>(timeout_ms));
         enter_deep_sleep();
     }
@@ -950,30 +1051,54 @@ void register_console_route()
     ESP_LOGI(kTag, "控制台：串口按行输入，HTTP 用 GET /console?cmd=<命令>");
 }
 
+bool factory_reset_screen_power_safe();
+
+struct restore_outcome {
+    bool complete;
+    const char *status;
+};
+
 /** @brief 恢复时直接用卡中天气快照，不等待联网。损坏或丢失的文件按原位置向后查找。 */
-bool restore_display()
+restore_outcome restore_display()
 {
+    const DisplayKeyLock key_lock;
+    if (factory_reset_screen_pending()) {
+        if (!factory_reset_screen_power_safe()) {
+            ESP_LOGW(kTag, "恢复出厂画面延后：当前处于低电、关机或睡眠保护状态");
+            return {true, "factory-reset-deferred"};
+        }
+        if (s_factory_screen_attempted.exchange(true)) {
+            return {true, "factory-reset-deferred"};
+        }
+        if (!factory_reset_claim_screen(true)) {
+            ESP_LOGW(kTag, "恢复出厂画面无法开始：标记耗尽、损坏或 NVS 不可用");
+            return {true, "factory-reset-claim-failed"};
+        }
+        const bool shown = present_factory_reset_screen();
+        return {true, shown ? "factory-reset-ok" : "factory-reset-failed"};
+    }
+
     char name[BOARD_SD_FRAME_NAME_BYTES] = {};
     playlist_current(name, sizeof(name));
-    const DisplayKeyLock key_lock;
     if (name[0]) {
         bool sent = false;
-        if (show_sd_file(name, 0, true, &sent) == ESP_OK) return true;
-        if (sent) return false;
+        if (show_sd_file(name, 0, true, &sent) == ESP_OK) return {true, "restored"};
+        if (sent) return {false, "restore-failed"};
     }
     char fallback[BOARD_SD_FRAME_NAME_BYTES] = {};
     if (playlist_replacement(s_frame_index, name, fallback, sizeof(fallback))) {
-        return show_sd_file(fallback, 0, true) == ESP_OK;
+        const bool shown = show_sd_file(fallback, 0, true) == ESP_OK;
+        return {shown, shown ? "restored" : "restore-failed"};
     }
-    if (s_screen == StorageNotice) return true;
+    if (s_screen == StorageNotice) return {true, "restored"};
     const DisplayBusyLight busy_light;
     auto *pixels = const_cast<uint8_t *>(epd_fb_front());
     draw_storage_notice(pixels, board_sd_mounted());
     epd_fb_draw_rows(pixels);
     mark_screen(Refreshing);
-    if (!present_back("SD 提示")) return false;
+    if (!present_back("SD 提示")) return {false, "restore-failed"};
     mark_screen(StorageNotice);
-    return true;
+    return {true, "restored"};
 }
 
 /** @brief 关机后先等电压稳定，沿用已有的 3700 mV 解锁阈值。普通断电续播不额外送屏。 */
@@ -1030,6 +1155,7 @@ void display_task(void *)
     int64_t retry_at = 0;
 
     for (;;) {
+        std::unique_lock<std::mutex> storage_lock(s_storage_mutex, std::defer_lock);
         // 最早轮播、换日或维护截止时重查。已到期但业务忙时按 1 秒重试。
         if (s_restore_requested.exchange(false)) {
             restoring = true;
@@ -1061,17 +1187,39 @@ void display_task(void *)
                 continue;
             }
             if (!queued) {
+                if (app_factory_reset_in_progress()) {
+                    vTaskDelay(pdMS_TO_TICKS(50));
+                    continue;
+                }
+                storage_lock.lock();
+                if (app_factory_reset_in_progress()) {
+                    storage_lock.unlock();
+                    vTaskDelay(pdMS_TO_TICKS(50));
+                    continue;
+                }
                 s_display_state = display_state::busy;
-                const bool restored = restore_display();
-                s_last_result = restored ? "restored" : "restore-failed";
+                const restore_outcome restored = restore_display();
+                s_last_result = restored.status;
                 s_display_state = display_state::idle;
-                restoring = !restored && ++retries < 3;
+                restoring = !restored.complete && ++retries < 3;
                 retry_at = esp_timer_get_time() + 10000000;
                 if (restoring) continue;
             }
         } else {
             xSemaphoreTake(s_display_signal, pdMS_TO_TICKS(playlist_sleep_seconds() * 1000));
             if (s_restore_requested.load()) continue;
+        }
+        if (!storage_lock.owns_lock()) {
+            if (app_factory_reset_in_progress()) {
+                vTaskDelay(pdMS_TO_TICKS(50));
+                continue;
+            }
+            storage_lock.lock();
+            if (app_factory_reset_in_progress()) {
+                storage_lock.unlock();
+                vTaskDelay(pdMS_TO_TICKS(50));
+                continue;
+            }
         }
         // 刷新期间翻页键被锁定；HTTP/串口命令在这里合并成一个净步数，只刷一次。
         int step = 0;
@@ -1208,20 +1356,28 @@ lumenfolio::power::Level lumenfolio::power::current()
 
 static esp_err_t post_display(display_cmd cmd, const char *sd_name, uint32_t transfer_id)
 {
+    s_display_submit_count.fetch_add(1);
     const auto state = s_display_state.load();
-    if (s_going_to_sleep || power::current() == power::Level::shutdown ||
+    if (s_going_to_sleep || app_factory_reset_in_progress() || app_storage_maintenance_active() ||
+        power::current() == power::Level::shutdown ||
         s_cmds == nullptr || state == display_state::dead ||
         (transfer_id != 0 && state == display_state::starting)) {
+        s_display_submit_count.fetch_sub(1);
         return ESP_ERR_INVALID_STATE;
     }
     display_request request = {cmd, {}, transfer_id};
     if (cmd == display_cmd::pick_sd) {
         if (sd_name == nullptr || strlen(sd_name) >= sizeof(request.sd_name)) {
+            s_display_submit_count.fetch_sub(1);
             return ESP_ERR_INVALID_ARG;
         }
         strcpy(request.sd_name, sd_name);
     }
-    if (xQueueSend(s_cmds, &request, 0) != pdTRUE) return ESP_ERR_NO_MEM;
+    if (xQueueSend(s_cmds, &request, 0) != pdTRUE) {
+        s_display_submit_count.fetch_sub(1);
+        return ESP_ERR_NO_MEM;
+    }
+    s_display_submit_count.fetch_sub(1);
     app_wake_display();
     return ESP_OK;
 }
@@ -1275,6 +1431,180 @@ bool app_storage_transfer_pending()
         if (record.id != 0 && transfer_active(record.stage)) return true;
     }
     return false;
+}
+
+namespace {
+
+bool low_power_screen(int value)
+{
+    return value == Shutdown || value == ShuttingDown;
+}
+
+bool preserve_power_screen_state()
+{
+    const int persisted = power_nvs_read("shut_scr", static_cast<int32_t>(s_screen));
+    return low_power_screen(static_cast<int>(s_screen)) ||
+           low_power_screen(s_visible_screen.load()) ||
+           low_power_screen(persisted) || s_shutdown_latched;
+}
+
+bool factory_reset_screen_power_safe()
+{
+    return factory_reset_screen_allowed(
+        power::current() == power::Level::normal,
+        preserve_power_screen_state(),
+        s_going_to_sleep.load());
+}
+
+void clear_user_restore_state(bool preserve_power_screen)
+{
+    playlist_reset_restore_state();
+    std::lock_guard frame_lock(s_frame_mutex);
+    s_last_frame = {};
+    s_frame_index = 0;
+    s_frame_count = 0;
+    s_restore_requested.store(false);
+    if (!preserve_power_screen) {
+        s_screen = Normal;
+        s_visible_screen.store(Normal);
+    }
+}
+
+bool storage_idle_locked()
+{
+    const auto display = s_display_state.load();
+    otaStatus_t ota = {};
+    otaUpdateGetStatus(&ota);
+    return !s_factory_reset_active.load() && !s_boot_reset_pending.load() &&
+           !s_going_to_sleep.load() && !s_shutdown_latched &&
+           power::current() != power::Level::shutdown &&
+           display != display_state::starting && display != display_state::busy &&
+           ota.phase == otaIdle && !otaServicePendingVerification() &&
+           !weather_busy() && !app_frame_worker_busy() &&
+           s_frame_transfer_count.load() == 0 && s_display_submit_count.load() == 0 &&
+           !app_storage_transfer_pending() &&
+           (s_cmds == nullptr || uxQueueMessagesWaiting(s_cmds) == 0);
+}
+
+}  // namespace
+
+bool app_storage_maintenance_begin()
+{
+    if (!s_storage_mutex.try_lock()) return false;
+    if (s_storage_maintenance_active.load() || s_factory_reset_active.load() ||
+        s_boot_reset_pending.load()) {
+        s_storage_mutex.unlock();
+        return false;
+    }
+    s_storage_maintenance_active.store(true);
+    if (!storage_idle_locked()) {
+        s_storage_maintenance_active.store(false);
+        s_storage_mutex.unlock();
+        return false;
+    }
+    s_interactive_wake.store(true);
+    s_idle_since_us = esp_timer_get_time();
+    app_wake_guard();
+    return true;
+}
+
+void app_storage_maintenance_end()
+{
+    s_storage_maintenance_active.store(false);
+    s_storage_mutex.unlock();
+    s_idle_since_us = esp_timer_get_time();
+    app_wake_guard();
+}
+
+bool app_storage_maintenance_active()
+{
+    return s_storage_maintenance_active.load() || s_boot_reset_pending.load();
+}
+
+esp_err_t app_rename_frame_reference(const char *old_name, const char *new_name, bool &changed)
+{
+    changed = false;
+    if (old_name == nullptr || new_name == nullptr ||
+        strlen(old_name) >= BOARD_SD_FRAME_NAME_BYTES ||
+        strlen(new_name) >= BOARD_SD_FRAME_NAME_BYTES) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (strcmp(old_name, new_name) == 0) return ESP_OK;
+    if (!s_nvs_ready) return ESP_OK;
+    std::lock_guard lock(s_frame_mutex);
+    const esp_err_t err = lumenfolio::storage::rename_power_frame_reference(old_name, new_name, changed);
+    if (err != ESP_OK) return err;
+    if (s_last_frame.card == board_sd_serial() &&
+        lumenfolio::storage::same_name(s_last_frame.name, old_name)) {
+        memset(s_last_frame.name, 0, sizeof(s_last_frame.name));
+        strlcpy(s_last_frame.name, new_name, sizeof(s_last_frame.name));
+    }
+    return ESP_OK;
+}
+
+bool app_factory_reset_begin(bool &preserve_power_screen)
+{
+    preserve_power_screen = false;
+    {
+        std::unique_lock<std::mutex> lock(s_storage_mutex, std::try_to_lock);
+        if (!lock.owns_lock() || s_storage_maintenance_active.load() ||
+            s_factory_reset_active.load() || s_boot_reset_pending.load()) {
+            return false;
+        }
+        s_storage_maintenance_active.store(true);
+        if (!storage_idle_locked()) {
+            s_storage_maintenance_active.store(false);
+            return false;
+        }
+        s_factory_reset_active.store(true);
+        preserve_power_screen = preserve_power_screen_state();
+        s_factory_reset_wifi_active = board_wifi_active();
+    }
+    board_wifi_stop();
+    s_interactive_wake.store(true);
+    s_idle_since_us = esp_timer_get_time();
+    app_wake_guard();
+    return true;
+}
+
+void app_factory_reset_cancel()
+{
+    std::lock_guard lock(s_storage_mutex);
+    s_factory_reset_active.store(false);
+    if (s_factory_reset_wifi_active) (void)board_wifi_start_sta();
+    s_storage_maintenance_active.store(false);
+    s_factory_reset_wifi_active = false;
+    s_idle_since_us = esp_timer_get_time();
+    app_wake_guard();
+}
+
+void app_factory_reset_commit(bool preserve_power_screen)
+{
+    std::lock_guard lock(s_storage_mutex);
+    clear_user_restore_state(preserve_power_screen);
+    s_factory_reset_wifi_active = false;
+}
+
+bool app_factory_reset_in_progress()
+{
+    return s_factory_reset_active.load() || s_boot_reset_pending.load();
+}
+
+void app_factory_reset_hold_boot_pending(bool preserve_power_screen)
+{
+    app_storage_hold_boot_pending(preserve_power_screen);
+}
+
+void app_storage_hold_boot_pending(bool preserve_power_screen)
+{
+    std::lock_guard lock(s_storage_mutex);
+    clear_user_restore_state(preserve_power_screen);
+    s_boot_reset_pending.store(true);
+}
+
+void app_factory_reset_clear_boot_restore_state(bool preserve_power_screen)
+{
+    clear_user_restore_state(preserve_power_screen);
 }
 
 void app_request_sleep()
@@ -1424,6 +1754,7 @@ extern "C" void app_main(void)
     s_wake = lumenfolio::board_sleep::wakeup();
     s_interactive_wake.store(!s_wake.timer);
     bool refresh_on_start = false;
+    bool preserve_power_screen = false;
     const bool was_shutdown_latched = s_shutdown_latched;
     // 关机只轮询 TP4056。USB 驱动启动时默认已连接，不能用它解除关机锁存。
     if (s_shutdown_latched && board_power_charge() != BOARD_CHARGE_IDLE) {
@@ -1460,8 +1791,13 @@ extern "C" void app_main(void)
         const bool first_shutdown = !s_shutdown_latched;
         s_shutdown_latched = true;
         if (first_shutdown) {
-            // 早期低电路径不启动无线和 SD，也绝不在此擦除 NVS。
+            // 早期低电路径不启动无线和 SD；仅存在恢复标记时按白名单清理用户配置。
             s_nvs_ready = nvs_flash_init() == ESP_OK;
+            const Screen runtime_screen = s_screen;
+            const auto saved = static_cast<Screen>(power_nvs_read("shut_scr", s_screen));
+            preserve_power_screen = low_power_screen(runtime_screen) || low_power_screen(saved) ||
+                                    s_shutdown_latched;
+            if (s_nvs_ready) (void)factory_reset_resume_pending(preserve_power_screen);
             s_screen = static_cast<Screen>(power_nvs_read("shut_scr", s_screen));
             if (s_screen != Shutdown && s_screen != ShuttingDown) present_shutdown_screen();
         }
@@ -1509,9 +1845,13 @@ extern "C" void app_main(void)
     }
     ESP_ERROR_CHECK(ret);
     s_nvs_ready = true;
+    const Screen runtime_screen = s_screen;
+    const auto saved_screen = static_cast<Screen>(power_nvs_read("shut_scr", s_screen));
+    preserve_power_screen = low_power_screen(runtime_screen) || low_power_screen(saved_screen) ||
+                            s_shutdown_latched;
+    (void)factory_reset_resume_pending(preserve_power_screen);
     s_charge_drop_mv = std::clamp<int>(power_nvs_read("chg_drop_mv", kDefaultChargeDropMv),
                                        kMinChargeDropMv, kMaxChargeDropMv);
-    const auto saved_screen = static_cast<Screen>(power_nvs_read("shut_scr", s_screen));
     if (s_screen == Normal) s_screen = saved_screen;
     s_visible_screen.store(s_screen);
     // 耗尽后刚接电时先让电池恢复，避免启动无线和电子纸升压造成复位循环。
@@ -1540,18 +1880,40 @@ extern "C" void app_main(void)
     }
 
 
-    // TF 卡：插着就挂上并把根目录打出来，没卡不影响开机自检。
+    // TF 卡：插着就挂上并把根目录打出来；挂载失败绝不格式化。
+    bool reset_pending = factory_reset_pending();
+    bool rename_recovery_pending = false;
     if (board_sd_mount() == ESP_OK) {
+        if (reset_pending) {
+            (void)factory_reset_resume_sd(preserve_power_screen);
+            reset_pending = factory_reset_pending();
+        }
+        if (!reset_pending) {
+            const esp_err_t rename_recovery = playlist_recover_rename();
+            if (rename_recovery != ESP_OK) {
+                ESP_LOGE(kTag, "重命名恢复尚未完成：%s", esp_err_to_name(rename_recovery));
+                rename_recovery_pending = true;
+            }
+        }
         const int entries = board_sd_list(BOARD_SD_MOUNT_POINT, 20);
         ESP_LOGI(kTag, "根目录共 %d 个条目", entries);
+    }
+    const bool storage_recovery_pending = reset_pending || rename_recovery_pending;
+    if (storage_recovery_pending) {
+        ESP_LOGE(kTag, "启动存储恢复尚未完成，冻结写入并保留恢复日志；重启后继续");
+        app_storage_hold_boot_pending(preserve_power_screen);
     }
 
     // HTTP 服务绑定所有接口，先启动回环和路由，BLE 不依赖 Wi-Fi 拿到 IP。
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
+    otaServiceSetMaintenanceCheck(storage_write_locked_for_ota);
     ESP_ERROR_CHECK(otaServiceStart());
-    ESP_ERROR_CHECK(playlist_init());
-    resume_frame();
+    ESP_ERROR_CHECK(playlist_init(!storage_recovery_pending));
+    if (!storage_recovery_pending) resume_frame();
+    const bool factory_screen_pending =
+        !storage_recovery_pending && factory_reset_screen_pending();
+    if (factory_screen_pending) s_restore_requested.store(true);
     if (board_power_init() == ESP_OK) {
 #if CONFIG_PM_ENABLE
         (void)esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "adc", &s_sampling_lock);
@@ -1568,6 +1930,10 @@ extern "C" void app_main(void)
     const esp_err_t wifi_config = app_register_wifi_config();
     if (wifi_config != ESP_OK) {
         ESP_LOGE(kTag, "Wi-Fi 配置接口注册失败：%s", esp_err_to_name(wifi_config));
+    }
+    const esp_err_t factory_reset = app_register_factory_reset();
+    if (factory_reset != ESP_OK) {
+        ESP_LOGE(kTag, "恢复出厂设置接口注册失败：%s", esp_err_to_name(factory_reset));
     }
     board_ble_resume_update(otaServicePendingVerification());
 
@@ -1602,7 +1968,9 @@ extern "C" void app_main(void)
     // 唤醒的那一下按键本身就是一次操作，补投成命令，否则用户得按第二次才看得到画面。
     if (s_restore_requested.load()) {
         s_interactive_wake.store(true);
-        ESP_LOGI(kTag, "上次画面待恢复，检查供电后从 SD 读取");
+        ESP_LOGI(kTag, "%s", factory_screen_pending
+                     ? "恢复出厂画面待显示，检查供电后单次刷新"
+                     : "上次画面待恢复，检查供电后从 SD 读取");
     } else if (s_wake.key && s_wake.which != BOARD_KEY_AUX) {
         ESP_LOGI(kTag, "按键唤醒，按 KEY%d 处理", (int)s_wake.which + 1);
         app_post_display(cmd_for_key(s_wake.which));

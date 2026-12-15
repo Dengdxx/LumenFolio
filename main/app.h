@@ -94,3 +94,41 @@ void app_weather_network_done();
 
 /** @brief 轮播重新计时后打断旧的电池等待，仅重新排期。 */
 void app_reschedule_power();
+
+/**
+ * @brief 进入画面存储维护窗，独占显示任务、待送屏记录与天气任务。
+ *
+ * 成功时调用线程持有维护锁并置维护标志，其他存储请求应立即拒绝；
+ * 必须由同一线程调用 app_storage_maintenance_end() 释放。
+ * 显示、上传、天气、OTA 或排队命令未空闲时立即返回 false。
+ */
+bool app_storage_maintenance_begin();
+void app_storage_maintenance_end();
+/** @brief 重命名或恢复出厂维护期间，其他存储读写必须拒绝。 */
+bool app_storage_maintenance_active();
+
+/** @brief 缩略图后台任务仍有排队或运行中的画面读取。 */
+bool app_frame_worker_busy();
+
+/** @brief 重命名后同步内存与 NVS 的最后画面恢复引用；未匹配时 changed 为 false。 */
+esp_err_t app_rename_frame_reference(const char *old_name, const char *new_name, bool &changed);
+
+/**
+ * @brief 冻结画面、上传、天气和显示写入，开始恢复出厂设置。
+ * @param[out] preserve_power_screen 当前是否处于低电关机安全画面，须保留该状态。
+ * @return 已冻结返回 true；任务忙或缩略图未结束时返回 false。
+ * @note 成功后广播冻结标志并停止 STA；调用方无需持有存储锁。
+ */
+bool app_factory_reset_begin(bool &preserve_power_screen);
+/** @brief NVS 清理失败时撤销冻结并恢复此前的 STA 运行状态，不修改 RTC 恢复状态。 */
+void app_factory_reset_cancel();
+/** @brief 清理成功后清除用户画面恢复状态，并在重启前保持业务冻结。 */
+void app_factory_reset_commit(bool preserve_power_screen);
+/** @brief 恢复出厂已开始，其他画面读写必须拒绝或等待重启。 */
+bool app_factory_reset_in_progress();
+/** @brief 启动恢复未完成时冻结业务入口，同时保留低功耗睡眠能力。 */
+void app_factory_reset_hold_boot_pending(bool preserve_power_screen);
+/** @brief 启动存储恢复失败时冻结业务写入；不写 SD、NVS，仍允许低功耗睡眠。 */
+void app_storage_hold_boot_pending(bool preserve_power_screen);
+/** @brief 启动恢复阶段清除 RTC 恢复镜像和轮播游标，不写 SD。 */
+void app_factory_reset_clear_boot_restore_state(bool preserve_power_screen);

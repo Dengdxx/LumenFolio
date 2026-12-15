@@ -320,6 +320,7 @@ bool fetch(const Credentials &c, const WeatherOptions &w, Bulletin &b)
 
 bool weather_provision(const char *line)
 {
+    if (app_factory_reset_in_progress()) return false;
     Credentials c = {};
     char seed[48] = {};
     if (sscanf(line, "%80[a-z0-9.-] %10[A-Z0-9] %10[A-Z0-9] %10[A-Z0-9] %47s",
@@ -349,7 +350,7 @@ const char *weather_status() { return status.load(); }
 
 bool weather_begin()
 {
-    if (updating.exchange(true)) return false;
+    if (app_factory_reset_in_progress() || updating.exchange(true)) return false;
     status = "等待显示任务";
     return true;
 }

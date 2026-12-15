@@ -301,6 +301,7 @@ bool board_wifi_rf_info(int *rssi, int *channel, int *ps)
 esp_err_t board_wifi_start_sta(bool for_weather)
 {
     std::lock_guard lock(operation_mutex);
+    if (app_factory_reset_in_progress()) return ESP_ERR_INVALID_STATE;
     if (!for_weather) board_wifi_touch();
     if (started.load()) return ESP_OK;
     ESP_RETURN_ON_ERROR(init_sta(), kTag, "初始化 STA");
@@ -348,6 +349,7 @@ esp_err_t board_wifi_configure(const char *ssid, const char *password)
     }
 
     std::lock_guard lock(operation_mutex);
+    if (app_factory_reset_in_progress()) return ESP_ERR_INVALID_STATE;
     board_wifi_touch();
     esp_err_t err = save_config(ssid, password);
     if (err != ESP_OK) {
@@ -441,6 +443,7 @@ uint8_t board_wifi_standby_mode()
 esp_err_t board_wifi_set_standby_mode(uint8_t mode)
 {
     if (mode > 2) return ESP_ERR_INVALID_ARG;
+    if (app_factory_reset_in_progress()) return ESP_ERR_INVALID_STATE;
     nvs_handle_t handle;
     esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
     if (err != ESP_OK) return err;

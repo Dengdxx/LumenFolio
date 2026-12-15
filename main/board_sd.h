@@ -19,12 +19,24 @@
  */
 
 /** @brief 挂载点。 */
+#ifndef BOARD_SD_MOUNT_POINT
 #define BOARD_SD_MOUNT_POINT "/sdcard"
+#endif
 
 /** @brief SD 帧列表的单页上限和文件名缓冲上限。 */
 inline constexpr int BOARD_SD_MAX_FRAMES = 32;
 inline constexpr size_t BOARD_SD_FRAME_NAME_BYTES = 96;
 using board_sd_frame_names = char[BOARD_SD_MAX_FRAMES][BOARD_SD_FRAME_NAME_BYTES];
+
+/** @brief SD 卡 CID 稳定身份，用于绑定跨重启的恢复事务。 */
+struct board_sd_card_id {
+    uint32_t mfg_id;
+    uint32_t oem_id;
+    char name[8];
+    uint32_t revision;
+    uint32_t serial;
+    uint32_t date;
+};
 
 /** @brief 单页帧元数据，给 App 区分同名文件的缓存版本。 */
 struct board_sd_frame_revision {
@@ -51,6 +63,12 @@ bool board_sd_mounted();
 /** @brief 已挂载卡的 CID 序列号，未挂载返回 0。 */
 uint32_t board_sd_serial();
 
+/** @brief 读取当前挂载卡的完整 CID 身份；未挂载返回 ESP_ERR_INVALID_STATE。 */
+esp_err_t board_sd_card_identity(board_sd_card_id &identity);
+
+/** @brief 当前挂载卡是否与给定 CID 身份完全一致。 */
+bool board_sd_card_matches(const board_sd_card_id &identity);
+
 /** @brief 读取已挂载文件系统的已用与总字节数；未挂载返回 ESP_ERR_INVALID_STATE。 */
 esp_err_t board_sd_storage(uint64_t &used, uint64_t &total);
 
@@ -60,8 +78,8 @@ esp_err_t board_sd_storage(uint64_t &used, uint64_t &total);
  * @return ESP_OK 成功；ESP_ERR_NOT_FOUND 没插卡；其余为 SDMMC 或 FATFS 的错误。
  *
  * @note 重复调用返回 ESP_OK。
- * @note 不格式化：format_if_mount_failed 固定为 false，卡上文件系统坏了就报错，
- *       不能替用户清空一张装了照片的卡。
+ * @note 绝不自动格式化：format_if_mount_failed 固定为 false，卡上文件系统坏了就报错，
+ *       不能替用户清空一张装了照片的卡；固件不提供格式化入口。
  */
 esp_err_t board_sd_mount();
 
@@ -142,6 +160,55 @@ esp_err_t board_sd_browse_open(const char *name, size_t &size);
  */
 esp_err_t board_sd_delete_frame(const char *name);
 
+/** @brief 一次根目录照片重命名所需的两阶段事务信息。 */
+struct board_sd_rename_info {
+    bool changed;
+    bool case_only;
+    char old_name[BOARD_SD_FRAME_NAME_BYTES];
+    char new_name[BOARD_SD_FRAME_NAME_BYTES];
+    char temp_name[64];
+};
+
+/** @brief 掉电日志期望恢复到的方向。 */
+enum class board_sd_rename_mode : uint8_t {
+    commit,
+    rollback,
+};
+
+/** @brief 从 SD 掉电日志恢复出的重命名事务。 */
+struct board_sd_rename_recovery {
+    board_sd_rename_mode mode;
+    char old_name[BOARD_SD_FRAME_NAME_BYTES];
+    char new_name[BOARD_SD_FRAME_NAME_BYTES];
+};
+
+/**
+ * @brief 校验根目录普通照片并落盘重命名意图，不移动文件。
+ * @note 目标按 FAT 规则不区分 ASCII 大小写查重；组件、未知附加区和无效帧均拒绝。
+ *       同名完全一致时 changed=false 且不创建日志；调用方应及时提交或清理日志。
+ */
+esp_err_t board_sd_rename_prepare(const char *old_name, const char *new_name,
+                                  board_sd_rename_info &info);
+
+/** @brief 执行 prepare 计划好的文件移动；仅大小写变化时经已登记的临时名两步完成。 */
+esp_err_t board_sd_rename_apply(const board_sd_rename_info &info);
+
+/** @brief 在开始回滚文件或引用前，将日志原子切换为 rollback 意图。 */
+esp_err_t board_sd_rename_mark_rollback();
+
+/**
+ * @brief 读取最新有效日志并把文件恢复到日志指定的名字。
+ * @note 只处理当前 CID 匹配且内容仍为普通照片的条目，绝不覆盖未知文件；成功后保留日志，
+ *       待 playlist/NVS 引用也同步后再调用 board_sd_rename_finish()。
+ */
+esp_err_t board_sd_rename_recover_files(board_sd_rename_recovery &recovery);
+
+/** @brief 提交或回滚完成后删除重命名日志槽。 */
+esp_err_t board_sd_rename_finish();
+
+/** @brief 是否存在尚未清理的重命名日志槽。 */
+bool board_sd_rename_journal_pending();
+
 /**
  * @brief 保存已完整校验的编码帧，临时文件写完并关闭后才改名为根目录帧。
  * @return ESP_ERR_INVALID_ARG 文件名非法，ESP_ERR_INVALID_STATE 卡未挂载，
@@ -178,6 +245,15 @@ esp_err_t board_sd_load_frame(const char *path);
 esp_err_t board_sd_save_system(const char *name, const void *bytes, size_t size);
 /** @brief 读取不超过 limit 的完整系统文件，成功时返回实际长度。 */
 size_t board_sd_read_system(const char *name, void *bytes, size_t limit);
+/**
+ * @brief 快照系统文件原始字节，并区分不存在、空文件和超出 limit。
+ * @return ESP_OK 成功；ESP_ERR_INVALID_STATE 未挂载；ESP_ERR_INVALID_SIZE 文件超限；
+ *         ESP_FAIL 读取或文件类型异常。
+ */
+esp_err_t board_sd_snapshot_system(const char *name, uint8_t *bytes, size_t limit,
+                                   size_t &length, bool &exists);
+/** @brief 删除固件自带的系统设置文件及其原子写入残留；文件本就不存在时返回 ESP_OK。 */
+esp_err_t board_sd_remove_system(const char *name);
 
 /** @brief 原子写入根目录天气帧 weather.bin，供轮播、手动翻页与图库统一访问。 */
 esp_err_t board_sd_save_weather(const void *bytes, size_t size);
@@ -215,3 +291,42 @@ esp_err_t board_sd_read_thumb(const char *name, uint8_t *out, size_t max_bytes, 
 
 /** @brief 将生成好的 LTH2 缩略图安全追加写入静态画面 .bin 尾部，断电不破坏主帧。 */
 esp_err_t board_sd_append_thumb(const char *name, const uint8_t *lth2, size_t lth2_bytes);
+
+/** @brief 恢复出厂设置扫描、暂存与删除计数，用于接口报告和日志。 */
+struct board_sd_reset_counts {
+    size_t photos;
+    size_t components;
+    size_t uncertain;
+    size_t deleted;
+};
+
+/**
+ * @brief 只读预检根目录，确认哪些条目是普通照片、组件或无法识别的文件。
+ * @note 只把帧长完整且无附加区或仅含合法内嵌缩略图的普通文件归为照片；组件、未知附加区、
+ *       损坏帧和非帧文件均保留。不修改卡内容；若恢复出厂暂存目录已有内容或重命名日志
+ *       尚未恢复则拒绝。同时返回当前卡的完整 CID 身份，供持久标记绑定原卡。
+ */
+esp_err_t board_sd_reset_preflight(board_sd_reset_counts &counts, board_sd_card_id &card);
+
+/**
+ * @brief 将预检确认的普通照片原子移入 LumenFolio 内部暂存目录。
+ * @note 整个过程持有 SD 锁并核对 card 与当前挂载卡一致；任一步失败会尽量移回原名并返回错误。
+ *       成功后根目录不再出现普通照片，重启后由 board_sd_reset_finish_photos() 删除暂存文件。
+ */
+esp_err_t board_sd_reset_stage_photos(const board_sd_card_id &card, board_sd_reset_counts &counts);
+
+/** @brief 在 card 仍匹配时回滚尚未提交的普通照片暂存移动；无法确认的文件保持原样。 */
+esp_err_t board_sd_reset_rollback_photos(const board_sd_card_id &card);
+
+/**
+ * @brief 重启后完成恢复出厂：删除根目录和暂存区的普通照片，保留组件与未知文件。
+ * @note 仅删除 card 匹配且可确认的普通照片；暂存区未知文件会尽量移回根目录并报告。可重复执行。
+ */
+esp_err_t board_sd_reset_finish_photos(const board_sd_card_id &card, board_sd_reset_counts &counts);
+
+#ifdef LUMEN_STORAGE_HOST_TEST
+/** @brief 主机故障注入构建注入当前挂载卡身份；固件构建不提供。 */
+void board_sd_test_set_card_identity(const board_sd_card_id &identity);
+/** @brief 主机故障注入构建模拟未挂载状态；固件构建不提供。 */
+void board_sd_test_clear_card();
+#endif
