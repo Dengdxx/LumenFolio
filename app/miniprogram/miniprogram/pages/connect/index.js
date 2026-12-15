@@ -3,6 +3,9 @@ const { watchFrames } = require("../../frame/link")
 const workspace = require("../../frame/workspace")
 const { wifiSummary, wifiBrief, wifiFailure, validationError, pollWifi } = require("../../frame/wifi")
 
+/** 连续建连失败达到该次数后停止自动重连，等待用户主动重试。 */
+const CONNECT_FAILURE_LIMIT = 3
+
 function targetLabel(value) {
   const trimmed = String(value || "").trim()
   if (!trimmed) return ""
@@ -98,11 +101,14 @@ Page({
 
   openConnect() {
     this.stopWatch()
+    // 用户主动打开连接面板视为重试意图，清掉上一次的失败计数。
+    this.connectFailures = 0
     this.setData({ step: "connect", error: "", message: "", keyboardBottom: 0 })
   },
 
   choose(event) {
     const step = event.currentTarget.dataset.step
+    this.connectFailures = 0
     this.setData({ step, error: "", message: "", keyboardBottom: 0 })
     if (step === "bluetooth") this.refresh()
     else this.stopWatch()
@@ -260,6 +266,11 @@ Page({
         this.setData({ message: "发现另一台相框，点击设备名称连接。" })
         return
       }
+      // 连续失败后不再自动建连，避免设备不可达时反复打满蓝牙桥。
+      if (!this.shouldRetryConnect()) {
+        this.setData({ message: "连接相框失败，请检查蓝牙后手动重试。" })
+        return
+      }
       this.connectBluetooth(found[0], this.pick)
     })
     this.watch = watch
@@ -293,6 +304,7 @@ Page({
     try {
       session = FrameSession.bluetooth(device)
       await session.status()
+      this.connectFailures = 0
       if (this.hidden || pick !== this.pick) {
         session.close()
         return
@@ -306,9 +318,20 @@ Page({
       if (session) session.close()
       console.error("[ble] connect failed", error.errCode || "", error.errMsg || error.message || error)
       this.setData({ error: error.message || "蓝牙连接失败" })
+      this.connectFailures = (this.connectFailures || 0) + 1
     } finally {
       this.setData({ busy: false })
     }
+  },
+
+  /**
+   * 失败后要不要继续自动重连。
+   *
+   * 设备不可达时每次扫描回调都会再试一次蓝牙建连，连续失败会把相框桥占满，
+   * 也让真正的连接请求发不出去。这里限制连续失败次数，之后需要用户主动重连。
+   */
+  shouldRetryConnect() {
+    return (this.connectFailures || 0) < CONNECT_FAILURE_LIMIT
   },
 
   stopWatch() {
