@@ -60,7 +60,7 @@ class FrameSession {
       this.link.onConnectionChange = (connected) => {
         if (this.closed) return
         const nextError = !connected
-        if (this.statusError !== nextError) {
+        if (!connected || this.statusError !== nextError) {
           this.statusError = nextError
           this.notifyState()
         }

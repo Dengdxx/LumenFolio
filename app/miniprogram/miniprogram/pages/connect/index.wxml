@@ -19,7 +19,7 @@
     <view class="task-pill">继续 ▸</view>
   </button>
 
-  <button class="task-bar tone-blue" wx:if="{{connected && currentKind === 'bluetooth'}}" bindtap="openDeviceWifi" disabled="{{busy}}">
+  <button class="task-bar tone-blue" wx:if="{{connected && currentKind === 'bluetooth' && !wifiLoading && wifi && wifi.configured === false}}" bindtap="openDeviceWifi" disabled="{{busy}}">
     <view class="check-circle solid">
       <view class="line-icon sm icon-wifi"></view>
     </view>

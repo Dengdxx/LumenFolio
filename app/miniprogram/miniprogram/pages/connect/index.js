@@ -43,6 +43,13 @@ Page({
 
   onShow() {
     this.hidden = false
+    if (!this.unsubscribe) {
+      this.unsubscribe = workspace.subscribe(() => {
+        if (workspace.current() || this.hidden) return
+        this.attempted = false
+        this.setData({ connected: false, currentKind: "", currentLabel: "", wifi: null })
+      })
+    }
     const current = workspace.current()
     const currentKind = current && current.link.kind === "bluetooth" ? "bluetooth" : ""
     this.setData({
@@ -89,6 +96,8 @@ Page({
           wx.showToast({ title: "相框已连接" })
           return
         } catch (error) {
+          const kind = next ? next.link.kind : "init"
+          console.warn("[connect] probe failed", kind, error.errCode || error.message || "unknown")
           if (next && next !== current) await next.close().catch(() => {})
         }
       }
@@ -163,6 +172,7 @@ Page({
   },
 
   onUnload() {
+    if (this.unsubscribe) this.unsubscribe()
     this.stopWatch()
   },
 
@@ -179,6 +189,7 @@ Page({
     this.setData({ wifiLoading: true })
     try {
       const wifi = await session.wifiStatus()
+      if (session !== workspace.current()) return null
       this.setData({
         wifi,
         wifiSummary: wifiSummary(wifi),
@@ -187,10 +198,12 @@ Page({
       })
       return wifi
     } catch (error) {
+      if (session !== workspace.current()) return null
       console.log("[wifi] status failed", error.message || error)
       const message = error.message || "读取相框 Wi-Fi 失败"
       const brief = message.includes("暂不支持") ? "固件暂不支持" : "读取失败"
       this.setData({
+        wifi: null,
         wifiSummary: brief,
         wifiBrief: brief,
         wifiLoading: false,

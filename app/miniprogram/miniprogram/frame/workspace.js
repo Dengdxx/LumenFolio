@@ -21,7 +21,12 @@ function open(next) {
   session = next
   if (next) {
     next.onTransferState = () => {
-      if (session === next) notify()
+      if (session !== next) return
+      if (next.link.kind === "bluetooth" && next.link.connected === false) {
+        close()
+        return
+      }
+      notify()
     }
   }
   if (next && next.identity) {

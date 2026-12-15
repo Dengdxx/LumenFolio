@@ -39,6 +39,13 @@ Page({
   onShow() {
     const session = workspace.current()
     this.pageSession = session
+    if (!this.unsubscribe) {
+      this.unsubscribe = workspace.subscribe(() => {
+        if (workspace.current() || !this.pageSession) return
+        this.pageSession = null
+        this.setData({ connected: false, connectionKind: "", connectionLabel: "", wifi: null, playlist: null })
+      })
+    }
     const connectionKind = session ? session.link.kind : ""
     this.setData({ connected: Boolean(session), connectionKind, connectionLabel: session ? session.label() : "" })
     if (!session) {
@@ -52,6 +59,10 @@ Page({
     this.loadCloud()
     if (connectionKind === "bluetooth") this.loadWifi()
     else this.applyWifi(null, { wifiSummary: "", wifiError: "", wifiMessage: "" })
+  },
+
+  onUnload() {
+    if (this.unsubscribe) this.unsubscribe()
   },
 
   onHide() {
