@@ -120,9 +120,30 @@ async function testTwoSessionsShareOneBridgeSlot() {
   console.log("two sessions each connect once ok")
 }
 
+async function testFailedConnectDoesNotLoop() {
+  const bridge = installBridgeWx()
+  const originalRequest = global.wx.request
+  // 设备不可达时建连失败：必须只尝试一次，不能形成重连风暴。
+  global.wx.request = (opts) => {
+    const url = String(opts.url || "")
+    if (url.endsWith("/connect")) {
+      bridge.connects += 1
+      opts.fail({ errMsg: "request:fail timeout" })
+      return
+    }
+    return originalRequest(opts)
+  }
+  const link = new FrameLink("bluetooth", { host: "127.0.0.1", deviceId: "38:44:be:cf:25:8a" })
+  await link.request("GET", "/ota/status", { timeout: 50 }).catch(() => {})
+  assert.equal(bridge.connects, 1, `expected one connect attempt, got ${bridge.connects}`)
+  global.wx.request = originalRequest
+  console.log("failed connect single attempt ok")
+}
+
 Promise.resolve()
   .then(testConcurrentRequestsShareOneConnect)
   .then(testFailedConnectDoesNotLeaveStalePending)
   .then(testCancelStopsWaitingForBleRead)
   .then(testTwoSessionsShareOneBridgeSlot)
+  .then(testFailedConnectDoesNotLoop)
   .then(() => console.log("ble-reconnect ok"))
