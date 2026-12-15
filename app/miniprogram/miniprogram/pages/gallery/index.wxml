@@ -28,6 +28,9 @@
   <view class="section-head">
     <view class="section-title">SD 卡画面清单</view>
     <view class="section-meta">{{orderBusy ? '正在保存顺序…' : ('共 ' + pictures.length + ' 项 · 长按右侧滑块排序')}}</view>
+    <view class="icon-circle-btn" hover-class="tap-pressed" bindtap="reload" disabled="{{busy || orderBusy}}">
+      <view class="line-icon sm icon-refresh"></view>
+    </view>
   </view>
 
   <view class="task-list">

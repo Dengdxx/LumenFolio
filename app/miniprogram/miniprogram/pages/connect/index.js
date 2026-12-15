@@ -3,6 +3,9 @@ const { watchFrames } = require("../../frame/link")
 const workspace = require("../../frame/workspace")
 const { wifiSummary, wifiBrief, wifiFailure, validationError, pollWifi } = require("../../frame/wifi")
 
+/** 连续建连失败达到该次数后停止自动重连，等待用户主动重试。 */
+const CONNECT_FAILURE_LIMIT = 3
+
 function targetLabel(value) {
   const trimmed = String(value || "").trim()
   if (!trimmed) return ""
@@ -47,6 +50,8 @@ Page({
       currentLabel: current ? current.label() : "",
       currentKind,
     })
+    // 回到连接页视为一次新的尝试：蓝牙关掉再打开后要能重新连上。
+    this.connectFailures = 0
     if (currentKind) this.loadDeviceWifi()
     if (!current && !this.attempted && wx.getStorageSync("lastFrame")) this.quickConnect()
   },
@@ -98,11 +103,22 @@ Page({
 
   openConnect() {
     this.stopWatch()
+    // 用户主动打开连接面板视为重试意图，清掉上一次的失败计数。
+    this.connectFailures = 0
     this.setData({ step: "connect", error: "", message: "", keyboardBottom: 0 })
+  },
+
+  /** 蓝牙关掉再打开后，用户点重试要能立刻重新连上。 */
+  retryConnect() {
+    this.stopWatch()
+    this.connectFailures = 0
+    this.setData({ error: "", message: "", busy: false })
+    this.refresh()
   },
 
   choose(event) {
     const step = event.currentTarget.dataset.step
+    this.connectFailures = 0
     this.setData({ step, error: "", message: "", keyboardBottom: 0 })
     if (step === "bluetooth") this.refresh()
     else this.stopWatch()
@@ -141,7 +157,8 @@ Page({
     } catch (error) {
       this.setData({ error: error.message || "没有连上相框" })
     } finally {
-      this.setData({ busy: false })
+      // 旧的一轮结束时不能把新一轮的 busy 清掉。
+      if (!this.hidden && pick === this.pick) this.setData({ busy: false })
     }
   },
 
@@ -260,6 +277,11 @@ Page({
         this.setData({ message: "发现另一台相框，点击设备名称连接。" })
         return
       }
+      // 连续失败后不再自动建连，避免设备不可达时反复打满蓝牙桥。
+      if (!this.shouldRetryConnect()) {
+        this.setData({ message: "连接相框失败，请检查蓝牙后手动重试。" })
+        return
+      }
       this.connectBluetooth(found[0], this.pick)
     })
     this.watch = watch
@@ -293,10 +315,12 @@ Page({
     try {
       session = FrameSession.bluetooth(device)
       await session.status()
+      // 页面已经隐藏或选中的设备已经变了：这次成功不算数，也不能清零失败计数。
       if (this.hidden || pick !== this.pick) {
         session.close()
         return
       }
+      this.connectFailures = 0
       this.stopWatch()
       workspace.open(session)
       session = null
@@ -305,10 +329,24 @@ Page({
     } catch (error) {
       if (session) session.close()
       console.error("[ble] connect failed", error.errCode || "", error.errMsg || error.message || error)
+      // 页面已经隐藏或选中的设备已经变了：旧结果不能污染当前界面的提示与计数。
+      if (this.hidden || pick !== this.pick) return
       this.setData({ error: error.message || "蓝牙连接失败" })
+      this.connectFailures = (this.connectFailures || 0) + 1
     } finally {
-      this.setData({ busy: false })
+      // 旧的一轮结束时不能把新一轮的 busy 清掉。
+      if (!this.hidden && pick === this.pick) this.setData({ busy: false })
     }
+  },
+
+  /**
+   * 失败后要不要继续自动重连。
+   *
+   * 设备不可达时每次扫描回调都会再试一次蓝牙建连，连续失败会把相框桥占满，
+   * 也让真正的连接请求发不出去。这里限制连续失败次数，之后需要用户主动重连。
+   */
+  shouldRetryConnect() {
+    return (this.connectFailures || 0) < CONNECT_FAILURE_LIMIT
   },
 
   stopWatch() {
