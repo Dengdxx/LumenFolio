@@ -30,6 +30,8 @@ class FrameSession {
     this.inflightReads = new Map()
     /** 最近一次取到的只读结果，供页面重建后短时间复用。 */
     this.readCache = new Map()
+    /** 失效世代：失效后旧的在途结果不再写入缓存。 */
+    this.readGeneration = 0
     this.onTransferState = null
     this.lastStatus = null
     this.lastStatusAt = 0
@@ -66,42 +68,75 @@ class FrameSession {
   shareRead(key, run) {
     const existing = this.inflightReads.get(key)
     if (existing) return existing
+    // 记录发起时的世代：失效后旧的在途结果回来时不再写入缓存。
+    const generation = this.readGeneration
     const task = run().finally(() => {
       if (this.inflightReads.get(key) === task) this.inflightReads.delete(key)
     })
+    task.generation = generation
     this.inflightReads.set(key, task)
     return task
+  }
+
+  /**
+   * 在途请求回来后写入缓存；世代已经变过就丢弃这次结果。
+   *
+   * @param {string} key
+   * @param {any} value
+   * @param {number} generation
+   */
+  cacheReadAt(key, value, generation) {
+    if (generation !== this.readGeneration) return value
+    this.readCache.set(key, value)
+    return value
   }
 
   /**
    * 记住刚刚取到的列表，供页面重建后直接复用。
    *
    * 页面被换掉再重建时，新页面会重新拉一次列表；蓝牙只有一条通道时，
-   * 这条重复请求会把还在途的旧请求挤掉。列表很短，短时间内复用即可。
+   * 这条重复请求会把还在途的旧请求挤掉。
+   *
+   * 只缓存"只读且随时会变"之外的结果：列表与容量必须能被失效，
+   * 所以缓存条目没有到期时间，只有显式失效。任何写操作都必须先失效。
    *
    * @param {string} key
    * @param {any} value
-   * @param {number} ttlMs
    */
-  cacheRead(key, value, ttlMs = 5000) {
-    this.readCache.set(key, { value, at: Date.now(), ttl: ttlMs })
+  cacheRead(key, value) {
+    this.readCache.set(key, value)
     return value
   }
 
   /**
-   * 取用最近一次取到的列表；过期或没有就返回 null。
+   * 取用最近一次取到的列表；没有就返回 null。
    *
    * @param {string} key
    * @returns {any}
    */
   cachedRead(key) {
-    const entry = this.readCache.get(key)
-    if (!entry) return null
-    if (Date.now() - entry.at > entry.ttl) {
+    return this.readCache.has(key) ? this.readCache.get(key) : null
+  }
+
+  /**
+   * 失效缓存与在途结果。
+   *
+   * 上传、重命名、删除、组件推送、恢复出厂与主动刷新之后都要调用，
+   * 否则旧的在途结果会晚到并污染列表与容量。Worker2 的恢复出厂流程
+   * 也用这个入口失效，避免各自重复实现。
+   *
+   * @param {string} [key] 只失效指定条目；不给就全部失效。
+   */
+  invalidateReads(key = "") {
+    // 世代前进：所有在途请求的结果回来后都不会再写缓存。
+    this.readGeneration += 1
+    if (key) {
       this.readCache.delete(key)
-      return null
+      this.inflightReads.delete(key)
+      return
     }
-    return entry.value
+    this.readCache.clear()
+    this.inflightReads.clear()
   }
 
   recordStatus(status) {
@@ -277,9 +312,10 @@ class FrameSession {
   acceptLan(lan, status) {
     if (this.closed || this.link.closed) throw new Error("连接已关闭")
     if (!this.identity || this.identity !== status.identity) throw new Error("局域网设备与蓝牙相框不一致")
-    // 局域网会话与蓝牙会话指向同一台相框，共用同一份在途请求表，
-    // 否则两条通道会各发一份相同的只读请求。
+    // 身份已经核对过：局域网会话与蓝牙会话指向同一台相框，
+    // 共用同一份在途请求表与缓存表，否则两条通道会各发一份相同的只读请求。
     lan.inflightReads = this.inflightReads
+    lan.readCache = this.readCache
     this.lanSession = lan
     this.lastLanOkAt = Date.now()
     this.recordStatus(status)
@@ -362,6 +398,8 @@ class FrameSession {
     const response = await this.link.request(rule ? "POST" : "GET", "/playlist", options)
     if (response.status === 404) throw new Error("请升级相框固件以使用轮播")
     if (response.status !== 200) throw fail(response.status, response.body, "轮播设置不可用")
+    // 改过播放顺序或规则后，列表要重新取。
+    if (rule) this.invalidateReads()
     return json(response.body)
   }
 
@@ -374,7 +412,9 @@ class FrameSession {
   async storage() {
     const cached = this.cachedRead("storage")
     if (cached) return cached
-    return this.shareRead("storage", () => this.readStorage().then((usage) => this.cacheRead("storage", usage)))
+    const generation = this.readGeneration
+    return this.shareRead("storage", () => this.readStorage()
+      .then((usage) => this.cacheReadAt("storage", usage, generation)))
   }
 
   async readStorage() {
@@ -392,6 +432,7 @@ class FrameSession {
     const response = await this.link.request("POST", "/frames/format", { timeout: 60000 })
     if (response.status === 404) throw new Error("请升级相框固件以支持格式化 SD 卡")
     if (response.status !== 200) throw fail(response.status, response.body, "SD 卡格式化失败")
+    this.invalidateReads()
     const usage = json(response.body)
     return {
       sd: formatUsage(usage.sd),
@@ -403,7 +444,9 @@ class FrameSession {
     const key = `pictures:${source}:${after}`
     const cached = this.cachedRead(key)
     if (cached) return cached
-    return this.shareRead(key, () => this.readPictures(source, after).then((page) => this.cacheRead(key, page)))
+    const generation = this.readGeneration
+    return this.shareRead(key, () => this.readPictures(source, after)
+      .then((page) => this.cacheReadAt(key, page, generation)))
   }
 
   async readPictures(source, after = "") {
@@ -459,6 +502,8 @@ class FrameSession {
     const response = await this.link.request("DELETE", "/frame", { query: { source, id } })
     if (response.status === 405) throw new Error("相框固件暂不支持删除图片，请更新固件")
     if (response.status !== 204) throw fail(response.status, response.body, "没有删除这张图片")
+    // 删掉一张图后，列表与容量都变了。
+    this.invalidateReads()
   }
 
   async withTransferChannel(action) {
@@ -546,6 +591,8 @@ class FrameSession {
   }
 
   async sendFrame(frame, source, name, progress, widget = false, options = {}) {
+    // 写屏前先失效：旧的在途列表会在上传完成后晚到并污染界面。
+    this.invalidateReads()
     const endpoint = widget ? "/widget" : "/frame/transfer"
     const query = { source }
     if (source === "sd") query.id = (widget || options.exactName) ? name : frameFileName(name)
