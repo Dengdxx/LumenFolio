@@ -23,6 +23,11 @@ struct PhotoRule {
  * @param load_saved 恢复出厂尚未完成时传 false，只用内存默认值，禁止加载旧 playlist.json。
  */
 esp_err_t playlist_init(bool load_saved = true);
+/**
+ * @brief SD 卡自动重挂后重新读取 playlist.json；不同卡时先清除旧卡恢复游标。
+ * @param same_card 是否仍为拔卡前的同一张 CID 卡。
+ */
+esp_err_t playlist_reload_after_remount(bool same_card);
 /** @brief 挂卡后按文件名恢复成功画面；深睡保留原截止时间，冷启动重新计时。 */
 void playlist_resume(const char *name, int day);
 /** @brief 以旧位置为起点环形查找可恢复的画面，跳过停用项和无法解码的原件。 */

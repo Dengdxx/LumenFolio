@@ -158,6 +158,8 @@ std::mutex s_sensor_mutex;
 TaskHandle_t s_env_task = nullptr;
 TaskHandle_t s_power_task = nullptr;
 TaskHandle_t s_guard_task = nullptr;
+TaskHandle_t s_hotplug_task = nullptr;
+bool s_hotplug_irq_installed = false;
 
 extern "C" bool storage_write_locked_for_ota()
 {
@@ -327,6 +329,41 @@ void install_charge_edge_watch(TaskHandle_t target)
         gpio_set_intr_type(pin, GPIO_INTR_ANYEDGE);
         gpio_isr_handler_add(pin, charge_edge_isr, target);
     }
+}
+
+void IRAM_ATTR sd_card_edge_isr(void *context)
+{
+    BaseType_t woken = pdFALSE;
+    vTaskNotifyGiveFromISR(static_cast<TaskHandle_t>(context), &woken);
+    if (woken == pdTRUE) {
+        portYIELD_FROM_ISR();
+    }
+}
+
+esp_err_t install_sd_card_edge_watch(TaskHandle_t target)
+{
+    if (target == nullptr) return ESP_ERR_INVALID_ARG;
+    esp_err_t err = gpio_install_isr_service(0);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
+    const gpio_num_t pin = lumenfolio::board::kSdCardDetect;
+    err = gpio_set_intr_type(pin, GPIO_INTR_ANYEDGE);
+    if (err == ESP_OK) err = gpio_isr_handler_add(pin, sd_card_edge_isr, target);
+    if (err == ESP_OK) {
+        err = gpio_intr_enable(pin);
+        if (err != ESP_OK) gpio_isr_handler_remove(pin);
+    }
+    s_hotplug_irq_installed = err == ESP_OK;
+    return err;
+}
+
+void remove_sd_card_edge_watch()
+{
+    if (!s_hotplug_irq_installed) return;
+    const gpio_num_t pin = lumenfolio::board::kSdCardDetect;
+    gpio_intr_disable(pin);
+    gpio_isr_handler_remove(pin);
+    gpio_set_intr_type(pin, GPIO_INTR_DISABLE);
+    s_hotplug_irq_installed = false;
 }
 
 bool external_power()
@@ -786,6 +823,7 @@ bool present_factory_reset_screen()
         (void)shtc3_sleep();
     }
     board_keys_prepare_sleep();
+    remove_sd_card_edge_watch();
     board_ble_suspend();
     board_wifi_stop();
     led_fsm_suspend();   // 未初始化时返回错误，灯本来就没亮过，忽略
@@ -917,12 +955,18 @@ void power_guard_task(void *)
             board_ble_active() || !gpio_get_level(lumenfolio::board::kKey3)) {
             continue;
         }
+        const bool aux_wake_timed_out = board_keys_aux_wake_timed_out();
         const uint32_t timeout_ms = active_idle_timeout_ms();
-        if (esp_timer_get_time() - s_idle_since_us < static_cast<int64_t>(timeout_ms) * 1000) {
+        if (!aux_wake_timed_out &&
+            esp_timer_get_time() - s_idle_since_us < static_cast<int64_t>(timeout_ms) * 1000) {
             continue;
         }
         if (!begin_sleep_transition()) continue;
-        ESP_LOGI(kTag, "空闲 %u ms 且未接充电器，进入深度睡眠", static_cast<unsigned>(timeout_ms));
+        if (aux_wake_timed_out) {
+            ESP_LOGI(kTag, "KEY3 唤醒后 10 秒内无第二次操作，进入深度睡眠");
+        } else {
+            ESP_LOGI(kTag, "空闲 %u ms 且未接充电器，进入深度睡眠", static_cast<unsigned>(timeout_ms));
+        }
         enter_deep_sleep();
     }
 }
@@ -1522,6 +1566,77 @@ bool app_storage_maintenance_active()
     return s_storage_maintenance_active.load() || s_boot_reset_pending.load();
 }
 
+namespace {
+
+bool same_card_id(const board_sd_card_id &left, const board_sd_card_id &right)
+{
+    return memcmp(&left, &right, sizeof(left)) == 0;
+}
+
+void storage_hotplug_task(void *)
+{
+    uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+    board_sd_hotplug_init(now_ms);
+    board_sd_card_id mounted_card = {};
+    bool has_mounted_card = board_sd_card_identity(mounted_card) == ESP_OK;
+    s_hotplug_task = xTaskGetCurrentTaskHandle();
+    const esp_err_t irq = install_sd_card_edge_watch(s_hotplug_task);
+    if (irq != ESP_OK) {
+        ESP_LOGW(kTag, "SD 卡检测中断不可用，回退 50 ms 轮询：%s", esp_err_to_name(irq));
+    }
+
+    for (;;) {
+        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
+        now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+        std::unique_lock<std::mutex> storage_lock(s_storage_mutex, std::defer_lock);
+        bool allow_storage = false;
+        if (!s_going_to_sleep.load() && storage_lock.try_lock()) {
+            allow_storage = !s_going_to_sleep.load() && !s_storage_maintenance_active.load() &&
+                            !s_factory_reset_active.load() && !s_boot_reset_pending.load() &&
+                            s_display_state.load() == display_state::idle &&
+                            s_frame_transfer_count.load() == 0 && !weather_busy() &&
+                            !app_frame_worker_busy() && !app_storage_transfer_pending();
+        }
+
+        const board_sd_hotplug_result result = board_sd_hotplug_tick(now_ms, allow_storage);
+        if (result.event == board_sd_hotplug_event::removed) {
+            mounted_card = result.card;
+            has_mounted_card = true;
+            ESP_LOGW(kTag, "SD 卡已意外拔出：%s", esp_err_to_name(result.error));
+            (void)led_event_post(LED_EV_ANOMALY, 0);
+        } else if (result.event == board_sd_hotplug_event::mounted) {
+            const bool same_card = has_mounted_card && same_card_id(result.card, mounted_card);
+            const esp_err_t recovered = playlist_recover_rename();
+            if (recovered != ESP_OK) {
+                ESP_LOGE(kTag, "SD 卡重挂后重命名恢复未完成：%s", esp_err_to_name(recovered));
+            }
+            const esp_err_t reloaded = playlist_reload_after_remount(same_card);
+            if (reloaded != ESP_OK) {
+                ESP_LOGE(kTag, "SD 卡重挂后重载播放列表失败：%s", esp_err_to_name(reloaded));
+            }
+            if (!same_card) {
+                std::lock_guard frame_lock(s_frame_mutex);
+                s_last_frame = {};
+                s_frame_index = 0;
+                s_frame_count = playlist_frame_count();
+                s_restore_requested.store(false);
+            }
+            mounted_card = result.card;
+            has_mounted_card = true;
+            s_idle_since_us = esp_timer_get_time();
+            app_wake_guard();
+            app_wake_display();
+            (void)led_event_post(LED_EV_DONE, 0);
+            ESP_LOGI(kTag, "SD 卡自动重挂完成（%s）", same_card ? "同一张卡" : "检测到换卡");
+        } else if (result.event == board_sd_hotplug_event::mount_failed) {
+            ESP_LOGW(kTag, "SD 卡重挂失败：%s", esp_err_to_name(result.error));
+        }
+        if (storage_lock.owns_lock()) storage_lock.unlock();
+    }
+}
+
+}  // namespace
+
 esp_err_t app_rename_frame_reference(const char *old_name, const char *new_name, bool &changed)
 {
     changed = false;
@@ -1621,6 +1736,7 @@ void app_hold_awake()
 
 void app_wake_display()
 {
+    board_keys_clear_aux_wake_timeout();
     if (s_display_signal) xSemaphoreGive(s_display_signal);
 }
 
@@ -2002,6 +2118,10 @@ extern "C" void app_main(void)
     // 睡眠由独立任务看管：显示任务挂了也不能让设备一直醒着耗电。
     if (xTaskCreate(power_guard_task, "power_guard", 3072, nullptr, 4, &s_guard_task) != pdPASS) {
         ESP_LOGE(kTag, "电源守护任务创建失败");
+    }
+    if (xTaskCreate(storage_hotplug_task, "sd_hotplug", 4096, nullptr, 3, &s_hotplug_task) != pdPASS) {
+        ESP_LOGE(kTag, "SD 热插拔检测任务创建失败");
+        s_hotplug_task = nullptr;
     }
 
     // 放在最后：未调用则新镜像 60 s 后被回滚。

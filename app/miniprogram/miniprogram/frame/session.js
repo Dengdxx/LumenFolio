@@ -589,11 +589,12 @@ class FrameSession {
     if (source !== "sd") throw new Error("当前画面不支持重命名")
     if (isProtectedFrameName(id)) throw new Error("天气和小组件不能重命名")
     const nextName = normalizeFrameName(name)
-    if (!nextName) throw new Error("名称须为根目录 .bin 文件，且不含路径或控制符")
+    if (!nextName) throw new Error("名称须为 SD 根目录文件，且不含路径或非法字符")
     if (isProtectedFrameName(nextName)) throw new Error("不能使用天气和小组件保留名称")
     const oldName = normalizeFrameName(id)
     if (!oldName) throw new Error("原画面名称无效")
     const response = await this.link.request("POST", "/frames/rename", {
+      query: { source },
       headers: { "Content-Type": "application/json" },
       body: textBytes(JSON.stringify({ id: oldName, name: nextName })),
     })

@@ -1,6 +1,8 @@
 const assert = require("node:assert/strict")
 const test = require("node:test")
+const { performance } = require("node:perf_hooks")
 
+global.wx = { base64ToArrayBuffer: (value) => Buffer.from(value, "base64") }
 const dither = require("../miniprogram/frame/dither")
 
 function distance(first, second) {
@@ -53,4 +55,21 @@ test("纯墨目标不被两墨比例误选", () => {
     assert.ok(mix.share === 0 || mix.share === 1)
     assert.equal(dither.nearestTwo(rgb[0], rgb[1], rgb[2], 0.5), index)
   })
+})
+
+test("整幅次序抖动走查表热循环，不退回逐像素扫描 60 段色线", () => {
+  const width = dither.PANEL_WIDTH
+  const height = dither.PANEL_HEIGHT
+  const pixels = new Uint8ClampedArray(width * height * 4)
+  for (let index = 0; index < pixels.length; index += 4) {
+    pixels[index] = (index * 13) & 255
+    pixels[index + 1] = (index >> 3) & 255
+    pixels[index + 2] = (index >> 7) & 255
+    pixels[index + 3] = 255
+  }
+  const started = performance.now()
+  assert.equal(dither.renderSync(pixels, width, height, 2).length, width * height)
+  assert.equal(dither.renderSync(pixels, width, height, 13).length, width * height)
+  const elapsed = performance.now() - started
+  assert.ok(elapsed < 3000, `两次整幅抖动合计 ${elapsed.toFixed(0)} ms，疑似退回逐像素全曲线扫描`)
 })

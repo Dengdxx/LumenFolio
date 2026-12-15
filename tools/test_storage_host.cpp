@@ -1552,6 +1552,92 @@ void test_factory_reset_screen_marker_and_power_boundary()
     }
 }
 
+void test_sd_hotplug_state_machine()
+{
+    {
+        Fixture fixture;
+        hostSetSdSlotPresent(true);
+        hostSetSdMountResult(ESP_OK);
+        hostSetSdCardSerial(kCards.first.serial);
+        check(board_sd_mount() == ESP_OK, "hotplug fixture mounts first card");
+        check(board_sd_mounted(), "hotplug fixture card is mounted");
+
+        board_sd_hotplug_init(1000);
+        hostSetSdSlotPresent(false);
+        board_sd_hotplug_result result = board_sd_hotplug_tick(1050, true);
+        check(result.event == board_sd_hotplug_event::none && board_sd_mounted(),
+              "short removal bounce is debounced");
+        hostSetSdSlotPresent(true);
+        result = board_sd_hotplug_tick(1070, true);
+        result = board_sd_hotplug_tick(1300, true);
+        check(result.event == board_sd_hotplug_event::none && board_sd_mounted(),
+              "reinserted bounce leaves mounted card untouched");
+
+        hostSetSdSlotPresent(false);
+        result = board_sd_hotplug_tick(1400, false);
+        result = board_sd_hotplug_tick(1500, false);
+        check(result.event == board_sd_hotplug_event::none && board_sd_mounted(),
+              "removal waits without storage transaction lock");
+        result = board_sd_hotplug_tick(1510, true);
+        check(result.event == board_sd_hotplug_event::removed, "deferred removal reports once lock is available");
+        check(result.card.serial == kCards.first.serial, "removed event carries old card identity");
+        check(!board_sd_mounted(), "confirmed removal unmounts file system");
+
+        hostSetSdCardSerial(kCards.second.serial);
+        hostSetSdMountResult(ESP_FAIL);
+        hostSetSdSlotPresent(true);
+        result = board_sd_hotplug_tick(1600, true);
+        result = board_sd_hotplug_tick(1720, true);
+        check(result.event == board_sd_hotplug_event::mount_failed && result.error == ESP_FAIL &&
+                  !board_sd_mounted(),
+              "insertion mount failure is reported without formatting");
+        result = board_sd_hotplug_tick(1800, true);
+        check(result.event == board_sd_hotplug_event::none, "mount retry waits for backoff deadline");
+        result = board_sd_hotplug_tick(1970, true);
+        check(result.event == board_sd_hotplug_event::mount_failed, "second mount attempt uses doubled backoff");
+        result = board_sd_hotplug_tick(2469, true);
+        check(result.event == board_sd_hotplug_event::none, "doubled backoff deadline is enforced");
+        hostSetSdMountResult(ESP_OK);
+        result = board_sd_hotplug_tick(2470, true);
+        check(result.event == board_sd_hotplug_event::mounted && result.error == ESP_OK,
+              "automatic remount succeeds without changing slot state");
+        check(result.card.serial == kCards.second.serial, "remount reports replacement card identity");
+        check(board_sd_mounted(), "replacement card is mounted");
+        board_sd_card_id mounted = {};
+        check(board_sd_card_identity(mounted) == ESP_OK && mounted.serial == kCards.second.serial,
+              "mounted identity matches the replacement card");
+
+        int mount_events = 0;
+        int unmount_events = 0;
+        bool never_formats = true;
+        for (const auto &event : hostEvents()) {
+            if (event.name == "sd_mount") {
+                ++mount_events;
+                if (event.text != "keep") never_formats = false;
+            } else if (event.name == "sd_unmount") {
+                ++unmount_events;
+            }
+        }
+        check(mount_events >= 3, "hotplug exercised failed retries and successful remount");
+        check(unmount_events >= 1, "hotplug exercised unmount");
+        check(never_formats, "hotplug mount always keeps format_if_mount_failed disabled");
+
+        write_bytes(test_path("photo.bin"), photo_frame());
+        write_playlist(R"({"enabled":false,"minutes":60,"order":["photo.bin"],"photos":{}})");
+        load_playlist(true);
+        playlist_resume("photo.bin", 12);
+        char current[BOARD_SD_FRAME_NAME_BYTES] = {};
+        playlist_current(current, sizeof(current));
+        check(std::strcmp(current, "photo.bin") == 0, "playlist resume state established before remount");
+        check(playlist_reload_after_remount(true) == ESP_OK, "same-card remount reloads playlist");
+        playlist_current(current, sizeof(current));
+        check(std::strcmp(current, "photo.bin") == 0, "same-card remount retains restore cursor");
+        check(playlist_reload_after_remount(false) == ESP_OK, "different-card remount reloads playlist");
+        playlist_current(current, sizeof(current));
+        check(current[0] == '\0', "different-card remount clears old restore cursor");
+    }
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
@@ -1599,6 +1685,7 @@ int main(int argc, char **argv)
         {"http_reset_response_and_ble_cleanup", test_http_reset_response_and_ble_cleanup},
         {"factory_reset_screen_marker_and_power_boundary",
          test_factory_reset_screen_marker_and_power_boundary},
+        {"sd_hotplug_state_machine", test_sd_hotplug_state_machine},
     };
     for (const auto &test : tests) {
         if (!filter.empty() && std::string_view(test.name).find(filter) == std::string_view::npos) continue;

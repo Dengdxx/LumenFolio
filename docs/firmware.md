@@ -60,6 +60,7 @@ idf.py --preset debug flash
 
 ## 易错点（务必遵守）
 
+- 现象：Wi-Fi 上传大帧时稳定在约 11 秒停顿后继续或超时，下载与 ping 正常。原因：`CONFIG_LWIP_TCP_WND_DEFAULT=65535` 在当前 ESP32-S3 Wi-Fi/LwIP 入站路径上会触发长尾阻塞。解决：保持 TCP 接收窗口为 `32768`，同时保留 `CONFIG_ESP_WIFI_RX_BA_WIN=16` 和 `CONFIG_LWIP_TCP_SND_BUF_DEFAULT=65535`。
 - 现象：改了分区表后启动异常、NVS 报错或分区重叠。原因：新旧布局的起点不同，或启动选择仍指向旧槽。解决：先核对旧表；起点相同且仅扩大资产区时可有线更新，起点不同时先迁移数据，不要盲目整片擦除。
 - 现象：16 MB Flash 仍按 8 MB 使用。原因：生成的 sdkconfig 覆盖了新的默认配置。解决：确认 `CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y` 和 `CONFIG_ESPTOOLPY_FLASHSIZE="16MB"`，重新构建并有线更新 bootloader 和分区表；8 MiB 上界是 `0x800000`，16 MiB 上界才是 `0x1000000`，都不可越界访问。
 - 现象：按 KEY1（GPIO3）时设备意外回到 factory 或改变启动模式。原因：打开了 `CONFIG_BOOTLOADER_FACTORY_RESET` 且绑在 GPIO3 上。解决：不要添加该项，sdkconfig 里不应出现 `CONFIG_BOOTLOADER_FACTORY_RESET`。

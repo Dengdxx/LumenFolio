@@ -14,8 +14,8 @@
  *
  * 总线先跑 20 MHz 默认档：4-bit 全速对走线和卡的质量都敏感，确认稳定后再提频。
  *
- * 不支持带电拔插：挂载期间拔卡会让后续读写返回 I/O 错误，插回需要重新挂载。
- * 卡检测只在挂载前判断一次，别在别的任务里轮询后直接停用文件系统。
+ * 卡检测脚由 board_sd_hotplug_tick() 运行时消抖处理：确认拔卡后卸载旧句柄，
+ * 确认插卡且调用方允许挂载时自动重挂；不会自动格式化。
  */
 
 /** @brief 挂载点。 */
@@ -92,6 +92,36 @@ esp_err_t board_sd_mount();
  *       半挂载的文件系统。调用之后 board_sd_mounted() 变为 false。
  */
 esp_err_t board_sd_unmount();
+
+/** @brief 运行时卡检测状态变化。 */
+enum class board_sd_hotplug_event : uint8_t {
+    none,          ///< 无稳定状态变化
+    removed,       ///< 已确认拔卡并卸载，card 为被移除卡的 CID
+    mounted,       ///< 已重新挂载，card 为新挂载卡的 CID
+    mount_failed,  ///< 已确认插卡但本次挂载失败，等待退避重试
+};
+
+/** @brief 一次卡检测轮询结果。 */
+struct board_sd_hotplug_result {
+    board_sd_hotplug_event event;
+    board_sd_card_id card;
+    esp_err_t error;
+};
+
+/**
+ * @brief 以当前卡座电平初始化运行时热插拔状态机。
+ * @note 应在启动挂载尝试之后调用；运行期间由单一任务周期调用 tick。
+ */
+void board_sd_hotplug_init(uint32_t now_ms);
+
+/**
+ * @brief 消抖并处理一次卡拔插；调用方持存储事务锁时才卸载或重挂，不格式化。
+ * @param now_ms       调用方单调毫秒计数，允许 32 位回绕。
+ * @param allow_storage 调用方已取得存储事务锁并确认存储空闲、未准备深睡时为 true。
+ *                      false 时只更新消抖状态，拔卡卸载会保留到后续允许的 tick，
+ *                      避免与刷屏、上传或恢复出厂交错。
+ */
+board_sd_hotplug_result board_sd_hotplug_tick(uint32_t now_ms, bool allow_storage);
 
 /**
  * @brief 打印目录内容，用于上板确认挂载结果。

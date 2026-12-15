@@ -67,7 +67,7 @@ function loadPage(session, options = {}) {
   const page = {
     data: {
       connected: true, kind: "weather", busy: false, playlist: null, playlistBusy: false,
-      playlistError: "", weatherError: "", weatherLabel: "", editingPlace: false,
+      playlistError: "", weatherError: "", weatherLabel: "", editingPlace: false, locating: false,
       latitude: "", longitude: "", weatherPreview: "", weatherPreviewLoading: false,
       weatherPreviewError: "",
       weatherReady: false,
@@ -333,6 +333,78 @@ async function testWeatherSaveBlocksWithoutConfirmedLocation() {
   assert.equal(model.longitude, 117.2)
 }
 
+async function testEditingConfiguredPlaceCanReacquire() {
+  const weather = {
+    enabled: true, minutes: 30, hours: 24, latitude: 39.12, longitude: 117.2,
+    configured: true, location_configured: true, credential_configured: true,
+  }
+  const session = makeSession(weather)
+  current.session = session
+  const { page } = loadPage(session, { modal: [true] })
+  page.data.playlist = { enabled: true, minutes: 30, weather }
+  page.setData({ weatherReady: true })
+  page.editPlace()
+  assert.equal(page.data.editingPlace, true)
+  assert.equal(page.data.latitude, "39.12")
+  assert.equal(page.data.longitude, "117.2")
+
+  const pending = page.detectLocation()
+  assert.equal(page.data.locating, true)
+  await pending
+  assert.equal(session.playlistCalls.length, 1)
+  const saved = session.playlistCalls[0]
+  assert.equal(saved.id, "@weather")
+  assert.equal(saved.enabled, true)
+  assert.equal(saved.hours, 24)
+  assert.equal(saved.minutes, 30)
+  assert.equal(saved.latitude, 31.2304)
+  assert.equal(saved.longitude, 121.4737)
+  assert.equal(saved.jwt, undefined)
+  assert.equal(page.data.editingPlace, false)
+  assert.equal(page.data.locating, false)
+}
+
+async function testReacquiredCoordinatesCanBeEditedBeforeSave() {
+  const weather = {
+    enabled: false, minutes: 30, hours: 12, latitude: 39.12, longitude: 117.2,
+    configured: true, location_configured: true, credential_configured: true,
+  }
+  const session = makeSession(weather)
+  current.session = session
+  const { page } = loadPage(session, { modal: [false] })
+  page.data.playlist = { enabled: false, minutes: 30, weather }
+  page.setData({ weatherReady: true })
+  page.editPlace()
+  await page.detectLocation()
+  assert.equal(session.playlistCalls.length, 0)
+  assert.equal(page.data.editingPlace, true)
+  assert.equal(page.data.latitude, "31.2304")
+  assert.equal(page.data.longitude, "121.4737")
+  assert.match(page.data.weatherError, /请在下方确认.*保存位置/)
+  assert.equal(page.data.locating, false)
+}
+
+async function testReacquireFailureKeepsCurrentCoordinates() {
+  const weather = {
+    enabled: false, minutes: 30, hours: 12, latitude: 39.12, longitude: 117.2,
+    configured: true, location_configured: true, credential_configured: true,
+  }
+  const session = makeSession(weather)
+  session.locationResult = () => Promise.reject(new Error("getLocation:fail timeout"))
+  current.session = session
+  const { page } = loadPage(session)
+  page.data.playlist = { enabled: false, minutes: 30, weather }
+  page.setData({ weatherReady: true })
+  page.editPlace()
+  await page.detectLocation()
+  assert.equal(session.playlistCalls.length, 0)
+  assert.equal(page.data.editingPlace, true)
+  assert.equal(page.data.latitude, "39.12")
+  assert.equal(page.data.longitude, "117.2")
+  assert.match(page.data.weatherError, /getLocation:fail timeout.*重试定位或手动修改/)
+  assert.equal(page.data.locating, false)
+}
+
 async function testWeatherLocationControlsAndStates() {
   const wxml = fs.readFileSync(
     path.resolve(__dirname, "../miniprogram/pages/widgets/index.wxml"),
@@ -344,6 +416,10 @@ async function testWeatherLocationControlsAndStates() {
   assert.match(detectButton[0], /wx:if="\{\{!weatherReady && !editingPlace\}\}"/)
   assert.ok(manualButton, "应提供手动输入位置按钮")
   assert.match(manualButton[0], /wx:if="\{\{!weatherReady && !editingPlace\}\}"/)
+  const reacquireButton = [...wxml.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)]
+    .find((match) => /bindtap="detectLocation"/.test(match[1]) && /重新获取位置/.test(match[2]))
+  assert.ok(reacquireButton, "编辑天气位置时应提供重新获取位置按钮")
+  assert.match(reacquireButton[1], /locating/)
 
   assert.ok(wxml.includes('wx:if="{{!playlist.weather.location_configured}}"'))
   assert.match(wxml, /尚未设置天气位置。首次使用请点击“获取当前位置”或手动输入/)
@@ -369,5 +445,8 @@ Promise.resolve()
   .then(testUserConfirmedDefaultCoordinatesSave)
   .then(testStaleLocationCallbackDoesNotSave)
   .then(testWeatherSaveBlocksWithoutConfirmedLocation)
+  .then(testEditingConfiguredPlaceCanReacquire)
+  .then(testReacquiredCoordinatesCanBeEditedBeforeSave)
+  .then(testReacquireFailureKeepsCurrentCoordinates)
   .then(testWeatherLocationControlsAndStates)
   .then(() => console.log("weather-location ok"))

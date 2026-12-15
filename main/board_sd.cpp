@@ -84,6 +84,23 @@ std::atomic<sdmmc_card_t *> s_card = nullptr;
 std::mutex s_sd_mutex;
 FILE *s_browse_file = nullptr;
 
+constexpr uint32_t kHotplugRemoveDebounceMs = 80;
+constexpr uint32_t kHotplugInsertDebounceMs = 120;
+constexpr uint32_t kHotplugRetryMinMs = 250;
+constexpr uint32_t kHotplugRetryMaxMs = 5000;
+std::mutex s_hotplug_mutex;
+bool s_hotplug_ready;
+bool s_hotplug_candidate;
+bool s_hotplug_stable;
+uint32_t s_hotplug_changed_at_ms;
+uint32_t s_hotplug_retry_at_ms;
+uint32_t s_hotplug_retry_ms = kHotplugRetryMinMs;
+
+bool time_reached(uint32_t now_ms, uint32_t deadline_ms)
+{
+    return static_cast<int32_t>(now_ms - deadline_ms) >= 0;
+}
+
 /** @brief 为共享解码器提供精确读取；FATFS 短读或定位失败都视为帧读取错误。 */
 static esp_err_t read_frame_file(void *context, size_t offset, uint8_t *data, size_t size)
 {
@@ -283,6 +300,82 @@ esp_err_t board_sd_mount()
     sdmmc_card_print_info(stdout, card);
     ESP_LOGI(kTag, "已挂载到 %s", BOARD_SD_MOUNT_POINT);
     return ESP_OK;
+}
+
+void board_sd_hotplug_init(uint32_t now_ms)
+{
+    std::lock_guard lock(s_hotplug_mutex);
+    s_hotplug_ready = true;
+    s_hotplug_candidate = board_sd_present();
+    s_hotplug_stable = s_hotplug_candidate;
+    s_hotplug_changed_at_ms = now_ms;
+    s_hotplug_retry_at_ms = now_ms;
+    s_hotplug_retry_ms = kHotplugRetryMinMs;
+}
+
+board_sd_hotplug_result board_sd_hotplug_tick(uint32_t now_ms, bool allow_storage)
+{
+    board_sd_hotplug_result result = {board_sd_hotplug_event::none, {}, ESP_OK};
+    std::lock_guard lock(s_hotplug_mutex);
+    if (!s_hotplug_ready) {
+        s_hotplug_ready = true;
+        s_hotplug_candidate = board_sd_present();
+        s_hotplug_stable = s_hotplug_candidate;
+        s_hotplug_changed_at_ms = now_ms;
+        s_hotplug_retry_at_ms = now_ms;
+        s_hotplug_retry_ms = kHotplugRetryMinMs;
+        return result;
+    }
+
+    const bool raw = board_sd_present();
+    if (raw != s_hotplug_candidate) {
+        s_hotplug_candidate = raw;
+        s_hotplug_changed_at_ms = now_ms;
+        if (raw) {
+            s_hotplug_retry_at_ms = now_ms;
+            s_hotplug_retry_ms = kHotplugRetryMinMs;
+        }
+    }
+    const uint32_t debounce_ms =
+        s_hotplug_candidate ? kHotplugInsertDebounceMs : kHotplugRemoveDebounceMs;
+    if (s_hotplug_candidate != s_hotplug_stable &&
+        now_ms - s_hotplug_changed_at_ms >= debounce_ms) {
+        s_hotplug_stable = s_hotplug_candidate;
+        s_hotplug_changed_at_ms = now_ms;
+        s_hotplug_retry_at_ms = now_ms;
+        s_hotplug_retry_ms = kHotplugRetryMinMs;
+    }
+
+    if (!s_hotplug_stable) {
+        if (s_card.load() == nullptr || !allow_storage) return result;
+        if (board_sd_card_identity(result.card) != ESP_OK) result.card = {};
+        result.error = board_sd_unmount();
+        if (result.error == ESP_ERR_INVALID_STATE) result.error = ESP_OK;
+        result.event = board_sd_hotplug_event::removed;
+        ESP_LOGI(kTag, "检测到拔卡，已卸载文件系统；等待重新插入");
+        return result;
+    }
+
+    if (s_card.load() != nullptr || !allow_storage ||
+        !time_reached(now_ms, s_hotplug_retry_at_ms)) {
+        return result;
+    }
+
+    result.error = board_sd_mount();
+    if (result.error == ESP_OK) {
+        result.event = board_sd_hotplug_event::mounted;
+        (void)board_sd_card_identity(result.card);
+        s_hotplug_retry_ms = kHotplugRetryMinMs;
+        s_hotplug_retry_at_ms = now_ms;
+        ESP_LOGI(kTag, "检测到插卡，已自动重新挂载");
+    } else {
+        result.event = board_sd_hotplug_event::mount_failed;
+        s_hotplug_retry_at_ms = now_ms + s_hotplug_retry_ms;
+        s_hotplug_retry_ms = std::min<uint32_t>(kHotplugRetryMaxMs, s_hotplug_retry_ms * 2);
+        ESP_LOGW(kTag, "插卡后自动挂载失败：%s，将在 %u ms 后重试",
+                 esp_err_to_name(result.error), static_cast<unsigned>(s_hotplug_retry_at_ms - now_ms));
+    }
+    return result;
 }
 
 int board_sd_list(const char *path, int max_entries)

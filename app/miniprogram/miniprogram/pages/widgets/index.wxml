@@ -33,7 +33,7 @@
       <view class="muted" wx:if="{{!playlist.weather.location_configured}}">尚未设置天气位置。首次使用请点击“获取当前位置”或手动输入，确认后才会写入相框。</view>
       <view class="muted" wx:if="{{!playlist.weather.credential_configured}}">天气凭据未配置：请通过 USB 为相框配置和风天气凭据。</view>
       <view class="muted" wx:if="{{playlist.weather.credential_configured && playlist.weather.location_configured && weatherReady}}">天气位置已确认。开启天气后，相框会按展示时长联网更新天气。</view>
-      <button class="primary" wx:if="{{!weatherReady && !editingPlace}}" bindtap="detectLocation" disabled="{{playlistBusy || busy}}">获取当前位置</button>
+      <button class="primary" wx:if="{{!weatherReady && !editingPlace}}" bindtap="detectLocation" disabled="{{playlistBusy || busy || locating}}">获取当前位置</button>
       <button class="quiet" wx:if="{{!weatherReady && !editingPlace}}" bindtap="editPlace" disabled="{{playlistBusy || busy}}">手动输入位置</button>
       <block wx:if="{{playlist.weather.location_configured}}">
         <view class="field-group">
@@ -72,6 +72,7 @@
           <view class="grow field-group"><view class="field-label">纬度 · 北为正</view><input class="field capsule-field" placeholder-class="field-placeholder" value="{{latitude}}" data-field="latitude" bindinput="changeCoordinate" /></view>
           <view class="grow field-group"><view class="field-label">经度 · 东为正</view><input class="field capsule-field" placeholder-class="field-placeholder" value="{{longitude}}" data-field="longitude" bindinput="changeCoordinate" /></view>
         </view>
+        <button class="quiet" bindtap="detectLocation" disabled="{{playlistBusy || busy || locating}}">{{locating ? '正在重新定位…' : (weatherReady ? '重新获取位置' : '获取当前位置')}}</button>
         <button class="primary" bindtap="savePlace" disabled="{{playlistBusy || busy}}">保存位置</button>
         <button class="quiet" bindtap="editPlace" disabled="{{playlistBusy || busy}}">取消</button>
       </block>

@@ -146,12 +146,12 @@
           <view class="line-icon sm icon-close"></view>
         </button>
       </view>
-      <view class="muted">输入包含 .bin 的完整名称。相框会保留轮播顺序与单张规则。</view>
+      <view class="muted">输入名称即可，保存时自动补全 .bin。相框会保留轮播顺序与单张规则。</view>
       <input
         class="field"
         placeholder-class="field-placeholder"
         value="{{renameValue}}"
-        placeholder="画面名称.bin"
+        placeholder="画面名称（自动补 .bin）"
         focus="{{renameOpen}}"
         confirm-type="done"
         bindinput="editRename"

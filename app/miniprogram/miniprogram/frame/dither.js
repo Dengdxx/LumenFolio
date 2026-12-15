@@ -4,38 +4,54 @@
  */
 
 const { deflateZlib } = require("./zlib")
-const { INK_NAMES, MIX_TARGETS } = require("./calibration-lut")
-
-const INKS = [
-  [23, 26, 57],
-  [200, 208, 206],
-  [193, 162, 54],
-  [143, 67, 43],
-  [65, 95, 154],
-  [100, 114, 66],
-]
+const { INK_NAMES, INKS, MIX_TARGETS } = require("./calibration-lut")
 
 const COLOR_WEIGHTS = [0.3, 0.59, 0.11]
-const MIX_CURVES = (() => {
+const MIX_SEGMENTS = (() => {
   const byPair = new Map()
   for (const target of MIX_TARGETS) {
     const key = target.pair.join(":")
     if (!byPair.has(key)) byPair.set(key, { pair: target.pair, points: [] })
     byPair.get(key).points.push(target)
   }
-  return [...byPair.values()].map((curve) => {
+  const segments = []
+  for (const curve of byPair.values()) {
     const [first, second] = curve.pair
     curve.points.sort((a, b) => a.share - b.share)
-    return {
-      pair: curve.pair,
-      points: [
-        { share: 0, rgb: INKS[first] },
-        ...curve.points,
-        { share: 1, rgb: INKS[second] },
-      ],
+    const points = [
+      { share: 0, rgb: INKS[first] },
+      ...curve.points,
+      { share: 1, rgb: INKS[second] },
+    ]
+    for (let index = 0; index < points.length - 1; index += 1) {
+      const start = points[index]
+      const end = points[index + 1]
+      const dx = end.rgb[0] - start.rgb[0]
+      const dy = end.rgb[1] - start.rgb[1]
+      const dz = end.rgb[2] - start.rgb[2]
+      segments.push({
+        first,
+        second,
+        startRed: start.rgb[0],
+        startGreen: start.rgb[1],
+        startBlue: start.rgb[2],
+        dx,
+        dy,
+        dz,
+        weightedDelta: COLOR_WEIGHTS[0] * dx * dx +
+          COLOR_WEIGHTS[1] * dy * dy +
+          COLOR_WEIGHTS[2] * dz * dz,
+        startShare: start.share,
+        shareSpan: end.share - start.share,
+      })
     }
-  })
+  }
+  return segments
 })()
+const MIX_FIRST = Uint8Array.from(MIX_SEGMENTS, (segment) => segment.first)
+const MIX_SECOND = Uint8Array.from(MIX_SEGMENTS, (segment) => segment.second)
+const MIX_CELLS = 32 * 32 * 32
+let mixLookup = null
 const NIBBLE = [0, 1, 2, 3, 5, 6]
 const PAD = 2
 const PANEL_WIDTH = 1200
@@ -119,63 +135,100 @@ function nearest(red, green, blue) {
   return best
 }
 
-function colorDistance(red, green, blue, target) {
-  const dr = red - target[0]
-  const dg = green - target[1]
-  const db = blue - target[2]
-  return dr * dr * COLOR_WEIGHTS[0] + dg * dg * COLOR_WEIGHTS[1] + db * db * COLOR_WEIGHTS[2]
+function findMix(red, green, blue) {
+  let bestIndex = -1
+  let bestAmount = 0
+  let bestDistance = Infinity
+  for (let index = 0; index < MIX_SEGMENTS.length; index += 1) {
+    const segment = MIX_SEGMENTS[index]
+    let amount = 0
+    if (segment.weightedDelta > 0) {
+      amount = (
+        COLOR_WEIGHTS[0] * (red - segment.startRed) * segment.dx +
+        COLOR_WEIGHTS[1] * (green - segment.startGreen) * segment.dy +
+        COLOR_WEIGHTS[2] * (blue - segment.startBlue) * segment.dz
+      ) / segment.weightedDelta
+      if (amount < 0) amount = 0
+      else if (amount > 1) amount = 1
+    }
+    const targetRed = segment.startRed + amount * segment.dx
+    const targetGreen = segment.startGreen + amount * segment.dy
+    const targetBlue = segment.startBlue + amount * segment.dz
+    const dr = red - targetRed
+    const dg = green - targetGreen
+    const db = blue - targetBlue
+    const distance = dr * dr * COLOR_WEIGHTS[0] +
+      dg * dg * COLOR_WEIGHTS[1] +
+      db * db * COLOR_WEIGHTS[2]
+    if (distance < bestDistance) {
+      bestIndex = index
+      bestAmount = amount
+      bestDistance = distance
+    }
+  }
+  return { index: bestIndex, amount: bestAmount, distance: bestDistance }
 }
 
 /** 用实拍纯墨和 25/50/75% 两墨目标拟合每对墨水的分段色线，并返回最佳比例。 */
 function calibratedMix(red, green, blue) {
-  let best = null
-  for (const curve of MIX_CURVES) {
-    for (let index = 0; index < curve.points.length - 1; index += 1) {
-      const start = curve.points[index]
-      const end = curve.points[index + 1]
-      const delta = [
-        end.rgb[0] - start.rgb[0],
-        end.rgb[1] - start.rgb[1],
-        end.rgb[2] - start.rgb[2],
-      ]
-      const weightedDelta = COLOR_WEIGHTS[0] * delta[0] * delta[0] +
-        COLOR_WEIGHTS[1] * delta[1] * delta[1] +
-        COLOR_WEIGHTS[2] * delta[2] * delta[2]
-      let amount = 0
-      if (weightedDelta > 0) {
-        amount = (
-          COLOR_WEIGHTS[0] * (red - start.rgb[0]) * delta[0] +
-          COLOR_WEIGHTS[1] * (green - start.rgb[1]) * delta[1] +
-          COLOR_WEIGHTS[2] * (blue - start.rgb[2]) * delta[2]
-        ) / weightedDelta
-        amount = Math.max(0, Math.min(1, amount))
-      }
-      const target = [
-        start.rgb[0] + amount * delta[0],
-        start.rgb[1] + amount * delta[1],
-        start.rgb[2] + amount * delta[2],
-      ]
-      const distance = colorDistance(red, green, blue, target)
-      const share = start.share + amount * (end.share - start.share)
-      if (!best || distance < best.distance) {
-        best = {
-          first: curve.pair[0],
-          second: curve.pair[1],
-          share,
-          distance,
-        }
+  const found = findMix(red, green, blue)
+  if (found.index < 0) return null
+  const segment = MIX_SEGMENTS[found.index]
+  return {
+    first: segment.first,
+    second: segment.second,
+    share: segment.startShare + found.amount * segment.shareSpan,
+    distance: found.distance,
+  }
+}
+
+/**
+ * 抖动热循环按 5 位每通道查最近两墨比例表。
+ * 32×32×32 只构建一次；实测 51 个标定点回填为精确值，保留校准精度。
+ */
+function buildMixLookup() {
+  const segments = new Uint8Array(MIX_CELLS)
+  const shares = new Float32Array(MIX_CELLS)
+  for (let redCell = 0; redCell < 32; redCell += 1) {
+    const red = Math.min(255, (redCell << 3) + 4)
+    for (let greenCell = 0; greenCell < 32; greenCell += 1) {
+      const green = Math.min(255, (greenCell << 3) + 4)
+      for (let blueCell = 0; blueCell < 32; blueCell += 1) {
+        const blue = Math.min(255, (blueCell << 3) + 4)
+        const found = findMix(red, green, blue)
+        const cell = (redCell << 10) | (greenCell << 5) | blueCell
+        const segment = MIX_SEGMENTS[found.index]
+        segments[cell] = found.index
+        shares[cell] = segment.startShare + found.amount * segment.shareSpan
       }
     }
   }
-  return best
+  const storeExact = (red, green, blue) => {
+    const found = findMix(red, green, blue)
+    if (found.index < 0) return
+    const cell = ((red >> 3) << 10) | ((green >> 3) << 5) | (blue >> 3)
+    const segment = MIX_SEGMENTS[found.index]
+    segments[cell] = found.index
+    shares[cell] = segment.startShare + found.amount * segment.shareSpan
+  }
+  for (const target of MIX_TARGETS) storeExact(target.rgb[0], target.rgb[1], target.rgb[2])
+  for (const ink of INKS) storeExact(ink[0], ink[1], ink[2])
+  return { segments, shares }
+}
+
+function getMixLookup() {
+  if (!mixLookup) mixLookup = buildMixLookup()
+  return mixLookup
 }
 
 function nearestTwo(red, green, blue, threshold) {
-  const mix = calibratedMix(red, green, blue)
-  if (!mix) return nearest(red, green, blue)
-  if (mix.share <= 0) return mix.first
-  if (mix.share >= 1) return mix.second
-  return threshold < mix.share ? mix.second : mix.first
+  const lookup = getMixLookup()
+  const cell = ((red >> 3) << 10) | ((green >> 3) << 5) | (blue >> 3)
+  const segment = lookup.segments[cell]
+  const share = lookup.shares[cell]
+  if (share <= 0) return MIX_FIRST[segment]
+  if (share >= 1) return MIX_SECOND[segment]
+  return threshold < share ? MIX_SECOND[segment] : MIX_FIRST[segment]
 }
 
 /** 上传整幅时才每 80 行让出界面并回报进度；预览走 renderSync，不经过这里。 */
@@ -275,12 +328,30 @@ const BAYER4 = bayerRanks(4)
 const BAYER8 = bayerRanks(8)
 
 function tiledRow(pixels, width, y, tile, size, levels, result) {
+  const lookup = getMixLookup()
+  const segments = lookup.segments
+  const shares = lookup.shares
+  const firsts = MIX_FIRST
+  const seconds = MIX_SECOND
   const scale = 1 / levels
   const tileRow = (y % size) * size
+  let source = y * width * 4
+  let destination = y * width
   for (let x = 0; x < width; x += 1) {
-    const source = (y * width + x) * 4
     const rank = tile[tileRow + (x % size)]
-    result[y * width + x] = nearestTwo(pixels[source], pixels[source + 1], pixels[source + 2], (rank + 0.5) * scale)
+    const cell = ((pixels[source] >> 3) << 10) |
+      ((pixels[source + 1] >> 3) << 5) |
+      (pixels[source + 2] >> 3)
+    const segment = segments[cell]
+    const share = shares[cell]
+    const threshold = (rank + 0.5) * scale
+    result[destination] = share <= 0
+      ? firsts[segment]
+      : share >= 1
+        ? seconds[segment]
+        : threshold < share ? seconds[segment] : firsts[segment]
+    source += 4
+    destination += 1
   }
 }
 
@@ -301,9 +372,27 @@ async function tiled(pixels, width, height, tile, size, levels, onProgress) {
 }
 
 function randomRow(pixels, width, y, next, result) {
+  const lookup = getMixLookup()
+  const segments = lookup.segments
+  const shares = lookup.shares
+  const firsts = MIX_FIRST
+  const seconds = MIX_SECOND
+  let source = y * width * 4
+  let destination = y * width
   for (let x = 0; x < width; x += 1) {
-    const source = (y * width + x) * 4
-    result[y * width + x] = nearestTwo(pixels[source], pixels[source + 1], pixels[source + 2], next())
+    const cell = ((pixels[source] >> 3) << 10) |
+      ((pixels[source + 1] >> 3) << 5) |
+      (pixels[source + 2] >> 3)
+    const segment = segments[cell]
+    const share = shares[cell]
+    const threshold = next()
+    result[destination] = share <= 0
+      ? firsts[segment]
+      : share >= 1
+        ? seconds[segment]
+        : threshold < share ? seconds[segment] : firsts[segment]
+    source += 4
+    destination += 1
   }
 }
 

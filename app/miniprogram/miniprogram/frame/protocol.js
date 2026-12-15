@@ -116,15 +116,16 @@ function nextFilmName(ids = []) {
   return `Film ${max + 1}.bin`
 }
 
-/** 把显示名整理成合法 SD 根目录 .bin 文件名。 */
+/** 把用户输入的名称主体整理成合法 SD 根目录 .bin 文件名。 */
 function normalizeFrameName(value) {
-  const source = String(value || "").trim()
-  if (!source || source.endsWith(".") || !/\.[^.]+$/.test(source)) return ""
-  const lower = source.toLowerCase()
-  if (!lower.endsWith(".bin")) return ""
+  let source = String(value || "").trim()
+  if (!source) return ""
+  if (!/\.bin$/i.test(source)) source += ".bin"
   const base = source.slice(0, source.length - 4)
-  if (!base || /[/\\]/.test(base) || /[\u0000-\u001f\u007f]/.test(base)) return ""
+  if (!base || /[\\/:*?"<>|]/.test(base) || /[\u0000-\u001f\u007f]/.test(base)) return ""
+  if (/^[. ]|[. ]$/.test(base)) return ""
   if (/^(?:lumenfolio-upload\.tmp|\.+)$/i.test(base)) return ""
+  if (/^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|com[1-9]|lpt[1-9])(?:\.|$)/i.test(base)) return ""
   if (utf8Length(source) > 95) return ""
   return source
 }

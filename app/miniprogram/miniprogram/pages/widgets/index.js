@@ -44,7 +44,7 @@ Page({
     types, heading: "组件", kind: "", items: [], busy: false, connected: false,
     title: "", body: "", date: "", dateRelation: "", editing: "", editingRule: null, error: "", progress: "",
     playlist: null, playlistBusy: false, playlistError: "", weatherBusy: false,
-    weatherError: "", weatherLabel: "", editingPlace: false, latitude: "", longitude: "",
+    weatherError: "", weatherLabel: "", editingPlace: false, locating: false, latitude: "", longitude: "",
     weatherPreview: "", weatherPreviewLoading: false, weatherPreviewError: "",
     weatherNotice: "", weatherReady: false, weatherVisible: false,
   },
@@ -221,8 +221,8 @@ Page({
   },
 
   detectLocation() {
-    if (!this.data.playlist || this.data.playlistBusy || this.data.busy) return Promise.resolve()
-    this.setData({ weatherError: "", weatherNotice: "" })
+    if (!this.data.playlist || this.data.playlistBusy || this.data.busy || this.data.locating) return Promise.resolve()
+    this.setData({ weatherError: "", weatherNotice: "", locating: true })
     return location.requestLocationOnce()
       .then((result) => {
         const { latitude, longitude } = result
@@ -251,13 +251,15 @@ Page({
         })
       })
       .catch((error) => {
+        const keepDraft = this.data.latitude !== "" || this.data.longitude !== ""
         this.setData({
           editingPlace: true,
-          latitude: "",
-          longitude: "",
-          weatherError: `${error.message || "未能获取当前位置"}。请手动输入纬度和经度。`,
+          latitude: keepDraft ? this.data.latitude : "",
+          longitude: keepDraft ? this.data.longitude : "",
+          weatherError: `${error.message || "未能获取当前位置"}。${keepDraft ? "可重试定位或手动修改当前坐标。" : "请手动输入纬度和经度。"}`,
         })
       })
+      .finally(() => this.setData({ locating: false }))
   },
 
   async syncPlaylist(rule) {

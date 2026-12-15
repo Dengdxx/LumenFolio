@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict")
-const { formatBattery, formatEnvironment, formatStatus } = require("../miniprogram/frame/protocol")
+const { formatBattery, formatEnvironment, formatStatus, normalizeFrameName } = require("../miniprogram/frame/protocol")
 const { FrameSession } = require("../miniprogram/frame/session")
 const workspace = require("../miniprogram/frame/workspace")
 
@@ -94,14 +94,27 @@ async function testSessionStatusSync() {
 }
 
 async function testFrameOperations() {
+  assert.equal(normalizeFrameName("new"), "new.bin")
+  assert.equal(normalizeFrameName("new.bin"), "new.bin")
+  assert.equal(normalizeFrameName(" NEW.BIN "), "NEW.BIN")
+  assert.equal(normalizeFrameName("旅行.2026"), "旅行.2026.bin")
+  assert.equal(normalizeFrameName("../bad"), "")
+  assert.equal(normalizeFrameName("bad/name"), "")
+  assert.equal(normalizeFrameName(".hidden"), "")
+  assert.equal(normalizeFrameName("CON"), "")
+  assert.equal(normalizeFrameName("a".repeat(91)), `${"a".repeat(91)}.bin`)
+  assert.equal(normalizeFrameName("a".repeat(92)), "")
+
+  const renameRequests = []
   const session = new FrameSession({
     kind: "wifi",
     host: "192.168.1.20",
     port: 8080,
     name: "192.168.1.20",
-    async request(method, path) {
-      assert.equal(method, "POST")
-      assert.equal(path, "/frames/rename")
+    async request(method, path, options) {
+      renameRequests.push({ method, path, options })
+      const body = JSON.parse(Buffer.from(options.body).toString("utf8"))
+      assert.equal(body.name, "new.bin")
       return {
         status: 200,
         body: Buffer.from(JSON.stringify({ ok: true, id: "new.bin", name: "new.bin", references: [] })),
@@ -109,8 +122,12 @@ async function testFrameOperations() {
     },
     async close() {},
   })
-  const renamed = await session.renameFrame("sd", "old.bin", "new.bin")
+  const renamed = await session.renameFrame("sd", "old.bin", "new")
   assert.equal(renamed.id, "new.bin")
+  assert.equal(renameRequests.length, 1)
+  assert.equal(renameRequests[0].method, "POST")
+  assert.equal(renameRequests[0].path, "/frames/rename")
+  assert.deepEqual(renameRequests[0].options.query, { source: "sd" })
 
   await assert.rejects(() => session.renameFrame("sd", "old.bin", "LF-memo-1.bin"), /保留名称/)
 

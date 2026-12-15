@@ -905,49 +905,61 @@ esp_err_t playlist_recover_rename()
     return ESP_OK;
 }
 
-esp_err_t playlist_init(bool load_saved)
+namespace {
+
+esp_err_t load_playlist_settings(bool load_saved)
 {
     std::unique_ptr<char, decltype(&free)> data(static_cast<char *>(heap_caps_calloc(kLimit + 1, 1, MALLOC_CAP_SPIRAM)), free);
-    bool had_saved_config = false;
-    if (load_saved && data && board_sd_read_system("playlist.json", data.get(), kLimit)) {
-        config.reset(cJSON_ParseWithOpts(data.get(), nullptr, true));
-        had_saved_config = valid_rule(config.get(), false) &&
-                           cJSON_IsObject(field(config.get(), "photos"));
-    }
-    if (!load_saved || !had_saved_config) {
-        config.reset(cJSON_Parse(R"({"enabled":false,"minutes":60,"photos":{}})"));
-        deadline = 0;
-        displayed_day = 0;
-        midnight_refresh = false;
-        current[0] = '\0';
-        cursor[0] = '\0';
-    }
-    if (!config) return ESP_ERR_NO_MEM;
-    bool persist_migration = false;
-    if (load_saved) {
+    {
         std::lock_guard lock(config_lock);
-        const bool weather_changed = normalize_weather_config(config.get());
-        bool registered = false;
-        const bool registry_changed =
-            migrate_widget_registry(config.get(), had_saved_config, registered);
-        persist_migration = weather_changed || registered || (had_saved_config && registry_changed);
-        if (current[0] && !component_visible_locked(current)) {
-            current[0] = '\0';
-            cursor[0] = '\0';
+        bool had_saved_config = false;
+        if (load_saved && data && board_sd_read_system("playlist.json", data.get(), kLimit)) {
+            config.reset(cJSON_ParseWithOpts(data.get(), nullptr, true));
+            had_saved_config = valid_rule(config.get(), false) &&
+                               cJSON_IsObject(field(config.get(), "photos"));
+        }
+        if (!load_saved || !had_saved_config) {
+            config.reset(cJSON_Parse(R"({"enabled":false,"minutes":60,"photos":{}})"));
+            deadline = 0;
             displayed_day = 0;
             midnight_refresh = false;
-            deadline = 0;
+            current[0] = '\0';
+            cursor[0] = '\0';
         }
-        if (persist_migration) (void)persist_config_locked("恢复旧版");
-        const auto weather = weather_options_locked();
-        if (!deadline || (!weather.enabled && !cJSON_IsTrue(field(config.get(), "enabled")))) {
+        if (!config) return ESP_ERR_NO_MEM;
+        if (load_saved) {
+            const bool weather_changed = normalize_weather_config(config.get());
+            bool registered = false;
+            const bool registry_changed =
+                migrate_widget_registry(config.get(), had_saved_config, registered);
+            const bool persist_migration =
+                weather_changed || registered || (had_saved_config && registry_changed);
+            if (current[0] && !component_visible_locked(current)) {
+                current[0] = '\0';
+                cursor[0] = '\0';
+                displayed_day = 0;
+                midnight_refresh = false;
+                deadline = 0;
+            }
+            if (persist_migration) (void)persist_config_locked("恢复旧版");
+            const auto weather = weather_options_locked();
+            if (!deadline || (!weather.enabled && !cJSON_IsTrue(field(config.get(), "enabled")))) {
+                schedule(true);
+            }
+        } else {
             schedule(true);
         }
-    } else {
-        std::lock_guard lock(config_lock);
-        schedule(true);
     }
     if (load_saved) weather_ensure_file(playlist_weather());
+    return ESP_OK;
+}
+
+}  // namespace
+
+esp_err_t playlist_init(bool load_saved)
+{
+    const esp_err_t load = load_playlist_settings(load_saved);
+    if (load != ESP_OK) return load;
     for (auto method : {HTTP_GET, HTTP_POST}) {
         httpd_uri_t route = {.uri = "/playlist", .method = method, .handler = handle_playlist, .user_ctx = nullptr};
         esp_err_t err = otaServiceRegisterHandler(&route);
@@ -958,6 +970,14 @@ esp_err_t playlist_init(bool load_saved)
         if (err != ESP_OK) return err;
     }
     return ESP_OK;
+}
+
+esp_err_t playlist_reload_after_remount(bool same_card)
+{
+    if (!same_card) playlist_reset_restore_state();
+    const esp_err_t err = load_playlist_settings(true);
+    if (err == ESP_OK) app_wake_display();
+    return err;
 }
 
 void playlist_resume(const char *name, int day)

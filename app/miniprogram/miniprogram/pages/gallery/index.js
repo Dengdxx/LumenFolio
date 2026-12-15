@@ -708,7 +708,7 @@ Page({
     const name = normalizeFrameName(this.data.renameValue.trim())
     if (!picture || picture.isWidget) return
     if (!name) {
-      this.setData({ error: "名称须以 .bin 结尾，且不含路径或控制符" })
+      this.setData({ error: "请输入有效名称，不能包含路径或非法字符" })
       return
     }
     if (name.toLowerCase() === picture.id.toLowerCase()) {

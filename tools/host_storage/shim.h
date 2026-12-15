@@ -50,6 +50,9 @@ std::string hostResponseBody();
 std::string hostResponseStatus();
 
 void hostResetAppState();
+void hostSetSdSlotPresent(bool present);
+void hostSetSdMountResult(esp_err_t result);
+void hostSetSdCardSerial(uint32_t serial);
 bool hostFactoryResetCommitted();
 int hostFactoryResetCancelCount();
 int hostCancelCount();

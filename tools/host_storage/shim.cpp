@@ -63,6 +63,9 @@ int g_wifi_load_count = 0;
 int g_wifi_stop_count = 0;
 int g_ble_suspend_count = 0;
 int g_fake_timer = 1000;
+bool g_host_sd_present = false;
+esp_err_t g_host_sd_mount_result = ESP_FAIL;
+sdmmc_card_t g_host_sd_mount_card = {};
 esp_err_t g_epd_decode_result = ESP_ERR_NOT_SUPPORTED;
 bool g_epd_decode_called = false;
 const uint8_t *g_epd_decode_pixels = nullptr;
@@ -484,14 +487,21 @@ esp_err_t httpd_resp_send_err(httpd_req_t *request, httpd_err_code_t error, cons
 
 int gpio_get_level(gpio_num_t pin)
 {
-    (void)pin;
+    if (pin == GPIO_NUM_4) return g_host_sd_present ? 0 : 1;
     return 1;
 }
 
 esp_err_t esp_vfs_fat_sdmmc_mount(const char *, const sdmmc_host_t *, const sdmmc_slot_config_t *,
-                                  const esp_vfs_fat_mount_config_t *, sdmmc_card_t **)
+                                  const esp_vfs_fat_mount_config_t *mount, sdmmc_card_t **out_card)
 {
-    return ESP_FAIL;
+    hostRecordEvent("sd_mount", static_cast<long long>(g_host_sd_mount_result),
+                    mount && mount->format_if_mount_failed ? "format" : "keep");
+    if (mount == nullptr || mount->format_if_mount_failed) return ESP_ERR_INVALID_ARG;
+    if (g_host_sd_mount_result != ESP_OK || !g_host_sd_present || out_card == nullptr) {
+        return g_host_sd_mount_result;
+    }
+    *out_card = &g_host_sd_mount_card;
+    return ESP_OK;
 }
 
 esp_err_t esp_vfs_fat_sdcard_unmount(const char *, sdmmc_card_t *)
@@ -1057,6 +1067,30 @@ void hostResetAppState()
     g_wifi_stop_count = 0;
     g_ble_suspend_count = 0;
     g_fake_timer = 1000;
+    g_host_sd_present = false;
+    g_host_sd_mount_result = ESP_FAIL;
+    g_host_sd_mount_card = {};
+}
+
+void hostSetSdSlotPresent(bool present)
+{
+    g_host_sd_present = present;
+}
+
+void hostSetSdMountResult(esp_err_t result)
+{
+    g_host_sd_mount_result = result;
+}
+
+void hostSetSdCardSerial(uint32_t serial)
+{
+    g_host_sd_mount_card = {};
+    g_host_sd_mount_card.cid.mfg_id = 0x03;
+    g_host_sd_mount_card.cid.oem_id = 0x534d;
+    std::memcpy(g_host_sd_mount_card.cid.name, "SD4GB", 5);
+    g_host_sd_mount_card.cid.revision = 0x10;
+    g_host_sd_mount_card.cid.serial = serial;
+    g_host_sd_mount_card.cid.date = 0x018b;
 }
 
 bool hostFactoryResetCommitted()

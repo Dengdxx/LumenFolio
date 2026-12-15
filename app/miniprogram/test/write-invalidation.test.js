@@ -20,8 +20,9 @@ function makeSession(operation) {
     deviceId: "38:44:be:cf:25:8a",
     connected: true,
     closed: false,
-    async request(method, requestPath) {
+    async request(method, requestPath, options = {}) {
       requests.push(`${method} ${requestPath}`)
+      if (requestPath === "/frames/rename") assert.deepEqual(options.query, { source: "sd" })
       if (requestPath.startsWith("/frames/storage")) {
         return { status: 200, headers: {}, body: bufferOf(JSON.stringify({ sd: { used_bytes: 1, total_bytes: 2 } })) }
       }
