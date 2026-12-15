@@ -282,12 +282,6 @@ function createSimulator(options = {}) {
       const used = state.frames.reduce((sum, item) => sum + item.bytes, 0)
       return sendJson(res, 200, { sd: { used_bytes: used, total_bytes: 32000000000 } })
     }
-    if (req.method === "POST" && path === "/frames/format") {
-      await readBody(req)
-      state.frames = []
-      state.playlist = { enabled: false, minutes: 60, order: [], photos: {}, weather: state.playlist.weather }
-      return sendJson(res, 200, { sd: { used_bytes: 0, total_bytes: 32000000000 } })
-    }
     if (req.method === "GET" && path === "/frames") {
       return sendJson(res, 200, { available: true, frames: state.frames, next: "" })
     }

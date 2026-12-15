@@ -93,7 +93,7 @@ async function testSessionStatusSync() {
   workspace.close()
 }
 
-async function testFormatStorage() {
+async function testFrameOperations() {
   const session = new FrameSession({
     kind: "wifi",
     host: "192.168.1.20",
@@ -101,25 +101,25 @@ async function testFormatStorage() {
     name: "192.168.1.20",
     async request(method, path) {
       assert.equal(method, "POST")
-      assert.equal(path, "/frames/format")
+      assert.equal(path, "/frames/rename")
       return {
         status: 200,
-        body: Buffer.from(JSON.stringify({ sd: { used_bytes: 16384, total_bytes: 16000000000 } })),
+        body: Buffer.from(JSON.stringify({ ok: true, id: "new.bin", name: "new.bin", references: [] })),
       }
     },
     async close() {},
   })
-  const formatted = await session.formatStorage()
-  assert.equal(formatted.sdMounted, true)
-  assert.equal(formatted.sd, "16 KB/16000 MB（0.0%）")
+  const renamed = await session.renameFrame("sd", "old.bin", "new.bin")
+  assert.equal(renamed.id, "new.bin")
 
-  session.link.request = async () => ({ status: 409, body: Buffer.from("SD 卡有画面正在等待送屏\n") })
-  await assert.rejects(() => session.formatStorage(), /正在等待送屏/)
+  session.link.request = async () => ({ status: 409, body: Buffer.from("conflict\n") })
+  await assert.rejects(() => session.renameFrame("sd", "old.bin", "new.bin"), /conflict/)
 
-  session.link.request = async () => ({ status: 404, body: Buffer.from("") })
-  await assert.rejects(() => session.formatStorage(), /升级相框固件/)
+  await assert.rejects(() => session.renameFrame("sd", "old.bin", "../bad.bin"), /根目录/)
+  await assert.rejects(() => session.renameFrame("wifi", "old.bin", "new.bin"), /当前画面不支持/)
+
 }
 
-Promise.all([testSessionStatusSync(), testFormatStorage()]).then(() => {
+Promise.all([testSessionStatusSync(), testFrameOperations()]).then(() => {
   console.log("status ok")
 })

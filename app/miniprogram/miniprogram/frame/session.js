@@ -1,6 +1,6 @@
 /** 相框会话上的取景、图库和固件操作。页面不拼 HTTP。 */
 
-const { formatStatus, formatUsage, frameFileName, identityFromBluetooth, inspectFirmware, nextFilmName, parseMac } = require("./protocol")
+const { formatStatus, formatUsage, frameFileName, identityFromBluetooth, inspectFirmware, nextFilmName, normalizeFrameName, parseMac } = require("./protocol")
 const { stripThumbTrailer } = require("./dither")
 const { decodeText } = require("./http")
 const { FrameLink, textBytes } = require("./link")
@@ -325,17 +325,6 @@ class FrameSession {
     }
   }
 
-  async formatStorage() {
-    const response = await this.link.request("POST", "/frames/format", { timeout: 60000 })
-    if (response.status === 404) throw new Error("请升级相框固件以支持格式化 SD 卡")
-    if (response.status !== 200) throw fail(response.status, response.body, "SD 卡格式化失败")
-    const usage = json(response.body)
-    return {
-      sd: formatUsage(usage.sd),
-      sdMounted: Number(usage.sd && usage.sd.total_bytes) > 0,
-    }
-  }
-
   async pictures(source, after = "") {
     const query = { source }
     if (source === "sd") {
@@ -389,6 +378,43 @@ class FrameSession {
     const response = await this.link.request("DELETE", "/frame", { query: { source, id } })
     if (response.status === 405) throw new Error("相框固件暂不支持删除图片，请更新固件")
     if (response.status !== 204) throw fail(response.status, response.body, "没有删除这张图片")
+  }
+
+  /** 重命名 SD 根目录画面，服务端迁移顺序与单张规则，客户端只更新当前列表。 */
+  async renameFrame(source, id, name) {
+    if (source !== "sd") throw new Error("当前画面不支持重命名")
+    const nextName = normalizeFrameName(name)
+    if (!nextName) throw new Error("名称须为根目录 .bin 文件，且不含路径或控制符")
+    const oldName = normalizeFrameName(id)
+    if (!oldName) throw new Error("原画面名称无效")
+    const response = await this.link.request("POST", "/frames/rename", {
+      headers: { "Content-Type": "application/json" },
+      body: textBytes(JSON.stringify({ id: oldName, name: nextName })),
+    })
+    if (response.status === 404) throw new Error("请升级相框固件以支持重命名")
+    if (response.status !== 200) throw fail(response.status, response.body, "重命名失败")
+    const result = json(response.body)
+    if (!result || result.ok !== true || !result.id || !result.name) {
+      throw new Error("相框已返回未完成的重命名结果")
+    }
+    return result
+  }
+
+  /** 通过蓝牙重置连接配置；绝不自动回落 Wi-Fi，重复提交由调用方禁用。 */
+  async factoryReset() {
+    if (this.link.kind !== "bluetooth") throw new Error("连接重置只能通过蓝牙执行")
+    const response = await this.link.request("POST", "/factory-reset", {
+      headers: { "Content-Type": "application/json", "X-Lumen-BLE": "1" },
+      body: textBytes(JSON.stringify({ confirm: true })),
+    })
+    if (response.status === 403) throw new Error("只能通过蓝牙重置连接")
+    if (response.status === 404) throw new Error("请升级相框固件以支持连接重置")
+    if (response.status !== 200) throw fail(response.status, response.body, "连接重置失败")
+    const result = json(response.body)
+    if (!result || result.ok !== true || result.state !== "rebooting") {
+      throw new Error("相框没有确认连接重置")
+    }
+    return result
   }
 
   async withTransferChannel(action) {

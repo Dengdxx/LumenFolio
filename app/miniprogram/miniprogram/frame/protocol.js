@@ -116,6 +116,19 @@ function nextFilmName(ids = []) {
   return `Film ${max + 1}.bin`
 }
 
+/** 把显示名整理成合法 SD 根目录 .bin 文件名。 */
+function normalizeFrameName(value) {
+  const source = String(value || "").trim()
+  if (!source || source.endsWith(".") || !/\.[^.]+$/.test(source)) return ""
+  const lower = source.toLowerCase()
+  if (!lower.endsWith(".bin")) return ""
+  const base = source.slice(0, source.length - 4)
+  if (!base || /[/\\]/.test(base) || /[\u0000-\u001f\u007f]/.test(base)) return ""
+  if (/^(?:lumenfolio-upload\.tmp|\.+)$/i.test(base)) return ""
+  if (utf8Length(source) > 95) return ""
+  return source
+}
+
 function utf8Length(value) {
   return Array.from(value).reduce((total, char) => {
     const code = char.codePointAt(0)
@@ -138,4 +151,5 @@ module.exports = {
   inspectFirmware,
   frameFileName,
   nextFilmName,
+  normalizeFrameName,
 }

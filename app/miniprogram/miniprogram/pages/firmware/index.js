@@ -31,9 +31,9 @@ Page({
     sd: "",
     sdMounted: false,
     sdLoading: false,
-    sdBusy: false,
     sdError: "",
-    sdMessage: "",
+    resetBusy: false,
+    resetMessage: "",
     busy: false,
     openSection: "",
     footerText: "Rev 0.3.0 Designed by HankW & Dengdxx",
@@ -47,11 +47,11 @@ Page({
     if (!session) {
       this.applyWifi(null, {
         error: "", wifiSummary: "", wifiError: "", wifiMessage: "",
-        sd: "", sdMounted: false, sdLoading: false, sdBusy: false, sdError: "", sdMessage: "",
+        sd: "", sdMounted: false, sdLoading: false, sdError: "",
       })
       return
     }
-    this.setData({ playlist: null, playlistError: "", sdMessage: "", sdError: "" })
+    this.setData({ playlist: null, playlistError: "", sdError: "" })
     this.syncPlaylist()
     this.loadStorage()
     this.loadCloud()
@@ -64,6 +64,8 @@ Page({
     this.playlistTicket = (this.playlistTicket || 0) + 1
     this.wifiToken = (this.wifiToken || 0) + 1
     this.sdToken = (this.sdToken || 0) + 1
+    this.resetToken = (this.resetToken || 0) + 1
+    if (this.data.resetMessage) this.setData({ resetMessage: "" })
   },
 
   goConnect() {
@@ -74,7 +76,7 @@ Page({
     const section = event.currentTarget.dataset.section
     const next = this.data.openSection === section ? "" : section
     this.setData({ openSection: next })
-    if (next === "sd" && workspace.current() && !this.data.sdBusy) this.loadStorage()
+    if (next === "sd" && workspace.current()) this.loadStorage()
   },
 
   applyWifi(wifi, extra = {}) {
@@ -270,7 +272,7 @@ Page({
 
   async loadStorage() {
     const session = workspace.current()
-    if (!session || this.data.sdBusy) return
+    if (!session) return
     const token = (this.sdToken = (this.sdToken || 0) + 1)
     this.setData({ sdLoading: true, sdError: "" })
     try {
@@ -286,57 +288,55 @@ Page({
     }
   },
 
-  confirmFormatSd() {
+  confirmResetConnection() {
     const session = workspace.current()
-    if (!session || this.data.sdBusy) return
+    if (!session || session.link.kind !== "bluetooth" || this.data.resetBusy) return
     if (this.data.busy || this.data.wifiBusy) {
       wx.showToast({ title: "请等待当前操作完成后再试", icon: "none" })
       return
     }
-    if (!this.data.sdMounted) {
-      this.loadStorage()
-      wx.showToast({ title: "未检测到 SD 卡，正在刷新状态", icon: "none" })
-      return
-    }
     wx.showModal({
-      title: "格式化 SD 卡",
-      content: "将清空 SD 卡内的全部照片、小组件、轮播顺序和天气配置，是否继续？",
+      title: "重置连接",
+      content: "将清除手机配对和相框 Wi-Fi 配置，相框会重启。完成后需要重新配网。",
       confirmText: "继续",
       success: (first) => {
         if (!first.confirm) return
         wx.showModal({
-          title: "再次确认格式化",
-          content: "警告：所有文件将被永久删除且无法恢复，确定立即格式化 SD 卡吗？",
-          confirmText: "确认清空",
+          title: "再次确认连接重置",
+          content: "警告：联网配置和配对将被永久清除，且无法远程恢复。确定立即执行吗？",
+          confirmText: "确认清除",
           confirmColor: "#D94F3D",
-          success: (second) => { if (second.confirm) this.formatSd() },
+          success: (second) => { if (second.confirm) this.resetConnection() },
         })
       },
     })
   },
 
-  async formatSd() {
+  async resetConnection() {
     const session = workspace.current()
-    if (!session || this.data.sdBusy || this.data.busy || this.data.wifiBusy) return
-    const token = (this.sdToken = (this.sdToken || 0) + 1)
-    this.setData({ sdBusy: true, sdError: "", sdMessage: "" })
+    if (!session || session.link.kind !== "bluetooth" || this.data.resetBusy || this.data.busy || this.data.wifiBusy) return
+    const token = (this.resetToken = (this.resetToken || 0) + 1)
+    this.setData({ resetBusy: true, resetMessage: "正在重置连接，相框即将重启…" })
     try {
-      const storage = await session.formatStorage()
-      if (session !== workspace.current() || token !== this.sdToken) return
+      await session.factoryReset()
+      if (session !== workspace.current() || token !== this.resetToken) return
       this.setData({
-        sd: storage.sd,
-        sdMounted: storage.sdMounted,
-        sdError: "",
-        sdMessage: "SD 卡已格式化并清空",
+        resetMessage: "已提交连接重置。相框重启后需重新配网；若连接中断，结果仍视为已请求。",
+        wifi: null,
+        wifiSummary: "",
+        wifiBrief: "",
+        wifiSsid: "",
+        wifiPassword: "",
+        wifiError: "",
+        wifiMessage: "",
       })
-      this.syncPlaylist()
-      wx.showToast({ title: "SD 卡已格式化", icon: "none" })
+      wx.showToast({ title: "已提交连接重置", icon: "none" })
     } catch (error) {
-      if (session === workspace.current() && token === this.sdToken) {
-        this.setData({ sdError: error.message || "SD 卡格式化失败" })
+      if (session === workspace.current() && token === this.resetToken) {
+        this.setData({ resetMessage: "", wifiError: error.message || "连接重置失败" })
       }
     } finally {
-      if (token === this.sdToken) this.setData({ sdBusy: false })
+      if (token === this.resetToken) this.setData({ resetBusy: false })
     }
   },
 

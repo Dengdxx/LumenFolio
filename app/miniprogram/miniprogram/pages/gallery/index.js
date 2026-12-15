@@ -1,6 +1,7 @@
 const { durationLabel, chooseDuration } = require("../../frame/duration")
 const { bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
+const { normalizeFrameName } = require("../../frame/protocol")
 
 const MAX_THUMB_CACHE = 48
 
@@ -46,6 +47,9 @@ Page({
     previewError: "",
     busy: false,
     orderBusy: false,
+    renameOpen: false,
+    renameValue: "",
+    renameBusy: false,
     dragPressedIndex: -1,
     draggingIndex: -1,
     error: "",
@@ -83,14 +87,26 @@ Page({
         preview: "",
         previewLoading: false,
         previewError: "",
-        orderBusy: false,
+        renameOpen: false,
+        renameValue: "",
+        renameBusy: false,
         dragPressedIndex: -1,
         draggingIndex: -1,
         error: "",
       })
       return
     }
-    this.setData({ connected: true, selected: "", preview: "", previewLoading: false, previewError: "", wifiPrewarmLabel: wifiPrewarmLabel(session) })
+    this.setData({
+      connected: true,
+      selected: "",
+      preview: "",
+      previewLoading: false,
+      previewError: "",
+      renameOpen: false,
+      renameValue: "",
+      renameBusy: false,
+      wifiPrewarmLabel: wifiPrewarmLabel(session),
+    })
     if (this.loadingSession !== session) this.refresh()
   },
 
@@ -241,6 +257,21 @@ Page({
 
   hydrateThumbCache() {
     if (!this.thumbCache) this.thumbCache = loadThumbIndex()
+    this.thumbPath = ""
+  },
+
+  clearPictureCache(id) {
+    if (!this.thumbCache) this.thumbCache = loadThumbIndex()
+    const prefix = `${sessionScope(workspace.current())}::${id}::`
+    let changed = false
+    for (const [key, path] of this.thumbCache.entries()) {
+      if (key.startsWith(prefix)) {
+        this.thumbCache.delete(key)
+        removeFile(path)
+        changed = true
+      }
+    }
+    if (changed) saveThumbIndex(this.thumbCache)
     this.thumbPath = ""
   },
 
@@ -631,6 +662,84 @@ Page({
   choosePhotoDuration() {
     const rule = this.data.rule
     if (!this.data.busy) chooseDuration(true, (minutes) => this.savePhotoRule({ ...rule, minutes }))
+  },
+
+  editRename(event) {
+    this.setData({ renameValue: event.detail.value, error: "" })
+  },
+
+  openRename() {
+    const picture = this.data.pictures.find((item) => item.id === this.data.selected)
+    if (!picture || picture.isWidget || this.data.busy || this.data.orderBusy || this.data.renameBusy) return
+    this.setData({ renameOpen: true, renameValue: picture.name, error: "" })
+  },
+
+  closeRename() {
+    if (this.data.busy || this.data.orderBusy || this.data.renameBusy) return
+    this.setData({ renameOpen: false, renameValue: "" })
+  },
+
+  cancelRename() {
+    if (this.data.busy || this.data.orderBusy || this.data.renameBusy) return
+    this.setData({ renameOpen: false, renameValue: "" })
+  },
+
+  confirmRename() {
+    const picture = this.data.pictures.find((item) => item.id === this.data.selected)
+    const name = normalizeFrameName(this.data.renameValue.trim())
+    if (!picture || picture.isWidget) return
+    if (!name) {
+      this.setData({ error: "名称须以 .bin 结尾，且不含路径或控制符" })
+      return
+    }
+    if (name.toLowerCase() === picture.id.toLowerCase()) {
+      this.setData({ renameOpen: false, renameValue: "", error: "" })
+      return
+    }
+    this.saveRename(name)
+  },
+
+  async saveRename(name) {
+    const session = workspace.current()
+    const picture = this.data.pictures.find((item) => item.id === this.data.selected)
+    if (!session || !picture || picture.isWidget || this.data.busy || this.data.orderBusy || this.data.renameBusy) return
+    const request = ++this.previewRequest
+    this.setData({ busy: true, orderBusy: true, error: "", renameBusy: true })
+    try {
+      const result = await session.renameFrame(this.data.source, picture.id, name)
+      if (this.previewRequest !== request || session !== workspace.current()) return
+      this.clearPictureCache(picture.id)
+      this.hydrateThumbCache()
+      this.cancelPrefetch(result.id)
+      const pictures = this.data.pictures.map((item) => {
+        if (item.id !== picture.id) return item
+        return present({
+          ...item,
+          id: result.id,
+          name: result.name,
+          enabled: item.enabled,
+          minutes: item.minutes,
+        }, this.data.source)
+      })
+      const stillSelected = this.data.selected === picture.id
+      this.setData({
+        pictures,
+        selected: stillSelected ? result.id : this.data.selected,
+        rule: stillSelected ? pictures.find((item) => item.id === result.id).rule : this.data.rule,
+        preview: stillSelected ? "" : this.data.preview,
+        previewLoading: false,
+        previewError: "",
+        renameOpen: false,
+        renameValue: "",
+        renameBusy: false,
+      })
+      wx.showToast({ title: "已重命名", icon: "none" })
+      this.prefetchThumbs()
+    } catch (error) {
+      if (this.previewRequest === request) this.setData({ error: error.message || "重命名失败" })
+    } finally {
+      if (this.previewRequest === request) this.setData({ busy: false, orderBusy: false, renameBusy: false })
+    }
   },
 
   async savePhotoRule(rule) {

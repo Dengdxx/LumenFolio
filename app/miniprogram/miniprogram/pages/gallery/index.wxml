@@ -100,6 +100,10 @@
             <view class="badge">{{rule.label}} ›</view>
           </view>
         </block>
+        <view class="row-between rename-row {{item.removable && !busy && !orderBusy && !renameBusy ? '' : 'rename-disabled'}}" bindtap="{{item.removable ? 'openRename' : ''}}">
+          <view class="muted">重命名</view>
+          <view class="badge">{{item.removable ? (item.name || item.id) : '组件不可改'}} ›</view>
+        </view>
         <view class="action-grid">
           <button class="primary" bindtap="display" disabled="{{busy}}">在相框上显示</button>
           <button class="{{item.removable ? 'danger-btn' : 'quiet'}}" bindtap="{{item.removable ? 'remove' : 'goWidgets'}}" disabled="{{busy}}">{{item.removable ? '删除' : '请在小组件关闭'}}</button>
@@ -126,5 +130,38 @@
   </button>
 
   <view class="error-banner" wx:if="{{error}}">{{error}}</view>
+
+  <view class="sheet-mask" wx:if="{{renameOpen}}" catchtap="closeRename" catchtouchmove="noop">
+    <view class="sheet-panel stack" catchtap="noop">
+      <view class="sheet-handle"></view>
+      <view class="row-between">
+        <view class="row">
+          <view class="heading">重命名画面</view>
+          <view class="badge">SD 卡</view>
+        </view>
+        <button class="icon-circle-btn" bindtap="closeRename" disabled="{{busy || orderBusy}}">
+          <view class="line-icon sm icon-close"></view>
+        </button>
+      </view>
+      <view class="muted">输入包含 .bin 的完整名称。相框会保留轮播顺序与单张规则。</view>
+      <input
+        class="field"
+        placeholder-class="field-placeholder"
+        value="{{renameValue}}"
+        placeholder="画面名称.bin"
+        focus="{{renameOpen}}"
+        confirm-type="done"
+        bindinput="editRename"
+        bindconfirm="confirmRename"
+        disabled="{{busy || orderBusy}}"
+      />
+      <view class="error-banner" wx:if="{{error}}">{{error}}</view>
+      <button class="sheet-primary tone-mint" bindtap="confirmRename" disabled="{{busy || orderBusy || !renameValue.trim()}}">
+        <view class="line-icon sm icon-check"></view>
+        <text>{{busy || orderBusy ? '正在保存…' : '保存名称'}}</text>
+      </button>
+      <button class="sheet-secondary" bindtap="cancelRename" disabled="{{busy || orderBusy}}">取消</button>
+    </view>
+  </view>
   </block>
 </view>

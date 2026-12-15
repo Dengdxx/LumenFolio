@@ -81,6 +81,44 @@
   </view>
 
   <view class="panel-card stack setting-item">
+    <view class="row-between setting-trigger" data-section="connection-reset" bindtap="toggleSection">
+      <view class="row grow">
+        <view class="check-circle solid"><view class="line-icon sm icon-bluetooth"></view></view>
+        <view class="task-content">
+          <view class="task-title">连接重置</view>
+          <view class="task-meta">{{!connected ? '尚未连接相框' : (connectionKind !== 'bluetooth' ? '需通过蓝牙执行' : (resetBusy ? '正在清除连接配置…' : '仅清除配对与联网配置'))}}</view>
+        </view>
+      </view>
+      <view class="task-pill">{{!connected ? '未连接' : (connectionKind !== 'bluetooth' ? '需蓝牙' : (resetBusy ? '处理中' : '准备就绪'))}}</view>
+    </view>
+
+    <view class="setting-body stack" wx:if="{{openSection === 'connection-reset'}}">
+      <view class="empty-card stack" wx:if="{{!connected}}">
+        <view class="line-icon icon-bluetooth"></view>
+        <view class="heading">尚未连接相框</view>
+        <view class="muted">先用蓝牙连接相框，才能重置连接。</view>
+      </view>
+      <block wx:elif="{{connectionKind !== 'bluetooth'}}">
+        <view class="muted">当前是 Wi-Fi 会话。请先到连接页改用蓝牙，避免可信认证通道降级。</view>
+      </block>
+      <block wx:else>
+        <view class="muted">仅清除手机配对、Wi-Fi 凭据和相关连接会话。小组件配置、播放列表、显示/RTC 恢复状态、待机档位和 SD 内容都会保留；完成后需要重新配网。</view>
+        <view class="notice-banner" wx:if="{{resetMessage}}">{{resetMessage}}</view>
+        <button class="task-bar tone-coral" bindtap="confirmResetConnection" disabled="{{resetBusy || busy || wifiBusy}}">
+          <view class="check-circle solid">
+            <view class="line-icon sm icon-bluetooth"></view>
+          </view>
+          <view class="task-content">
+            <view class="task-meta">{{resetBusy ? '请勿重复提交或关闭小程序' : '两次确认后立即执行'}}</view>
+            <view class="task-title">{{resetBusy ? '正在重置连接…' : '清除配对与 Wi-Fi 配置'}}</view>
+          </view>
+          <view class="task-pill">清除</view>
+        </button>
+      </block>
+    </view>
+  </view>
+
+  <view class="panel-card stack setting-item">
     <view class="row-between setting-trigger" data-section="standby" bindtap="toggleSection">
       <view class="row grow">
         <view class="check-circle solid"><view class="line-icon sm icon-bluetooth"></view></view>
@@ -207,36 +245,24 @@
         <view class="check-circle solid"><view class="line-icon sm icon-sd"></view></view>
         <view class="task-content">
           <view class="task-title">SD 存储卡</view>
-          <view class="task-meta">{{!connected ? '尚未连接相框' : (sdBusy ? '正在格式化…' : (sdMounted ? sd : (sdLoading ? '读取容量中…' : (sdError || '未挂载 SD 卡'))))}}</view>
+          <view class="task-meta">{{!connected ? '尚未连接相框' : (sdMounted ? sd : (sdLoading ? '读取容量中…' : (sdError || '未挂载 SD 卡')))}}</view>
         </view>
       </view>
-      <view class="task-pill">{{!connected ? '未连接' : (sdBusy ? '处理中' : (sdMounted ? '已挂载' : (sdLoading ? '读取中' : '未挂载')))}}</view>
+      <view class="task-pill">{{!connected ? '未连接' : (sdMounted ? '已挂载' : (sdLoading ? '读取中' : '未挂载')))}}</view>
     </view>
 
     <view class="setting-body stack" wx:if="{{openSection === 'sd'}}">
       <view class="empty-card stack" wx:if="{{!connected}}">
         <view class="line-icon icon-sd"></view>
         <view class="heading">尚未连接相框</view>
-        <view class="muted">连接相框后可查看 SD 卡容量或格式化存储卡。</view>
+        <view class="muted">连接相框后可查看 SD 卡容量和挂载状态。</view>
       </view>
       <block wx:else>
         <view class="row-between">
           <view class="heading">存储容量</view>
           <view class="badge {{sdMounted ? 'online' : ''}}">{{sdMounted ? sd : (sdLoading ? '读取中' : '未挂载')}}</view>
         </view>
-        <view class="muted">格式化会永久清空 SD 卡内的全部照片、小组件、轮播顺序和天气配置缓存，且无法恢复。</view>
         <view class="error-banner" wx:if="{{sdError}}">{{sdError}}</view>
-        <view class="notice-banner" wx:if="{{sdMessage}}">{{sdMessage}}</view>
-        <button class="task-bar tone-coral" bindtap="confirmFormatSd" disabled="{{sdBusy}}">
-          <view class="check-circle solid">
-            <view class="line-icon sm icon-sd"></view>
-          </view>
-          <view class="task-content">
-            <view class="task-meta">{{sdBusy ? '正在清空全部文件，请勿断电…' : (sdMounted ? '清空全部画面、组件与轮播配置' : '点击重试读取或先插入 SD 卡')}}</view>
-            <view class="task-title">{{sdBusy ? '正在格式化…' : '格式化 SD 卡'}}</view>
-          </view>
-          <view class="task-pill">清空</view>
-        </button>
       </block>
     </view>
   </view>
