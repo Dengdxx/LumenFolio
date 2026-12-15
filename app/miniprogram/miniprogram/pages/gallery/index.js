@@ -103,6 +103,18 @@ Page({
     }
   },
 
+  /**
+   * 手动重新读取清单与容量。
+   *
+   * 读缓存没有到期时间，只在写操作后失效。相框被换卡、别的 App 上传、
+   * 或者相框自己改了内容之后，缓存里的清单已经过期，必须显式重取；
+   * 缩略图按版本号复用，没变的图片不会重复下载。
+   */
+  async reload() {
+    if (this.data.busy || this.data.orderBusy) return
+    await this.refresh(false, true)
+  },
+
   retryPrewarm() {
     const session = workspace.current()
     if (!session || session.link.kind !== "bluetooth" || session.wifiWarmState === "warming") return
@@ -439,7 +451,7 @@ Page({
     }
   },
 
-  async refresh(retrying = false) {
+  async refresh(retrying = false, force = false) {
     const session = workspace.current()
     this.loadingSession = session
     this.refreshPending = true
@@ -454,7 +466,7 @@ Page({
         }
         if (lan) {
           try {
-            await this.refreshWifi(lan, session)
+            await this.refreshWifi(lan, session, force)
             session.setWifiWarmState("ready", lan.link.host)
             return
           } catch {
@@ -463,9 +475,9 @@ Page({
             session.setWifiWarmState("idle")
           }
         }
-        await this.refreshBluetooth(session)
+        await this.refreshBluetooth(session, force)
       } else {
-        await this.refreshWifi(session)
+        await this.refreshWifi(session, session, force)
       }
     } catch (error) {
       if (this.loadingSession !== session) return
@@ -481,10 +493,10 @@ Page({
     }
   },
 
-  async refreshWifi(session, owner = session) {
+  async refreshWifi(session, owner = session, force = false) {
     const [storage, page] = await Promise.all([
-      session.storage(),
-      session.pictures(this.data.source),
+      force ? session.refreshStorage() : session.storage(),
+      force ? session.refreshPictures(this.data.source) : session.pictures(this.data.source),
     ])
     if (owner !== workspace.current()) return
     const pictures = page.pictures.map((picture) => present(picture, this.data.source))
@@ -504,8 +516,10 @@ Page({
    * 蓝牙同一时刻只跑一个 HTTP 请求，并发发出会让整页一起失败。
    * 先拿到列表，再补容量；失败只提示，不清掉已经显示的列表。
    */
-  async refreshBluetooth(session) {
-    const page = await session.pictures(this.data.source)
+  async refreshBluetooth(session, force = false) {
+    const page = force
+      ? await session.refreshPictures(this.data.source)
+      : await session.pictures(this.data.source)
     if (session !== workspace.current()) return
     const pictures = page.pictures.map((picture) => present(picture, this.data.source))
     if (!page.next) this.pruneThumbCache(session, pictures)
@@ -517,7 +531,7 @@ Page({
       rule: current ? current.rule : null,
     })
     try {
-      const storage = await session.storage()
+      const storage = force ? await session.refreshStorage() : await session.storage()
       if (session === workspace.current()) this.setData({ sd: storage.sd })
     } catch (error) {
       this.setData({ error: error.message })

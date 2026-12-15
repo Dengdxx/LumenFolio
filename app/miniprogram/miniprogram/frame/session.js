@@ -458,6 +458,27 @@ class FrameSession {
       .then((usage) => this.cacheReadAt("storage", usage, version)))
   }
 
+  /**
+   * 强制重新读取容量。
+   *
+   * 换卡、格式化或外部改动之后缓存里的容量不再可信，
+   * 但在途去重要保留：已经在路上的那次读取仍然可以复用。
+   *
+   * @returns {Promise<{sd: string, sdMounted: boolean}>}
+   */
+  async refreshStorage() {
+    const inflight = this.readState.inflight.get("storage")
+    // 已经在路上的一次读取就是最近的一次，直接复用：
+    // 蓝牙只有一条通道，并发再发一次会挤掉正在传的那次。
+    if (inflight) return inflight
+    // 容量换了、SD 卡被拔插过：旧值不能再当现状用。
+    this.bumpReadVersion("storage")
+    this.readState.cache.delete("storage")
+    const version = this.readVersion("storage")
+    return this.shareRead("storage", () => this.readStorage()
+      .then((usage) => this.cacheReadAt("storage", usage, version)))
+  }
+
   async readStorage() {
     const response = await this.link.request("GET", "/frames/storage")
     if (response.status === 404) throw new Error("相框固件暂不支持读取容量")
@@ -485,6 +506,30 @@ class FrameSession {
     const key = `pictures:${source}:${after}`
     const cached = this.cachedRead(key)
     if (cached) return cached
+    const version = this.readVersion(key)
+    return this.shareRead(key, () => this.readPictures(source, after)
+      .then((page) => this.cacheReadAt(key, page, version)))
+  }
+
+  /**
+   * 强制重新读取列表。
+   *
+   * 换卡、外部上传或相框自己改了内容之后，缓存里的清单不再可信。
+   * 只丢掉缓存，在途的那次读取仍然复用，页重建时的去重不受影响。
+   *
+   * @param {"sd"} source
+   * @param {string} after
+   * @returns {Promise<{pictures: any[], next: string}>}
+   */
+  async refreshPictures(source, after = "") {
+    const key = `pictures:${source}:${after}`
+    const inflight = this.readState.inflight.get(key)
+    // 已经在路上的一次读取就是最近的一次，直接复用：
+    // 蓝牙只有一条通道，并发再发一次会挤掉正在传的那次。
+    if (inflight) return inflight
+    // 清单可能已被相框自己改过：旧清单不能再当现状用。
+    this.bumpReadVersion(key)
+    this.readState.cache.delete(key)
     const version = this.readVersion(key)
     return this.shareRead(key, () => this.readPictures(source, after)
       .then((page) => this.cacheReadAt(key, page, version)))
