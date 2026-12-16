@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict")
+const crypto = require("node:crypto")
 const test = require("node:test")
 const { performance } = require("node:perf_hooks")
 
@@ -72,4 +73,29 @@ test("整幅次序抖动走查表热循环，不退回逐像素扫描 60 段色�
   assert.equal(dither.renderSync(pixels, width, height, 13).length, width * height)
   const elapsed = performance.now() - started
   assert.ok(elapsed < 3000, `两次整幅抖动合计 ${elapsed.toFixed(0)} ms，疑似退回逐像素全曲线扫描`)
+})
+
+test("Floyd-Steinberg 快速路径保持整幅校准输出逐字节一致", () => {
+  const width = dither.PANEL_WIDTH
+  const height = dither.PANEL_HEIGHT
+  const pixels = new Uint8ClampedArray(width * height * 4)
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const offset = (y * width + x) * 4
+      const wave = Math.sin(x * 0.031) * 37 + Math.sin(y * 0.047) * 23
+      pixels[offset] = (128 + wave + Math.sin(x * 0.011 + y * 0.017) * 48) | 0
+      pixels[offset + 1] = (112 + Math.cos(x * 0.023 - y * 0.019) * 56 + Math.sin(y * 0.009) * 22) | 0
+      pixels[offset + 2] = (96 + Math.sin(x * 0.037 + y * 0.029) * 68) | 0
+      pixels[offset + 3] = 255
+    }
+  }
+  const digest = (indices) => crypto.createHash("sha256").update(indices).digest("hex")
+  assert.equal(
+    digest(dither.renderSync(pixels, width, height, 1)),
+    "141c373c11f129c0827ce498dece91945f80ddb8b147d58ca789bffd03e0e187",
+  )
+  assert.equal(
+    digest(dither.renderSync(pixels, width, height, 5)),
+    "00dddf6dd8d093bdc1cd6c51f8e337406985ed021bdde699e38bc87af471a961",
+  )
 })

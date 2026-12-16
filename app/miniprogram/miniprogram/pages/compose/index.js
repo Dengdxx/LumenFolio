@@ -295,7 +295,12 @@ Page({
         this.setData({ error: "", progress: "已取消上传", percent: -1 })
         return
       }
-      const frame = dither.encode(indices, { compress: true, thumb: true })
+      // 局域网足以秒传完整帧，不再为省几百 KiB 在手机上做高开销的 EPD2 压缩。
+      // 蓝牙仍保留压缩，避免慢速链路发送 960 KiB 原始点阵。
+      const frame = dither.encode(indices, {
+        compress: session.link.kind !== "wifi",
+        thumb: true,
+      })
       const started = Date.now()
       this.setData({ percent: 70, progress: "正在上传 0% · 正在估算剩余时间" })
       await yieldToPage()

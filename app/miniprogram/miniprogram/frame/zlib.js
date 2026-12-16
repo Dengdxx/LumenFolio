@@ -27,16 +27,11 @@ for (let code = 0; code < LENGTH_BASE.length; code += 1) {
   const end = code === 28 ? 258 : LENGTH_BASE[code + 1] - 1
   for (let len = start; len <= end; len += 1) LENGTH_CODE[len] = code
 }
-
-function distanceCode(dist) {
-  let lo = 0
-  let hi = 29
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1
-    if (DIST_BASE[mid] <= dist) lo = mid
-    else hi = mid - 1
-  }
-  return lo
+const DIST_CODE = new Uint8Array(32769)
+for (let code = 0; code < DIST_BASE.length; code += 1) {
+  const start = DIST_BASE[code]
+  const end = code === 29 ? 32768 : DIST_BASE[code + 1] - 1
+  for (let dist = start; dist <= end; dist += 1) DIST_CODE[dist] = code
 }
 
 function reverseBits(value, length) {
@@ -270,28 +265,82 @@ function deflateZlib(src) {
         if (extraBits) bw.write(extraVal, extraBits)
       }
 
+      // 手机端 BitWriter.write 的逐符号调用开销很高。每个块先确保够用，
+      // 再把位桶留在局部变量里批量写符号，块末一次写回。
+      bw.ensure(count * 2 + 1024)
+      const buf = bw.buf
+      let outPos = bw.pos
+      let acc = bw.acc
+      let bits = bw.bits
       for (let i = 0; i < count; i += 1) {
         const s = syms[i]
         if (s < 256) {
-          bw.write(litTree.codes[s], litTree.lengths[s])
+          acc |= litTree.codes[s] << bits
+          bits += litTree.lengths[s]
+          while (bits >= 8) {
+            buf[outPos++] = acc & 0xff
+            acc >>>= 8
+            bits -= 8
+          }
         } else {
           const lCode = LENGTH_CODE[s - 256]
           const lSym = 257 + lCode
-          bw.write(litTree.codes[lSym], litTree.lengths[lSym])
-          if (LENGTH_EXTRA[lCode]) bw.write((s - 256) - LENGTH_BASE[lCode], LENGTH_EXTRA[lCode])
-          const dCode = distanceCode(dists[i])
-          bw.write(distTree.codes[dCode], distTree.lengths[dCode])
-          if (DIST_EXTRA[dCode]) bw.write(dists[i] - DIST_BASE[dCode], DIST_EXTRA[dCode])
+          acc |= litTree.codes[lSym] << bits
+          bits += litTree.lengths[lSym]
+          while (bits >= 8) {
+            buf[outPos++] = acc & 0xff
+            acc >>>= 8
+            bits -= 8
+          }
+          const lExtra = LENGTH_EXTRA[lCode]
+          if (lExtra) {
+            acc |= ((s - 256) - LENGTH_BASE[lCode]) << bits
+            bits += lExtra
+            while (bits >= 8) {
+              buf[outPos++] = acc & 0xff
+              acc >>>= 8
+              bits -= 8
+            }
+          }
+          const dCode = DIST_CODE[dists[i]]
+          acc |= distTree.codes[dCode] << bits
+          bits += distTree.lengths[dCode]
+          while (bits >= 8) {
+            buf[outPos++] = acc & 0xff
+            acc >>>= 8
+            bits -= 8
+          }
+          const dExtra = DIST_EXTRA[dCode]
+          if (dExtra) {
+            acc |= (dists[i] - DIST_BASE[dCode]) << bits
+            bits += dExtra
+            while (bits >= 8) {
+              buf[outPos++] = acc & 0xff
+              acc >>>= 8
+              bits -= 8
+            }
+          }
         }
       }
-      bw.write(litTree.codes[256], litTree.lengths[256])
+      acc |= litTree.codes[256] << bits
+      bits += litTree.lengths[256]
+      while (bits >= 8) {
+        buf[outPos++] = acc & 0xff
+        acc >>>= 8
+        bits -= 8
+      }
+      bw.pos = outPos
+      bw.acc = acc
+      bw.bits = bits
       litFreq.fill(0)
       distFreq.fill(0)
     }
 
     let pos = 0
     let tokCount = 0
-    const MAX_CHAIN = 12
+    // 手机端无 JIT 时，深哈希链搜索的成本高于多出来的几十 KiB 传输。
+    // 两条候选能在约 6% 体积增量内保住绝大部分压缩率。
+    const MAX_CHAIN = 2
     while (pos < len) {
       let bestLen = 0
       let bestDist = 0
@@ -320,7 +369,7 @@ function deflateZlib(src) {
         syms[tokCount] = 256 + bestLen
         dists[tokCount] = bestDist
         litFreq[257 + LENGTH_CODE[bestLen]] += 1
-        distFreq[distanceCode(bestDist)] += 1
+        distFreq[DIST_CODE[bestDist]] += 1
         tokCount += 1
         const end = Math.min(pos + bestLen, len - 2)
         for (let k = pos + 1; k < end; k += 1) {

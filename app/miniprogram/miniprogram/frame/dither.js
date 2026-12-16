@@ -3,10 +3,63 @@
  * 算法顺序和权重与 Windows、Android 共用的 panel 一致。预览用小图，上传才用完整的 1200×1600。
  */
 
-const { deflateZlib } = require("./zlib")
+const { deflateZlib, inflateZlib } = require("./zlib")
 const { INK_NAMES, INKS, MIX_TARGETS } = require("./calibration-lut")
+const NEAREST_SAFE_TABLE = require("./nearest-safe-table")
 
 const COLOR_WEIGHTS = [0.3, 0.59, 0.11]
+// Floyd-Steinberg 每个像素都要比较六种墨水。把三通道的加权平方差先算好，
+// 热循环只做查表相加；仍使用原来的浮点权重和比较顺序，结果与逐项计算一致。
+const NEAREST_TABLES = INKS.map((ink) => {
+  const red = new Float64Array(256)
+  const green = new Float64Array(256)
+  const blue = new Float64Array(256)
+  for (let value = 0; value < 256; value += 1) {
+    const dr = value - ink[0]
+    const dg = value - ink[1]
+    const db = value - ink[2]
+    red[value] = dr * dr * COLOR_WEIGHTS[0]
+    green[value] = dg * dg * COLOR_WEIGHTS[1]
+    blue[value] = db * db * COLOR_WEIGHTS[2]
+  }
+  return [red, green, blue]
+})
+const INK_RED = Uint8Array.from(INKS, (ink) => ink[0])
+const INK_GREEN = Uint8Array.from(INKS, (ink) => ink[1])
+const INK_BLUE = Uint8Array.from(INKS, (ink) => ink[2])
+let nearestSafeTable = null
+
+function decodeBase64(text) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  const bytes = new Uint8Array(Math.floor(text.length * 3 / 4))
+  let acc = 0
+  let bits = 0
+  let written = 0
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index]
+    if (ch === "=") break
+    acc = (acc << 6) | alphabet.indexOf(ch)
+    bits += 6
+    if (bits >= 8) {
+      bits -= 8
+      bytes[written++] = (acc >>> bits) & 0xff
+    }
+  }
+  return bytes.subarray(0, written)
+}
+
+function getNearestSafeTable() {
+  if (!nearestSafeTable) {
+    const compressed = typeof wx !== "undefined" && wx && typeof wx.base64ToArrayBuffer === "function"
+      ? new Uint8Array(wx.base64ToArrayBuffer(NEAREST_SAFE_TABLE))
+      : decodeBase64(NEAREST_SAFE_TABLE)
+    nearestSafeTable = inflateZlib(
+      compressed,
+      64 * 64 * 64,
+    )
+  }
+  return nearestSafeTable
+}
 const MIX_SEGMENTS = (() => {
   const byPair = new Map()
   for (const target of MIX_TARGETS) {
@@ -119,16 +172,15 @@ function noiseTile() {
 }
 
 function nearest(red, green, blue) {
+  const known = getNearestSafeTable()[((red >> 2) << 12) | ((green >> 2) << 6) | (blue >> 2)] - 1
+  if (known >= 0) return known
   let best = 0
-  let distance = Infinity
+  let bestDistance = Infinity
   for (let index = 0; index < INKS.length; index += 1) {
-    const ink = INKS[index]
-    const dr = red - ink[0]
-    const dg = green - ink[1]
-    const db = blue - ink[2]
-    const value = dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11
-    if (value < distance) {
-      distance = value
+    const [r, g, b] = NEAREST_TABLES[index]
+    const distance = r[red] + g[green] + b[blue]
+    if (distance < bestDistance) {
+      bestDistance = distance
       best = index
     }
   }
@@ -293,6 +345,138 @@ function diffuseSync(pixels, width, height, kernel, serpentine) {
   const state = diffuseState(pixels, width, height, kernel, serpentine)
   for (let y = 0; y < height; y += 1) diffuseRow(state, y)
   return state.result
+}
+
+/**
+ * Floyd-Steinberg 专用热循环。
+ * 普通 diffuseRow 为了兼容 9 种误差扩散核，每像素都有动态循环、对象解构和函数调用；
+ * 手机无 JIT 时这些开销远高于算术本身。这里展开六个墨水的距离计算和四个扩散 tap，
+ * 使用两行误差缓存并保持原算法的截断方向、蛇形镜像和浮点舍入顺序。
+ */
+function diffuseFloydSync(pixels, width, height, serpentine) {
+  const stride = (width + 4) * 3
+  let current = new Int32Array(stride)
+  let ahead = new Int32Array(stride)
+  const result = new Uint8Array(width * height)
+  const T0R = NEAREST_TABLES[0][0], T0G = NEAREST_TABLES[0][1], T0B = NEAREST_TABLES[0][2]
+  const T1R = NEAREST_TABLES[1][0], T1G = NEAREST_TABLES[1][1], T1B = NEAREST_TABLES[1][2]
+  const T2R = NEAREST_TABLES[2][0], T2G = NEAREST_TABLES[2][1], T2B = NEAREST_TABLES[2][2]
+  const T3R = NEAREST_TABLES[3][0], T3G = NEAREST_TABLES[3][1], T3B = NEAREST_TABLES[3][2]
+  const T4R = NEAREST_TABLES[4][0], T4G = NEAREST_TABLES[4][1], T4B = NEAREST_TABLES[4][2]
+  const T5R = NEAREST_TABLES[5][0], T5G = NEAREST_TABLES[5][1], T5B = NEAREST_TABLES[5][2]
+  const safeTable = getNearestSafeTable()
+  const inkRed = INK_RED
+  const inkGreen = INK_GREEN
+  const inkBlue = INK_BLUE
+  for (let y = 0; y < height; y += 1) {
+    const reverse = serpentine && (y & 1) === 1
+    let src = y * width * 4
+    let dst = y * width
+    if (!reverse) {
+      let col = 6
+      const end = col + width * 3
+      while (col < end) {
+        let rr = pixels[src] + ((current[col] / 16) | 0)
+        if (rr < 0) rr = 0
+        else if (rr > 255) rr = 255
+        let gg = pixels[src + 1] + ((current[col + 1] / 16) | 0)
+        if (gg < 0) gg = 0
+        else if (gg > 255) gg = 255
+        let bb = pixels[src + 2] + ((current[col + 2] / 16) | 0)
+        if (bb < 0) bb = 0
+        else if (bb > 255) bb = 255
+        let best = safeTable[((rr >> 2) << 12) | ((gg >> 2) << 6) | (bb >> 2)] - 1
+        if (best < 0) {
+          let bestD = T0R[rr] + T0G[gg] + T0B[bb]
+          best = 0
+          let d = T1R[rr] + T1G[gg] + T1B[bb]
+          if (d < bestD) { bestD = d; best = 1 }
+          d = T2R[rr] + T2G[gg] + T2B[bb]
+          if (d < bestD) { bestD = d; best = 2 }
+          d = T3R[rr] + T3G[gg] + T3B[bb]
+          if (d < bestD) { bestD = d; best = 3 }
+          d = T4R[rr] + T4G[gg] + T4B[bb]
+          if (d < bestD) { bestD = d; best = 4 }
+          d = T5R[rr] + T5G[gg] + T5B[bb]
+          if (d < bestD) best = 5
+        }
+        result[dst] = best
+        const er = rr - inkRed[best]
+        const eg = gg - inkGreen[best]
+        const eb = bb - inkBlue[best]
+        current[col + 3] += er * 7
+        current[col + 4] += eg * 7
+        current[col + 5] += eb * 7
+        ahead[col - 3] += er * 3
+        ahead[col - 2] += eg * 3
+        ahead[col - 1] += eb * 3
+        ahead[col] += er * 5
+        ahead[col + 1] += eg * 5
+        ahead[col + 2] += eb * 5
+        ahead[col + 3] += er
+        ahead[col + 4] += eg
+        ahead[col + 5] += eb
+        col += 3
+        src += 4
+        dst += 1
+      }
+    } else {
+      let col = (width + 1) * 3
+      src += width * 4 - 4
+      dst += width - 1
+      const end = col - (width - 1) * 3
+      while (col >= end) {
+        let rr = pixels[src] + ((current[col] / 16) | 0)
+        if (rr < 0) rr = 0
+        else if (rr > 255) rr = 255
+        let gg = pixels[src + 1] + ((current[col + 1] / 16) | 0)
+        if (gg < 0) gg = 0
+        else if (gg > 255) gg = 255
+        let bb = pixels[src + 2] + ((current[col + 2] / 16) | 0)
+        if (bb < 0) bb = 0
+        else if (bb > 255) bb = 255
+        let best = safeTable[((rr >> 2) << 12) | ((gg >> 2) << 6) | (bb >> 2)] - 1
+        if (best < 0) {
+          let bestD = T0R[rr] + T0G[gg] + T0B[bb]
+          best = 0
+          let d = T1R[rr] + T1G[gg] + T1B[bb]
+          if (d < bestD) { bestD = d; best = 1 }
+          d = T2R[rr] + T2G[gg] + T2B[bb]
+          if (d < bestD) { bestD = d; best = 2 }
+          d = T3R[rr] + T3G[gg] + T3B[bb]
+          if (d < bestD) { bestD = d; best = 3 }
+          d = T4R[rr] + T4G[gg] + T4B[bb]
+          if (d < bestD) { bestD = d; best = 4 }
+          d = T5R[rr] + T5G[gg] + T5B[bb]
+          if (d < bestD) best = 5
+        }
+        result[dst] = best
+        const er = rr - inkRed[best]
+        const eg = gg - inkGreen[best]
+        const eb = bb - inkBlue[best]
+        current[col - 3] += er * 7
+        current[col - 2] += eg * 7
+        current[col - 1] += eb * 7
+        ahead[col + 3] += er * 3
+        ahead[col + 4] += eg * 3
+        ahead[col + 5] += eb * 3
+        ahead[col] += er * 5
+        ahead[col + 1] += eg * 5
+        ahead[col + 2] += eb * 5
+        ahead[col - 3] += er
+        ahead[col - 2] += eg
+        ahead[col - 1] += eb
+        col -= 3
+        src -= 4
+        dst -= 1
+      }
+    }
+    const swap = current
+    current = ahead
+    ahead = swap
+    ahead.fill(0)
+  }
+  return result
 }
 
 async function diffuse(pixels, width, height, kernel, serpentine, onProgress) {
@@ -475,11 +659,11 @@ async function render(pixels, width, height, algorithm, onProgress) {
 function renderSync(pixels, width, height, algorithm) {
   const source = pixels instanceof Uint8ClampedArray ? pixels : new Uint8ClampedArray(pixels)
   if (algorithm === 0) return nearestPassSync(source, width, height)
-  if (algorithm === 1) return diffuseSync(source, width, height, DIFFUSION.floyd, false)
+  if (algorithm === 1) return diffuseFloydSync(source, width, height, false)
   if (algorithm === 2) return tiledSync(source, width, height, BAYER4, 4, 16)
   if (algorithm === 3) return tiledSync(source, width, height, BAYER8, 8, 64)
   if (algorithm === 4) return randomNoiseSync(source, width, height)
-  if (algorithm === 5) return diffuseSync(source, width, height, DIFFUSION.floyd, true)
+  if (algorithm === 5) return diffuseFloydSync(source, width, height, true)
   if (algorithm >= 6 && algorithm <= 12) return diffuseSync(source, width, height, ORDERED_KERNELS[algorithm - 6], true)
   return tiledSync(source, width, height, noiseTile(), 64, 256)
 }
