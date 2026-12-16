@@ -189,7 +189,7 @@ function createSimulator(options = {}) {
       ready: true,
       pending_verify: false,
       project: "LumenFolio",
-      version: "app-sim-0.3.0",
+      version: "app-sim-0.4.0",
       image_id: "0".repeat(64),
       running_partition: "factory",
       boot_partition: "factory",

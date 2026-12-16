@@ -163,6 +163,21 @@ Page({
     this.afterCropChange()
   },
 
+  fillToFrame() {
+    const crop = this.crop
+    if (!crop || !(crop.width > 0) || !(crop.height > 0) || this.data.busy) return
+    const cos = Math.abs(Math.cos(crop.angle))
+    const sin = Math.abs(Math.sin(crop.angle))
+    // 保持当前方向：把屏幕四角逆旋转回图片坐标后，全部落在图片范围内。
+    crop.scale = Math.max(
+      (PANEL_WIDTH * cos + PANEL_HEIGHT * sin) / crop.width,
+      (PANEL_WIDTH * sin + PANEL_HEIGHT * cos) / crop.height,
+    )
+    crop.ox = 0
+    crop.oy = 0
+    this.afterCropChange()
+  },
+
   touchStart(event) {
     this.measureViewport()
     this.gesture = this.touchPoints(event.touches)

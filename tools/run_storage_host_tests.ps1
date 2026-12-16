@@ -67,6 +67,7 @@ function Invoke-Logged {
 $cjsonObject = Join-Path $buildRoot "cJSON.o"
 $policyExe = Join-Path $buildRoot "test_storage_policy.exe"
 $hostExe = Join-Path $buildRoot "test_storage_host.exe"
+$rotateExe = Join-Path $buildRoot "test_epd_fb_rotate.exe"
 $buildLog = Join-Path $logs "build.log"
 
 if (-not $SkipBuild) {
@@ -104,13 +105,25 @@ if (-not $SkipBuild) {
         "-static", "-o", $hostExe
     )
     Invoke-Logged -FilePath $gxx -Arguments $hostArgs -LogPath $buildLog -Append
-} elseif (-not (Test-Path -LiteralPath $policyExe) -or -not (Test-Path -LiteralPath $hostExe)) {
+
+    $rotateArgs = @(
+        "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror",
+        "-I", "components/epd_fb/include",
+        "tools/test_epd_fb_rotate.cpp",
+        "-static", "-o", $rotateExe
+    )
+    Invoke-Logged -FilePath $gxx -Arguments $rotateArgs -LogPath $buildLog -Append
+} elseif (-not (Test-Path -LiteralPath $policyExe) -or
+          -not (Test-Path -LiteralPath $hostExe) -or
+          -not (Test-Path -LiteralPath $rotateExe)) {
     throw "-SkipBuild requires existing test binaries in $buildRoot"
 }
 
 $policyLog = Join-Path $logs "policy-tests.log"
 $hostLog = Join-Path $logs "host-fault-injection.log"
+$rotateLog = Join-Path $logs "epd-fb-rotate.log"
 Invoke-Logged -FilePath $policyExe -Arguments @() -LogPath $policyLog
 Invoke-Logged -FilePath $hostExe -Arguments @($mountRoot) -LogPath $hostLog
+Invoke-Logged -FilePath $rotateExe -Arguments @() -LogPath $rotateLog
 
 Write-Host "Logs: $logs"

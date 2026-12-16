@@ -26,45 +26,24 @@
           <view class="heading">设备 Wi-Fi</view>
           <view class="badge {{wifi && wifi.connected ? 'online' : ''}}">{{wifi ? (wifi.connected ? '已连接' : '未连接') : '读取中'}}</view>
         </view>
-        <view class="wifi-status" wx:if="{{wifi}}">
-          <view class="wifi-status-title">{{wifi.ssid || '—'}}</view>
-          <view class="muted" wx:if="{{wifi.ip}}">IP {{wifi.ip}}</view>
-          <view class="muted" wx:if="{{wifi.reason}}">状态：{{wifiSummary}}</view>
-        </view>
-        <input
-          class="field"
-          placeholder-class="field-placeholder"
-          value="{{wifiSsid}}"
-          placeholder="Wi-Fi 名称（SSID）"
-          adjust-position="{{false}}"
-          cursor-spacing="0"
-          bindinput="editWifiSsid"
-          disabled="{{wifiBusy}}"
-        />
-        <input
-          class="field"
-          password="{{true}}"
-          placeholder-class="field-placeholder"
-          value="{{wifiPassword}}"
-          placeholder="密码（开放网络留空）"
-          adjust-position="{{false}}"
-          cursor-spacing="0"
-          bindinput="editWifiPassword"
-          disabled="{{wifiBusy}}"
-        />
-        <view class="muted">只支持 2.4GHz。保存后相框会自动重连；手机连到同一 Wi-Fi 后传图更快。</view>
-        <view class="error-banner" wx:if="{{wifiError}}">{{wifiError}}</view>
-        <view class="notice-banner" wx:if="{{wifiMessage}}">{{wifiMessage}}</view>
-        <button class="task-bar tone-mint" bindtap="saveWifi" disabled="{{wifiBusy || busy || !wifiSsid}}">
+        <button
+          class="task-bar tone-blue wifi-network-row"
+          hover-class="tap-pressed"
+          hover-stay-time="110"
+          bindtap="openWifiEditor"
+          disabled="{{wifiBusy || busy || resetBusy}}"
+        >
           <view class="check-circle solid">
             <view class="line-icon sm icon-wifi"></view>
           </view>
           <view class="task-content">
-            <view class="task-meta">{{wifiBusy ? '正在保存…' : '保存后相框自动重连'}}</view>
-            <view class="task-title">保存并连接</view>
+            <view class="task-meta">{{wifi ? (wifi.connected ? '已连接' + (wifi.ip ? ' · ' + wifi.ip : '') : wifiSummary) : (wifiError ? '读取状态失败，可点此手动配置' : '正在读取状态…')}}</view>
+            <view class="task-title">{{wifi ? (wifi.ssid || '尚未配置 Wi-Fi') : '相框 Wi-Fi'}}</view>
           </view>
-          <view class="task-pill">保存</view>
+          <view class="task-pill">{{wifi && wifi.connected ? '修改' : (wifi && wifi.configured ? '重配' : '配置')}}</view>
         </button>
+        <view class="error-banner" wx:if="{{wifiError && !wifiEditorOpen}}">{{wifiError}}</view>
+        <view class="notice-banner" wx:if="{{wifiMessage && !wifiEditorOpen}}">{{wifiMessage}}</view>
       </block>
       <view class="empty-card stack" wx:elif="{{connectionKind === 'wifi'}}">
         <view class="line-icon icon-wifi"></view>
@@ -331,6 +310,55 @@
           <view class="task-pill">确认清除</view>
         </button>
       </block>
+    </view>
+  </view>
+
+  <view class="sheet-mask wifi-sheet-mask" wx:if="{{wifiEditorOpen}}" catchtap="closeWifiEditor" catchtouchmove="noop">
+    <view class="sheet-panel stack {{keyboardBottom ? 'keyboard-open' : ''}}" style="{{keyboardBottom ? 'padding-bottom:' + keyboardBottom + 'px' : ''}}" catchtap="noop">
+      <view class="sheet-handle"></view>
+      <view class="row-between">
+        <view class="grow">
+          <view class="heading">修改相框 Wi-Fi</view>
+          <view class="sheet-target">{{wifi && wifi.ssid ? '当前网络：' + wifi.ssid : '尚未配置网络'}}</view>
+        </view>
+        <button class="chip" bindtap="closeWifiEditor" disabled="{{wifiBusy}}">取消</button>
+      </view>
+
+      <view class="wifi-status" wx:if="{{wifi}}">
+        <view class="wifi-status-title">{{wifiSummary}}</view>
+        <view class="muted" wx:if="{{wifi.connected && wifi.ip}}">IP {{wifi.ip}}</view>
+      </view>
+
+      <input
+        class="field"
+        placeholder-class="field-placeholder"
+        value="{{wifiSsid}}"
+        placeholder="Wi-Fi 名称（SSID）"
+        adjust-position="{{false}}"
+        cursor-spacing="0"
+        bindinput="editWifiSsid"
+        bindkeyboardheightchange="onKeyboardHeight"
+        disabled="{{wifiBusy}}"
+      />
+      <input
+        class="field"
+        password="{{true}}"
+        placeholder-class="field-placeholder"
+        value="{{wifiPassword}}"
+        placeholder="密码（开放网络留空）"
+        adjust-position="{{false}}"
+        cursor-spacing="0"
+        bindinput="editWifiPassword"
+        bindkeyboardheightchange="onKeyboardHeight"
+        disabled="{{wifiBusy}}"
+      />
+      <view class="muted">只支持 2.4GHz。保存后相框会自动重连；密码不会保存到手机，取消不会向相框发送请求。</view>
+      <view class="error-banner" wx:if="{{wifiError}}">{{wifiError}}</view>
+      <view class="notice-banner" wx:if="{{wifiMessage}}">{{wifiMessage}}</view>
+      <button class="sheet-primary tone-mint" bindtap="saveWifi" disabled="{{wifiBusy || busy || !wifiSsid}}">
+        <view class="line-icon sm icon-check"></view>
+        <text>{{wifiBusy ? '正在保存…' : '保存并连接'}}</text>
+      </button>
     </view>
   </view>
 

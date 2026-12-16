@@ -22,6 +22,8 @@ Page({
     wifiBusy: false,
     wifiError: "",
     wifiMessage: "",
+    wifiEditorOpen: false,
+    keyboardBottom: 0,
     files: [],
     selected: "",
     version: "",
@@ -33,7 +35,7 @@ Page({
     resetError: "",
     busy: false,
     openSection: "",
-    footerText: "Rev 0.3.0 Designed by HankW & Dengdxx",
+    footerText: "Rev 0.4.0 Designed by HankW & Dengdxx",
   },
 
   onShow() {
@@ -43,14 +45,32 @@ Page({
       this.unsubscribe = workspace.subscribe(() => {
         if (workspace.current() || !this.pageSession) return
         this.pageSession = null
-        this.setData({ connected: false, connectionKind: "", connectionLabel: "", wifi: null, playlist: null })
+        this.setData({
+          connected: false,
+          connectionKind: "",
+          connectionLabel: "",
+          wifi: null,
+          playlist: null,
+          wifiEditorOpen: false,
+          wifiBusy: false,
+          wifiPassword: "",
+          wifiError: "",
+          wifiMessage: "",
+          keyboardBottom: 0,
+        })
       })
     }
     const connectionKind = session ? session.link.kind : ""
     this.setData({ connected: Boolean(session), connectionKind, connectionLabel: session ? session.label() : "" })
     if (!session) {
       this.applyWifi(null, {
-        error: "", wifiSummary: "", wifiError: "", wifiMessage: "",
+        error: "",
+        wifiSummary: "",
+        wifiError: "",
+        wifiMessage: "",
+        wifiEditorOpen: false,
+        wifiPassword: "",
+        keyboardBottom: 0,
       })
       return
     }
@@ -58,10 +78,20 @@ Page({
     this.syncPlaylist()
     this.loadCloud()
     if (connectionKind === "bluetooth") this.loadWifi()
-    else this.applyWifi(null, { wifiSummary: "", wifiError: "", wifiMessage: "" })
+    else {
+      this.applyWifi(null, {
+        wifiSummary: "",
+        wifiError: "",
+        wifiMessage: "",
+        wifiEditorOpen: false,
+        wifiPassword: "",
+        keyboardBottom: 0,
+      })
+    }
   },
 
   onUnload() {
+    this.wifiToken = (this.wifiToken || 0) + 1
     if (this.unsubscribe) this.unsubscribe()
   },
 
@@ -70,8 +100,20 @@ Page({
     this.playlistTicket = (this.playlistTicket || 0) + 1
     this.wifiToken = (this.wifiToken || 0) + 1
     this.resetToken = (this.resetToken || 0) + 1
-    if (this.data.resetMessage || this.data.resetError || this.data.resetBusy) {
-      this.setData({ resetMessage: "", resetError: "", resetBusy: false })
+    if (this.data.resetMessage || this.data.resetError || this.data.resetBusy ||
+        this.data.wifiEditorOpen || this.data.wifiBusy || this.data.wifiPassword ||
+        this.data.wifiError || this.data.wifiMessage || this.data.keyboardBottom) {
+      this.setData({
+        resetMessage: "",
+        resetError: "",
+        resetBusy: false,
+        wifiEditorOpen: false,
+        wifiBusy: false,
+        wifiPassword: "",
+        wifiError: "",
+        wifiMessage: "",
+        keyboardBottom: 0,
+      })
     }
   },
 
@@ -83,6 +125,13 @@ Page({
     const section = event.currentTarget.dataset.section
     const next = this.data.openSection === section ? "" : section
     this.setData({ openSection: next })
+  },
+
+  noop() {},
+
+  onKeyboardHeight(event) {
+    const height = Math.max(0, Math.round((event.detail && event.detail.height) || 0))
+    this.setData({ keyboardBottom: height ? height + 12 : 0 })
   },
 
   applyWifi(wifi, extra = {}) {
@@ -153,6 +202,32 @@ Page({
     }
   },
 
+  openWifiEditor() {
+    const session = workspace.current()
+    if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy || this.data.busy) return
+    this.setData({
+      wifiEditorOpen: true,
+      wifiSsid: (this.data.wifi && this.data.wifi.ssid) || this.data.wifiSsid || "",
+      wifiPassword: "",
+      wifiError: "",
+      wifiMessage: "",
+      keyboardBottom: 0,
+    })
+  },
+
+  closeWifiEditor() {
+    if (!this.data.wifiEditorOpen || this.data.wifiBusy) return
+    this.wifiToken = (this.wifiToken || 0) + 1
+    this.setData({
+      wifiEditorOpen: false,
+      wifiSsid: (this.data.wifi && this.data.wifi.ssid) || "",
+      wifiPassword: "",
+      wifiError: "",
+      wifiMessage: "",
+      keyboardBottom: 0,
+    })
+  },
+
   editWifiSsid(event) {
     this.setData({ wifiSsid: event.detail.value, wifiError: "" })
   },
@@ -186,9 +261,16 @@ Page({
         },
         { cancelled: () => token !== this.wifiToken },
       )
-      if (token !== this.wifiToken) return
-      if (status && status.connected) {
-        this.setData({ wifiError: "", wifiMessage: `已连接 ${status.ssid}，传图时自动使用 Wi-Fi`, wifiPassword: "" })
+      if (token !== this.wifiToken || session !== workspace.current()) return
+      if (status && status.connected && status.ip) {
+        this.setData({
+          wifiEditorOpen: false,
+          wifiSsid: status.ssid || ssid,
+          wifiPassword: "",
+          wifiError: "",
+          wifiMessage: `已连接 ${status.ssid}，传图时自动使用 Wi-Fi`,
+          keyboardBottom: 0,
+        })
         return
       }
       this.setData({
@@ -198,7 +280,7 @@ Page({
     } catch (error) {
       if (token === this.wifiToken) this.setData({ wifiError: error.message || "保存 Wi-Fi 失败" })
     } finally {
-      this.setData({ wifiBusy: false })
+      if (token === this.wifiToken) this.setData({ wifiBusy: false })
     }
   },
 
@@ -325,6 +407,8 @@ Page({
         wifiPassword: "",
         wifiError: "",
         wifiMessage: "",
+        wifiEditorOpen: false,
+        keyboardBottom: 0,
       })
       wx.showToast({ title: "已提交恢复出厂", icon: "none" })
     } catch (error) {
