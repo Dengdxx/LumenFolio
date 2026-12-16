@@ -46,15 +46,6 @@
   opacity: 0.2;
 }
 
-.sheet-target {
-  margin-top: 4rpx;
-  font-size: 24rpx;
-  font-weight: 700;
-  line-height: 1.4;
-  color: #383633;
-  word-break: break-all;
-}
-
 .sheet-primary {
   display: flex;
   align-items: center;
@@ -165,10 +156,6 @@
   .sheet-handle {
     background: #F4EEE2;
     opacity: 0.3;
-  }
-
-  .sheet-target {
-    color: #C7C0B3;
   }
 
   .sheet-primary {

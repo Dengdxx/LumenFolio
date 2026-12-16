@@ -319,14 +319,13 @@
       <view class="row-between">
         <view class="grow">
           <view class="heading">修改相框 Wi-Fi</view>
-          <view class="sheet-target">{{wifi && wifi.ssid ? '当前网络：' + wifi.ssid : '尚未配置网络'}}</view>
         </view>
         <button class="chip" bindtap="closeWifiEditor" disabled="{{wifiBusy}}">取消</button>
       </view>
 
       <view class="wifi-status" wx:if="{{wifi}}">
-        <view class="wifi-status-title">{{wifiSummary}}</view>
-        <view class="muted" wx:if="{{wifi.connected && wifi.ip}}">IP {{wifi.ip}}</view>
+        <view class="wifi-status-title">{{wifi.connected ? '已连接到 ' + (wifi.ssid || 'Wi-Fi') : (wifi.configured ? '已配网' : '未配网')}}</view>
+        <view class="muted" wx:if="{{wifi.ip}}">IP {{wifi.ip}}</view>
       </view>
 
       <input
