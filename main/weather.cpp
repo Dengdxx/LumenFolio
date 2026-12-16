@@ -37,10 +37,11 @@ constexpr char kTag[] = "weather";
 constexpr size_t kPayload = 49152;
 constexpr size_t kJson = 98304;
 constexpr time_t kValidClock = 1735689600;
-constexpr uint32_t kCacheVersion = 2;
+constexpr uint32_t kCacheVersion = 3;
 constexpr char kStaleSuffix[] = "（非最新！）";
 std::atomic<bool> updating;
 std::atomic<const char *> status{"尚未更新"};
+std::atomic<unsigned> network_users{0};
 using Buffer = std::unique_ptr<uint8_t, decltype(&free)>;
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 
@@ -61,7 +62,8 @@ bool load_cache(WeatherCache &cache)
 {
     if (board_sd_read_system("weather.cache", &cache, sizeof(cache)) != sizeof(cache)) return false;
     return cache.version == kCacheVersion && cache.crc == cache_checksum(cache) &&
-           cache.updated >= kValidClock && cache.bulletin.stamp[sizeof(cache.bulletin.stamp) - 1] == '\0';
+           cache.updated >= kValidClock && cache.bulletin.stamp[sizeof(cache.bulletin.stamp) - 1] == '\0' &&
+           cache.bulletin.city[sizeof(cache.bulletin.city) - 1] == '\0';
 }
 
 void append_stale_mark(Bulletin &b)
@@ -96,7 +98,20 @@ bool render_and_save_weather(Bulletin &b)
     constexpr uint8_t header[] = {'E', 'P', 'D', '1', 0, 0, 0, 0, 0xb0, 4, 0x40, 6};
     static_assert(sizeof(header) == EPD_FRAME_RAW_HEADER_BYTES);
     memcpy(frame, header, sizeof(header));
-    draw_bulletin(frame + sizeof(header), b, bulletin_font);
+    uint8_t *city_bytes = nullptr;
+    CityLabelBitmap city_label = {};
+    if (b.city_bitmap_crc != 0) {
+        city_bytes = static_cast<uint8_t *>(
+            heap_caps_malloc(kWeatherCityBitmapBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (city_bytes &&
+            board_sd_read_system("weather.city", city_bytes, kWeatherCityBitmapBytes) ==
+                kWeatherCityBitmapBytes &&
+            weather_city_bitmap_crc(city_bytes, kWeatherCityBitmapBytes) == b.city_bitmap_crc) {
+            city_label = {city_bytes, kWeatherCityBitmapWidth, kWeatherCityBitmapHeight};
+        }
+    }
+    draw_bulletin(frame + sizeof(header), b, bulletin_font, city_label.pixels ? &city_label : nullptr);
+    if (city_bytes) heap_caps_free(city_bytes);
     const esp_err_t err = board_sd_save_weather(frame, sizeof(header) + EPD_FRAME_PIXEL_BYTES);
     free(frame);
     if (err != ESP_OK) {
@@ -149,28 +164,37 @@ bool authorization(const Credentials &c, char *out, size_t size)
     return snprintf(out, size, "Bearer %s.%s", message, signature) < int(size);
 }
 
-bool connect_and_sync()
+bool connect_and_sync(bool report_status = true, int wait_attempts = 40)
 {
     if (board_wifi_start_sta(true) != ESP_OK) return false;
     lumenfolio::board_wifi::status_t wifi = {};
-    for (int attempt = 0; attempt < 40; ++attempt) {
+    for (int attempt = 0; attempt < wait_attempts; ++attempt) {
         board_wifi_get_status(&wifi);
         if (wifi.connected) break;
         vTaskDelay(pdMS_TO_TICKS(250));
     }
     if (!wifi.connected) {
-        status = "相框 Wi-Fi 未连接";
+        if (report_status) status = "相框 Wi-Fi 未连接";
         return false;
     }
-    for (int attempt = 0; attempt < 40 && time(nullptr) < kValidClock; ++attempt) {
+    for (int attempt = 0; attempt < wait_attempts && time(nullptr) < kValidClock; ++attempt) {
         vTaskDelay(pdMS_TO_TICKS(250));
     }
     if (time(nullptr) < kValidClock) {
-        status = "网络校时失败";
+        if (report_status) status = "网络校时失败";
         return false;
     }
     return time(nullptr) >= kValidClock;
 }
+
+/** 多次天气网络操作共享 Wi-Fi，最后一个退出的调用才释放。 */
+struct NetworkLease {
+    NetworkLease() { network_users.fetch_add(1); }
+    ~NetworkLease()
+    {
+        if (network_users.fetch_sub(1) == 1) app_weather_network_done();
+    }
+};
 
 uint32_t little32(const uint8_t *p)
 {
@@ -231,19 +255,21 @@ public:
         sodium_memzero(auth, sizeof(auth));
         return ok;
     }
-    Json get(const Credentials &c, const WeatherOptions &w, const char *kind, const char *args)
+    Json get_path(const Credentials &c, const char *path, const char *label, bool report_errors = true)
     {
         Json empty(nullptr, cJSON_Delete);
-        char url[216];
-        snprintf(url, sizeof(url), "https://%s/weather/v1/%s/%.2f/%.2f?lang=zh&localTime=true%s",
-                 c.host, kind, w.latitude, w.longitude, args);
+        char url[640];
+        const int written = snprintf(url, sizeof(url), "https://%s%s", c.host, path);
+        if (written < 0 || written >= int(sizeof(url))) return empty;
         if (esp_http_client_set_url(client, url) != ESP_OK || esp_http_client_open(client, 0) != ESP_OK) return empty;
         const auto length = esp_http_client_fetch_headers(client);
         const int code = esp_http_client_get_status_code(client);
-        ESP_LOGI(kTag, "%s HTTP %d", kind, code);
+        ESP_LOGI(kTag, "%s HTTP %d", label, code);
         if (code != 200 || length < 0 || length > int(kPayload)) {
-            if (code == 401 || code == 403) status = "天气认证或权限错误";
-            if (code == 429) status = "天气服务请求过于频繁";
+            if (report_errors) {
+                if (code == 401 || code == 403) status = "天气认证或权限错误";
+                if (code == 429) status = "天气服务请求过于频繁";
+            }
             return empty;
         }
         int used = esp_http_client_read_response(client, reinterpret_cast<char *>(raw.get()), kPayload);
@@ -252,6 +278,14 @@ public:
         if (!decoded) return empty;
         json.get()[decoded] = 0;
         return Json(cJSON_ParseWithOpts(reinterpret_cast<char *>(json.get()), nullptr, true), cJSON_Delete);
+    }
+
+    Json get(const Credentials &c, const WeatherOptions &w, const char *kind, const char *args)
+    {
+        char path[216];
+        snprintf(path, sizeof(path), "/weather/v1/%s/%.2f/%.2f?lang=zh&localTime=true%s",
+                 kind, w.latitude, w.longitude, args);
+        return get_path(c, path, kind);
     }
 };
 
@@ -376,7 +410,8 @@ bool weather_ensure_file(const WeatherOptions &w)
     const bool cache_valid = load_cache(cache);
     const bool cache_matches =
         cache_valid && weather_cache_matches(w, cache.bulletin.latitude, cache.bulletin.longitude,
-                                             cache.bulletin.hours);
+                                             cache.bulletin.hours, cache.bulletin.city,
+                                             cache.bulletin.city_bitmap_crc);
 
     if (!ready) {
         if (state == board_sd_weather_state::valid) return weather_invalidate_snapshot();
@@ -403,6 +438,8 @@ bool weather_ensure_file(const WeatherOptions &w)
     initial.tomorrowCode = 100;
     initial.latitude = w.latitude;
     initial.longitude = w.longitude;
+    snprintf(initial.city, sizeof(initial.city), "%s", w.city);
+    initial.city_bitmap_crc = w.city_bitmap_crc;
     initial.hours = 0;
     return render_and_save_weather(initial);
 }
@@ -426,15 +463,21 @@ bool weather_prepare(const WeatherOptions &w, bool force)
     const auto now = time(nullptr);
     const bool hit_fresh_cache = !force && load_cache(cache) && cache.updated <= now &&
                                  now - cache.updated < 900 &&
-                                 weather_cache_matches(w, b.latitude, b.longitude, b.hours);
+                                 weather_cache_matches(w, b.latitude, b.longitude, b.hours,
+                                                       b.city, b.city_bitmap_crc);
     bool stale_fallback = false;
     if (!hit_fresh_cache) {
         cache = {};
         cache.version = kCacheVersion;
         b.latitude = w.latitude;
         b.longitude = w.longitude;
-        const bool fetched = connect_and_sync() && fetch(c, w, b);
-        app_weather_network_done();
+        snprintf(b.city, sizeof(b.city), "%s", w.city);
+        b.city_bitmap_crc = w.city_bitmap_crc;
+        bool fetched = false;
+        {
+            const NetworkLease lease;
+            fetched = connect_and_sync() && fetch(c, w, b);
+        }
         if (fetched) {
             cache.updated = time(nullptr);
             cache.crc = cache_checksum(cache);
@@ -445,7 +488,8 @@ bool weather_prepare(const WeatherOptions &w, bool force)
             WeatherCache prev = {};
             if (!load_cache(prev) ||
                 !weather_cache_matches(w, prev.bulletin.latitude, prev.bulletin.longitude,
-                                       prev.bulletin.hours)) {
+                                       prev.bulletin.hours, prev.bulletin.city,
+                                       prev.bulletin.city_bitmap_crc)) {
                 (void)board_sd_remove_weather_cache();
                 led_event_post(LED_EV_ANOMALY, 0);
                 return false;

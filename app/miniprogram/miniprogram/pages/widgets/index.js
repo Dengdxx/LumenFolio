@@ -3,6 +3,8 @@ const { bmpFromThumb, writeThumbnail, removeFile } = require("../../frame/thumb"
 const workspace = require("../../frame/workspace")
 const widget = require("../../frame/widget")
 const location = require("../../frame/location")
+const cityLabels = require("../../frame/city-label")
+const { userMessage } = require("../../frame/errors")
 
 const types = [
   { kind: "weather", name: "天气", hint: "实时天气与预报", tone: "tone-blue", icon: "icon-weather" },
@@ -44,7 +46,9 @@ Page({
     types, heading: "组件", kind: "", items: [], busy: false, connected: false,
     title: "", body: "", date: "", dateRelation: "", editing: "", editingRule: null, error: "", progress: "",
     playlist: null, playlistBusy: false, playlistError: "", weatherBusy: false,
-    weatherError: "", weatherLabel: "", editingPlace: false, locating: false, latitude: "", longitude: "",
+    weatherError: "", weatherLabel: "", editingPlace: false, locating: false,
+    cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1, searchingCity: false,
+    locatedPlace: "", weatherPlaceLabel: "",
     weatherPreview: "", weatherPreviewLoading: false, weatherPreviewError: "",
     weatherNotice: "", weatherReady: false, weatherVisible: false,
   },
@@ -55,6 +59,7 @@ Page({
     this.pageSession = session
     this.setData({ connected: !!session })
     if (!session) return
+    // 自动定位和坐标反查回填已暂时关闭，手动城市搜索保持可用。
     if (this.data.kind === "weather") this.syncPlaylist()
     else if (!this.data.kind) this.loadItems()
   },
@@ -64,6 +69,12 @@ Page({
     this.pageSession = null
     this.playlistTicket = (this.playlistTicket || 0) + 1
     this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
+    this.locationTicket = (this.locationTicket || 0) + 1
+    this.citySearchTicket = (this.citySearchTicket || 0) + 1
+    this.cityBackfillKey = ""
+    if (this.data.locating || this.data.searchingCity) {
+      this.setData({ locating: false, searchingCity: false })
+    }
     clearTimeout(this.weatherTimer)
     clearTimeout(this.paintTimer)
   },
@@ -119,14 +130,33 @@ Page({
         if (!this.pageHidden && session.link.kind === "bluetooth") session.prewarmWifi()
       }
     } catch (error) {
-      if (session === this.pageSession && ticket === this.listTicket) this.setData({ error: error.message })
+      if (session === this.pageSession && ticket === this.listTicket) {
+        this.setData({ error: userMessage(error, "读取组件失败，请检查相框连接后重试。") })
+      }
     }
   },
 
   back() {
     clearTimeout(this.weatherTimer)
     this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
-    this.setData({ kind: "", heading: "组件", error: "", progress: "", editingPlace: false, editingRule: null })
+    this.locationTicket = (this.locationTicket || 0) + 1
+    this.citySearchTicket = (this.citySearchTicket || 0) + 1
+    this.setData({
+      kind: "",
+      heading: "组件",
+      error: "",
+      progress: "",
+      editingPlace: false,
+      editingRule: null,
+      locating: false,
+      searchingCity: false,
+      cityQuery: "",
+      cityResults: [],
+      selectedPlace: null,
+      selectedIndex: -1,
+      locatedPlace: "",
+      weatherPlaceLabel: "",
+    })
     this.loadItems()
   },
 
@@ -145,10 +175,15 @@ Page({
     const type = types.find((t) => t.kind === kind)
     const target = item ? item.target : widget.localDay() + 30
     const date = new Date(target * 86400000).toISOString().slice(0, 10)
+    this.locationTicket = (this.locationTicket || 0) + 1
+    this.citySearchTicket = (this.citySearchTicket || 0) + 1
     this.setData({
       kind, heading: type.name, title: item ? item.title : (kind === "calendar" ? "月历" : type.name), body: item ? item.body : "",
       editing: item ? item.id : "", editingRule: item && item.rule ? item.rule : null, error: "", progress: "",
       date, dateRelation: kind === "countdown" ? describeDate(date) : "",
+      editingPlace: false, locating: false, searchingCity: false,
+      cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1,
+      locatedPlace: "", weatherPlaceLabel: "",
       weatherReady: Boolean(item && item.location_configured &&
         location.isValidCoordinate(item.latitude, item.longitude)),
     }, () => {
@@ -191,7 +226,7 @@ Page({
       try {
         widget.paint(canvas.getContext("2d"), this.model())
       } catch (error) {
-        this.setData({ error: error.message })
+        this.setData({ error: userMessage(error, "组件预览生成失败，请重试。") })
       }
     })
   },
@@ -214,52 +249,106 @@ Page({
         progress: "已更新相框，可在图库调整顺序与停留时间。",
       })
     } catch (error) {
-      this.setData({ error: error.message, progress: "" })
+      this.setData({
+        error: userMessage(error, "保存组件失败，请检查相框连接后重试。"),
+        progress: "",
+      })
     } finally {
       this.setData({ busy: false })
     }
   },
 
   detectLocation() {
-    if (!this.data.playlist || this.data.playlistBusy || this.data.busy || this.data.locating) return Promise.resolve()
-    this.setData({ weatherError: "", weatherNotice: "", locating: true })
+    const session = this.pageSession
+    if (!session || !this.data.playlist || this.data.playlistBusy || this.data.busy ||
+        this.data.locating || this.data.searchingCity) {
+      return Promise.resolve()
+    }
+    const ticket = this.locationTicket = (this.locationTicket || 0) + 1
+    this.citySearchTicket = (this.citySearchTicket || 0) + 1
+    this.setData({
+      weatherError: "", weatherNotice: "", locatedPlace: "", locating: true,
+      cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1, searchingCity: false,
+    })
+    const current = () => session === this.pageSession && workspace.current() === session &&
+      ticket === this.locationTicket
     return location.requestLocationOnce()
-      .then((result) => {
-        const { latitude, longitude } = result
+      .then(async (result) => {
+        if (!current()) return null
+        const place = await session.lookupWeatherPlace(result.latitude, result.longitude)
+        if (!current()) return null
+        const placeText = location.placeLabel(place)
+        if (!placeText) throw new Error("未获取到中文城市名")
+        const candidate = {
+          ...place,
+          latitude: result.latitude,
+          longitude: result.longitude,
+          label: placeText,
+        }
+        this.setData({ locatedPlace: placeText })
+        return candidate
+      })
+      .then((candidate) => {
+        if (!candidate) return
+        const { label } = candidate
         return new Promise((resolve) => {
           wx.showModal({
             title: "确认天气位置",
-            content: `${latitude.toFixed(2)}, ${longitude.toFixed(2)}`,
+            content: `${label}\n确认后将写入相框`,
             confirmText: "保存位置",
-            cancelText: "重新输入",
+            cancelText: "重新选择",
             success: ({ confirm }) => {
-              if (this.pageSession !== workspace.current()) {
+              if (!current()) {
                 resolve()
                 return
               }
               if (!confirm) {
+                this.citySearchTicket = (this.citySearchTicket || 0) + 1
                 this.setData({
-                  editingPlace: true, latitude: String(latitude), longitude: String(longitude),
-                  weatherError: "请在下方确认后点击“保存位置”；如需修改可手动输入。",
+                  editingPlace: true,
+                  cityQuery: candidate.city || "",
+                  cityResults: [],
+                  selectedPlace: null,
+                  selectedIndex: -1,
+                  searchingCity: false,
+                  locatedPlace: "",
+                  weatherError: "已取消保存，请搜索并选择城市后保存位置。",
                 })
                 resolve()
                 return
               }
-              this.updateWeather({ latitude, longitude }).then(resolve, resolve)
+              try {
+                const change = this.buildPlaceChange(candidate)
+                this.updateWeather(change).then(resolve, resolve)
+              } catch (error) {
+                this.setData({ weatherError: userMessage(error, "城市标签生成失败，请重新选择城市。") })
+                resolve()
+              }
             },
+            fail: () => resolve(),
           })
         })
       })
       .catch((error) => {
-        const keepDraft = this.data.latitude !== "" || this.data.longitude !== ""
+        if (!current()) return
+        this.citySearchTicket = (this.citySearchTicket || 0) + 1
         this.setData({
           editingPlace: true,
-          latitude: keepDraft ? this.data.latitude : "",
-          longitude: keepDraft ? this.data.longitude : "",
-          weatherError: `${error.message || "未能获取当前位置"}。${keepDraft ? "可重试定位或手动修改当前坐标。" : "请手动输入纬度和经度。"}`,
+          cityQuery: "",
+          cityResults: [],
+          selectedPlace: null,
+          selectedIndex: -1,
+          searchingCity: false,
+          locatedPlace: "",
+          weatherError: userMessage(
+            error,
+            "未能获取当前位置，请允许定位后重试；也可以直接输入城市名称。",
+          ),
         })
       })
-      .finally(() => this.setData({ locating: false }))
+      .finally(() => {
+        if (current()) this.setData({ locating: false })
+      })
   },
 
   async syncPlaylist(rule) {
@@ -273,10 +362,14 @@ Page({
       const weatherReady = Boolean(playlist.weather && playlist.weather.location_configured &&
         location.isValidCoordinate(playlist.weather.latitude, playlist.weather.longitude))
       const weatherVisible = Boolean(weatherReady && playlist.weather.configured && playlist.weather.enabled)
+      const weatherPlaceLabel = playlist.weather ? location.placeLabel(playlist.weather) : ""
+      this.citySearchTicket = (this.citySearchTicket || 0) + 1
       this.setData({
         playlist, duration: durationLabel(playlist.minutes),
         weatherLabel: playlist.weather ? durationLabel(playlist.weather.minutes) : "",
-        editingPlace: false,
+        editingPlace: false, searchingCity: false,
+        cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1,
+        locatedPlace: "", weatherPlaceLabel,
         weatherReady,
         weatherVisible,
       })
@@ -286,7 +379,12 @@ Page({
         if (weatherVisible) this.loadWeatherPreview(session)
       }
     } catch (error) {
-      if (ticket === this.playlistTicket) this.setData({ playlistError: error.message, playlist: this.data.playlist })
+      if (ticket === this.playlistTicket) {
+        this.setData({
+          playlistError: userMessage(error, "读取相框设置失败，请检查连接后重试。"),
+          playlist: this.data.playlist,
+        })
+      }
     } finally {
       if (ticket === this.playlistTicket) this.setData({ playlistBusy: false })
     }
@@ -296,9 +394,56 @@ Page({
     if (this.data.playlistBusy || !this.data.playlist || this.pageSession !== workspace.current()) {
       return Promise.resolve()
     }
-    const { enabled, hours, minutes, latitude, longitude } = this.data.playlist.weather
+    const { enabled, hours, minutes } = this.data.playlist.weather
     this.setData({ weatherError: "" })
-    return this.syncPlaylist({ id: "@weather", enabled, hours, minutes, latitude, longitude, ...change })
+    return this.syncPlaylist({ id: "@weather", enabled, hours, minutes, ...change })
+  },
+
+  buildPlaceChange(place) {
+    if (!place || !location.isValidCoordinate(place.latitude, place.longitude)) {
+      throw new Error("请先查询并选择一个城市。")
+    }
+    const displayLabel = cityLabels.cityDisplayName(place)
+    const cityName = String(place.city || place.name || "").trim()
+    if (!displayLabel || !cityName) throw new Error("未获取到中文城市名")
+    const bitmap = cityLabels.renderCityLabel(displayLabel)
+    return {
+      latitude: location.roundCoordinate(place.latitude),
+      longitude: location.roundCoordinate(place.longitude),
+      province: String(place.province || "").trim(),
+      city: cityName,
+      name: String(place.name || "").trim(),
+      city_bitmap: bitmap.hex,
+    }
+  },
+
+  backfillWeatherCity() {
+    const session = this.pageSession
+    const weather = this.data.playlist && this.data.playlist.weather
+    if (!session || session !== workspace.current() || session !== this.pageSession ||
+        this.data.kind !== "weather" || this.data.editingPlace || !weather ||
+        !weather.location_configured || weather.city ||
+        !location.isValidCoordinate(weather.latitude, weather.longitude)) {
+      return Promise.resolve()
+    }
+    const latitude = location.roundCoordinate(weather.latitude)
+    const longitude = location.roundCoordinate(weather.longitude)
+    const key = `${latitude},${longitude}`
+    if (this.cityBackfillKey === key) return Promise.resolve()
+    this.cityBackfillKey = key
+    return session.lookupWeatherPlace(latitude, longitude)
+      .then((place) => {
+        if (session !== this.pageSession || session !== workspace.current() ||
+            this.data.kind !== "weather" || this.data.editingPlace || !place || !place.city) return
+        return this.updateWeather(this.buildPlaceChange({
+          ...place,
+          latitude,
+          longitude,
+        }))
+      })
+      .catch(() => {
+        if (this.cityBackfillKey === key) this.cityBackfillKey = ""
+      })
   },
 
   toggleWeather(event) {
@@ -319,35 +464,111 @@ Page({
 
   editPlace() {
     if (this.data.editingPlace) {
-      this.setData({ editingPlace: false, latitude: "", longitude: "", weatherError: "" })
+      this.locationTicket = (this.locationTicket || 0) + 1
+      this.citySearchTicket = (this.citySearchTicket || 0) + 1
+      this.cityBackfillKey = ""
+      this.setData({
+        editingPlace: false, cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1,
+        locating: false, searchingCity: false, locatedPlace: "", weatherError: "",
+      })
       return
     }
-    const weather = (this.data.playlist && this.data.playlist.weather) || {}
-    const hasPlace = weather.location_configured &&
-      location.isValidCoordinate(weather.latitude, weather.longitude)
+    this.citySearchTicket = (this.citySearchTicket || 0) + 1
+    this.cityBackfillKey = ""
     this.setData({
       editingPlace: true,
-      latitude: hasPlace ? String(weather.latitude) : "",
-      longitude: hasPlace ? String(weather.longitude) : "",
+      cityQuery: "",
+      cityResults: [],
+      selectedPlace: null,
+      selectedIndex: -1,
+      searchingCity: false,
+      locatedPlace: "",
       weatherError: "",
     })
   },
 
-  changeCoordinate(event) {
-    this.setData({ [event.currentTarget.dataset.field]: event.detail.value.trim() })
+  changeCityQuery(event) {
+    this.citySearchTicket = (this.citySearchTicket || 0) + 1
+    this.setData({
+      cityQuery: event.detail.value,
+      cityResults: [],
+      selectedPlace: null,
+      selectedIndex: -1,
+      searchingCity: false,
+      weatherError: "",
+    })
+  },
+
+  searchCity() {
+    const session = this.pageSession
+    const query = String(this.data.cityQuery || "").trim()
+    if (!session || session !== workspace.current() || this.data.busy || this.data.playlistBusy ||
+        this.data.searchingCity || this.data.locating) return Promise.resolve()
+    if (!query) {
+      this.setData({
+        weatherError: "请输入城市名称。",
+        cityResults: [], selectedPlace: null, selectedIndex: -1,
+      })
+      return Promise.resolve()
+    }
+    const ticket = this.citySearchTicket = (this.citySearchTicket || 0) + 1
+    this.setData({
+      searchingCity: true, weatherError: "", cityResults: [],
+      selectedPlace: null, selectedIndex: -1, locatedPlace: "",
+    })
+    return session.searchWeatherCity(query)
+      .then((places) => {
+        if (session !== this.pageSession || workspace.current() !== session || ticket !== this.citySearchTicket) return
+        const results = (places || []).map((place, index) => ({
+          ...place,
+          label: location.placeLabel(place),
+          key: `${place.city}|${place.name}|${place.latitude}|${place.longitude}|${index}`,
+        })).filter((place) => place.label)
+        this.setData({
+          cityResults: results,
+          weatherError: results.length ? "" : `未查到“${query}”匹配的城市，请尝试输入完整城市名。`,
+        })
+      })
+      .catch((error) => {
+        if (session !== this.pageSession || workspace.current() !== session || ticket !== this.citySearchTicket) return
+        this.setData({
+          cityResults: [], selectedPlace: null, selectedIndex: -1,
+          weatherError: userMessage(error, "城市查询失败，请检查网络后重试。"),
+        })
+      })
+      .finally(() => {
+        if (session === this.pageSession && workspace.current() === session && ticket === this.citySearchTicket) {
+          this.setData({ searchingCity: false })
+        }
+      })
+  },
+
+  chooseCity(event) {
+    const index = Number(event.currentTarget.dataset.index)
+    const place = this.data.cityResults[index]
+    if (!place || !location.isValidCoordinate(place.latitude, place.longitude)) return
+    this.setData({
+      selectedIndex: index,
+      selectedPlace: place,
+      locatedPlace: place.label || "",
+      weatherError: "",
+    })
   },
 
   savePlace() {
-    const { latitude, longitude } = this.data
-    const decimal = /^-?\d{1,3}(\.\d+)?$/
-    if (!decimal.test(latitude) || !decimal.test(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
-      this.setData({ weatherError: "纬度范围为 −90 至 90，经度范围为 −180 至 180。" })
+    const session = this.pageSession
+    const place = this.data.selectedPlace
+    if (!session || session !== workspace.current() || !place ||
+        !location.isValidCoordinate(place.latitude, place.longitude)) {
+      this.setData({ weatherError: "请先查询并选择一个城市。" })
       return Promise.resolve()
     }
-    return this.updateWeather({
-      latitude: Number(Number(latitude).toFixed(2)),
-      longitude: Number(Number(longitude).toFixed(2)),
-    })
+    try {
+      return this.updateWeather(this.buildPlaceChange(place))
+    } catch (error) {
+      this.setData({ weatherError: userMessage(error, "城市标签生成失败，请重新选择城市。") })
+      return Promise.resolve()
+    }
   },
 
   async refreshWeather() {
@@ -362,7 +583,13 @@ Page({
       await session.refreshWeather()
       if (this.pageSession === session) this.watchWeather(session)
     } catch (error) {
-      if (this.pageSession === session) this.setData({ weatherBusy: false, weatherError: error.message, "playlist.weather.status": "更新请求失败" })
+      if (this.pageSession === session) {
+        this.setData({
+          weatherBusy: false,
+          weatherError: userMessage(error, "更新天气请求失败，请检查相框连接。"),
+          "playlist.weather.status": "更新请求失败",
+        })
+      }
     }
   },
 
@@ -378,7 +605,12 @@ Page({
         if (weather.busy) this.watchWeather(session)
         else this.loadWeatherPreview(session)
       } catch (error) {
-        if (this.pageSession === session) this.setData({ weatherBusy: false, weatherError: error.message })
+        if (this.pageSession === session) {
+          this.setData({
+            weatherBusy: false,
+            weatherError: userMessage(error, "读取天气更新状态失败，请检查相框连接。"),
+          })
+        }
       }
     }, 2500)
   },
@@ -400,7 +632,10 @@ Page({
       if (previous && previous !== path) removeFile(previous)
     } catch (error) {
       if (this.weatherPreviewTicket === ticket && this.pageSession === session) {
-        this.setData({ weatherPreviewLoading: false, weatherPreviewError: error.message || "暂无天气预览" })
+        this.setData({
+          weatherPreviewLoading: false,
+          weatherPreviewError: userMessage(error, "暂时无法读取天气预览。"),
+        })
       }
     }
   },
@@ -417,7 +652,12 @@ Page({
         this.setData({ editingRule: { ...rule, enabled } })
       }
     } catch (error) {
-      if (session === workspace.current()) this.setData({ error: error.message, editingRule: rule })
+      if (session === workspace.current()) {
+        this.setData({
+          error: userMessage(error, "更新轮播设置失败，请稍后重试。"),
+          editingRule: rule,
+        })
+      }
     } finally {
       this.setData({ playlistBusy: false })
     }
@@ -443,7 +683,7 @@ Page({
       wx.showToast({ title: "已从相框移除", icon: "none" })
       this.back()
     } catch (error) {
-      this.setData({ error: error.message || "移除失败" })
+      this.setData({ error: userMessage(error, "移除组件失败，请检查相框连接。") })
     } finally {
       this.setData({ busy: false })
     }

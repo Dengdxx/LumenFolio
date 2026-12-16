@@ -3,6 +3,7 @@ const workspace = require("../../frame/workspace")
 const { formatBytes, inspectFirmware } = require("../../frame/protocol")
 const firmwareCloud = require("../../frame/firmware")
 const { wifiSummary, wifiFailure, validationError, standbyInfo, pollWifi } = require("../../frame/wifi")
+const { userMessage } = require("../../frame/errors")
 
 Page({
   data: {
@@ -156,7 +157,12 @@ Page({
       if (session !== workspace.current() || ticket !== this.playlistTicket) return
       this.setData({ playlist, duration: durationLabel(playlist.minutes) })
     } catch (error) {
-      if (ticket === this.playlistTicket) this.setData({ playlistError: error.message, playlist: this.data.playlist })
+      if (ticket === this.playlistTicket) {
+        this.setData({
+          playlistError: userMessage(error, "读取相框设置失败，请检查连接后重试。"),
+          playlist: this.data.playlist,
+        })
+      }
     } finally {
       if (ticket === this.playlistTicket) this.setData({ playlistBusy: false })
     }
@@ -182,7 +188,7 @@ Page({
       const wifi = await session.wireless(`standby=${mode}`)
       if (session === workspace.current()) this.applyWifi(wifi)
     } catch (error) {
-      this.setData({ wifiError: error.message || "切换蓝牙待机模式失败" })
+      this.setData({ wifiError: userMessage(error, "切换蓝牙待机模式失败，请稍后重试。") })
     } finally {
       this.setData({ wifiBusy: false })
     }
@@ -198,7 +204,10 @@ Page({
         wifiError: "",
       })
     } catch (error) {
-      this.applyWifi(null, { wifiSummary: "", wifiError: error.message || "读取相框 Wi-Fi 失败" })
+      this.applyWifi(null, {
+        wifiSummary: "",
+        wifiError: userMessage(error, "读取相框 Wi-Fi 失败，请检查连接后重试。"),
+      })
     }
   },
 
@@ -278,7 +287,9 @@ Page({
         wifiError: wifiFailure(status || lastStatus, { timedOut: !status }),
       })
     } catch (error) {
-      if (token === this.wifiToken) this.setData({ wifiError: error.message || "保存 Wi-Fi 失败" })
+      if (token === this.wifiToken) {
+        this.setData({ wifiError: userMessage(error, "保存 Wi-Fi 失败，请检查相框连接后重试。") })
+      }
     } finally {
       if (token === this.wifiToken) this.setData({ wifiBusy: false })
     }
@@ -298,7 +309,10 @@ Page({
         cloud: result.configured ? "" : "云环境还没有配置固件清单。",
       })
     } catch (error) {
-      this.setData({ cloud: "云端固件暂时不可用，可以改从手机文件选择。", error: error.message })
+      this.setData({
+        cloud: "云端固件暂时不可用，可以改从手机文件选择。",
+        error: userMessage(error, "读取云端固件失败，请改从手机文件选择。"),
+      })
     } finally {
       this.setData({ busy: false })
     }
@@ -313,7 +327,7 @@ Page({
       const downloaded = await firmwareCloud.downloadFirmware(file.fileID)
       this.useImage(downloaded.data, file.name)
     } catch (error) {
-      this.setData({ error: error.message || "固件没有下载下来" })
+      this.setData({ error: userMessage(error, "固件没有下载下来，请检查网络后重试。") })
     } finally {
       this.setData({ busy: false, progress: "" })
     }
@@ -344,7 +358,7 @@ Page({
       this.setData({ selected: name, version: firmware.version, error: "" })
     } catch (error) {
       this.image = null
-      this.setData({ selected: "", version: "", error: error.message })
+      this.setData({ selected: "", version: "", error: userMessage(error, "这个固件文件无效，请重新选择。") })
     }
   },
 
@@ -413,7 +427,10 @@ Page({
       wx.showToast({ title: "已提交恢复出厂", icon: "none" })
     } catch (error) {
       if (session === workspace.current() && token === this.resetToken) {
-        this.setData({ resetMessage: "", resetError: error.message || "恢复出厂失败" })
+        this.setData({
+          resetMessage: "",
+          resetError: userMessage(error, "恢复出厂失败，请检查相框连接后重试。"),
+        })
       }
     } finally {
       if (token === this.resetToken) this.setData({ resetBusy: false })
@@ -428,7 +445,7 @@ Page({
       const version = await session.upgrade(this.image, (progress) => this.setData({ progress }))
       this.setData({ progress: `新固件 ${version} 已启动并确认` })
     } catch (error) {
-      this.setData({ error: error.message || "升级没有完成" })
+      this.setData({ error: userMessage(error, "升级没有完成，请保持相框供电后重试。") })
     } finally {
       this.setData({ busy: false })
     }

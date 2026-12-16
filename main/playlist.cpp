@@ -9,6 +9,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <strings.h>
 
 #include "app.h"
@@ -89,6 +90,26 @@ bool explicit_rule_locked(const char *name, PhotoRule &rule)
     return true;
 }
 
+void read_weather_text(const cJSON *object, const char *key, char *out, size_t size)
+{
+    if (out == nullptr || size == 0) return;
+    out[0] = '\0';
+    const cJSON *value = field(object, key);
+    if (!cJSON_IsString(value) || value->valuestring == nullptr) return;
+    if (!weather_place_text_copy(out, size, value->valuestring)) out[0] = '\0';
+}
+
+uint32_t read_weather_crc(const cJSON *object)
+{
+    const cJSON *value = field(object, "city_bitmap_crc");
+    if (!cJSON_IsNumber(value) || !std::isfinite(value->valuedouble) ||
+        value->valuedouble < 0.0 || value->valuedouble > 4294967295.0 ||
+        value->valuedouble != std::floor(value->valuedouble)) {
+        return 0;
+    }
+    return static_cast<uint32_t>(value->valuedouble);
+}
+
 WeatherOptions weather_options_locked()
 {
     WeatherOptions options;
@@ -109,10 +130,18 @@ WeatherOptions weather_options_locked()
     if (options.location_configured) {
         options.latitude = latitude->valuedouble;
         options.longitude = longitude->valuedouble;
+        read_weather_text(weather, "province", options.province, sizeof(options.province));
+        read_weather_text(weather, "city", options.city, sizeof(options.city));
+        read_weather_text(weather, "name", options.name, sizeof(options.name));
+        options.city_bitmap_crc = read_weather_crc(weather);
         if (!weather_location_valid(options)) {
             options.location_configured = false;
             options.latitude = 0.0;
             options.longitude = 0.0;
+            options.province[0] = '\0';
+            options.city[0] = '\0';
+            options.name[0] = '\0';
+            options.city_bitmap_crc = 0;
         }
     }
     return options;
@@ -310,12 +339,20 @@ bool sync_weather_object(cJSON *root, const WeatherOptions &w)
         }
     }
     if (!target) return false;
-    for (const char *key : {"latitude", "longitude", "hours", "enabled", "minutes", "location_configured"}) {
+    for (const char *key : {"latitude", "longitude", "province", "city", "name", "city_bitmap_crc",
+                            "hours", "enabled", "minutes", "location_configured"}) {
         delete_all_keys(target, key);
     }
     if (w.location_configured) {
         if (!cJSON_AddNumberToObject(target, "latitude", w.latitude) ||
             !cJSON_AddNumberToObject(target, "longitude", w.longitude)) {
+            return false;
+        }
+        if ((w.province[0] && !cJSON_AddStringToObject(target, "province", w.province)) ||
+            (w.city[0] && !cJSON_AddStringToObject(target, "city", w.city)) ||
+            (w.name[0] && !cJSON_AddStringToObject(target, "name", w.name)) ||
+            (w.city_bitmap_crc != 0 &&
+             !cJSON_AddNumberToObject(target, "city_bitmap_crc", w.city_bitmap_crc))) {
             return false;
         }
     }
@@ -347,6 +384,18 @@ CoordinateInput parse_coordinates(const cJSON *body, double &latitude, double &l
     latitude = lat->valuedouble;
     longitude = lon->valuedouble;
     return CoordinateInput::provided;
+}
+
+bool parse_weather_text(const cJSON *body, const char *key, char *out, size_t size, bool &provided)
+{
+    provided = false;
+    if (out == nullptr || size == 0) return false;
+    out[0] = '\0';
+    const cJSON *value = field(body, key);
+    if (value == nullptr || cJSON_IsNull(value)) return true;
+    provided = true;
+    if (!cJSON_IsString(value) || value->valuestring == nullptr) return false;
+    return weather_place_text_copy(out, size, value->valuestring);
 }
 
 /** @brief 校验输入后只拷贝支持的字段。落盘成功才切换内存快照。 */
@@ -402,9 +451,12 @@ esp_err_t save_rule(cJSON *body)
         }
     }
 
+    std::unique_ptr<uint8_t, decltype(&free)> pending_city_bitmap(nullptr, free);
+    std::unique_ptr<uint8_t, decltype(&free)> previous_city_bitmap(nullptr, free);
+    bool clear_city_bitmap = false;
     if (!order || has_rule) {
         if (is_weather_id) {
-            WeatherOptions w;
+            WeatherOptions w = previous_weather;
             w.enabled = cJSON_IsTrue(field(body, "enabled"));
             w.minutes = field(body, "minutes")->valueint;
             w.hours = field(body, "hours")->valueint;
@@ -413,6 +465,40 @@ esp_err_t save_rule(cJSON *body)
             double latitude = 0.0, longitude = 0.0;
             const CoordinateInput coords = parse_coordinates(body, latitude, longitude);
             if (coords == CoordinateInput::invalid) return ESP_ERR_INVALID_ARG;
+
+            char province[kWeatherPlaceTextBytes] = {};
+            char city[kWeatherPlaceTextBytes] = {};
+            char name[kWeatherPlaceTextBytes] = {};
+            bool province_given = false;
+            bool city_given = false;
+            bool name_given = false;
+            if (!parse_weather_text(body, "province", province, sizeof(province), province_given) ||
+                !parse_weather_text(body, "city", city, sizeof(city), city_given) ||
+                !parse_weather_text(body, "name", name, sizeof(name), name_given)) {
+                return ESP_ERR_INVALID_ARG;
+            }
+
+            bool bitmap_given = false;
+            uint32_t bitmap_crc = 0;
+            const cJSON *bitmap_field = field(body, "city_bitmap");
+            if (bitmap_field != nullptr && !cJSON_IsNull(bitmap_field)) {
+                bitmap_given = true;
+                if (!cJSON_IsString(bitmap_field) || bitmap_field->valuestring == nullptr) {
+                    return ESP_ERR_INVALID_ARG;
+                }
+                if (bitmap_field->valuestring[0] != '\0') {
+                    pending_city_bitmap.reset(static_cast<uint8_t *>(heap_caps_malloc(
+                        kWeatherCityBitmapBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
+                    if (!pending_city_bitmap) return ESP_ERR_NO_MEM;
+                    if (!weather_city_bitmap_decode(bitmap_field->valuestring,
+                                                    pending_city_bitmap.get(),
+                                                    kWeatherCityBitmapBytes, bitmap_crc)) {
+                        pending_city_bitmap.reset();
+                        return ESP_ERR_INVALID_ARG;
+                    }
+                }
+            }
+
             if (location_flag != nullptr && cJSON_IsFalse(location_flag)) {
                 w.location_configured = false;
             } else if (coords == CoordinateInput::provided) {
@@ -435,6 +521,35 @@ esp_err_t save_rule(cJSON *body)
                 w.latitude = 0.0;
                 w.longitude = 0.0;
             }
+
+            if (!w.location_configured) {
+                w.province[0] = '\0';
+                w.city[0] = '\0';
+                w.name[0] = '\0';
+                w.city_bitmap_crc = 0;
+            } else {
+                const bool coordinates_changed =
+                    !previous_weather.location_configured ||
+                    std::fabs(w.latitude - previous_weather.latitude) > 1e-9 ||
+                    std::fabs(w.longitude - previous_weather.longitude) > 1e-9;
+                if (coordinates_changed) {
+                    w.province[0] = '\0';
+                    w.city[0] = '\0';
+                    w.name[0] = '\0';
+                    w.city_bitmap_crc = 0;
+                }
+                if (province_given) snprintf(w.province, sizeof(w.province), "%s", province);
+                if (city_given) snprintf(w.city, sizeof(w.city), "%s", city);
+                if (name_given) snprintf(w.name, sizeof(w.name), "%s", name);
+                if (bitmap_given) {
+                    w.city_bitmap_crc = bitmap_crc;
+                } else if ((city_given && strcmp(w.city, previous_weather.city) != 0) ||
+                           (coordinates_changed && !city_given)) {
+                    w.city_bitmap_crc = 0;
+                }
+            }
+            if (!w.location_configured) pending_city_bitmap.reset();
+            clear_city_bitmap = w.city_bitmap_crc == 0 && previous_weather.city_bitmap_crc != 0;
             if (weather_snapshot_options_changed(previous_weather, w) && !weather_invalidate_snapshot()) {
                 return ESP_FAIL;
             }
@@ -466,7 +581,35 @@ esp_err_t save_rule(cJSON *body)
 
     std::unique_ptr<char, decltype(&cJSON_free)> data(cJSON_PrintUnformatted(next.get()), cJSON_free);
     if (!data || strlen(data.get()) > kLimit) return ESP_ERR_NO_MEM;
-    if (board_sd_save_system("playlist.json", data.get(), strlen(data.get())) != ESP_OK) return ESP_FAIL;
+    if (pending_city_bitmap) {
+        if (previous_weather.city_bitmap_crc != 0) {
+            previous_city_bitmap.reset(static_cast<uint8_t *>(heap_caps_malloc(
+                kWeatherCityBitmapBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
+            if (previous_city_bitmap &&
+                (board_sd_read_system("weather.city", previous_city_bitmap.get(),
+                                      kWeatherCityBitmapBytes) != kWeatherCityBitmapBytes ||
+                 weather_city_bitmap_crc(previous_city_bitmap.get(), kWeatherCityBitmapBytes) !=
+                     previous_weather.city_bitmap_crc)) {
+                previous_city_bitmap.reset();
+            }
+        }
+        if (board_sd_save_system("weather.city", pending_city_bitmap.get(),
+                                 kWeatherCityBitmapBytes) != ESP_OK) {
+            return ESP_FAIL;
+        }
+    }
+    if (board_sd_save_system("playlist.json", data.get(), strlen(data.get())) != ESP_OK) {
+        if (pending_city_bitmap) {
+            if (previous_city_bitmap) {
+                (void)board_sd_save_system("weather.city", previous_city_bitmap.get(),
+                                           kWeatherCityBitmapBytes);
+            } else {
+                (void)board_sd_remove_system("weather.city");
+            }
+        }
+        return ESP_FAIL;
+    }
+    if (clear_city_bitmap) (void)board_sd_remove_system("weather.city");
     config.swap(next);
     if (current[0] && !component_visible_locked(current)) {
         current[0] = '\0';
@@ -517,43 +660,63 @@ esp_err_t handle_playlist(httpd_req_t *request)
         input.reset(cJSON_ParseWithOpts(data.get(), nullptr, true));
         if (!input) return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "无效 JSON");
     }
-    char reply[768];
+    std::unique_ptr<char, decltype(&cJSON_free)> reply(nullptr, cJSON_free);
     esp_err_t result = ESP_OK;
     {
         std::lock_guard lock(config_lock);
         if (input) {
             result = save_rule(input.get());
         }
-        const auto w = weather_options_locked();
-        const bool location_configured = weather_location_valid(w);
-        const bool credential_configured = weather_configured();
-        const bool configured = location_configured && credential_configured;
-        if (location_configured) {
-            snprintf(reply, sizeof(reply),
-                     "{\"enabled\":%s,\"minutes\":%d,\"weather\":{\"enabled\":%s,\"minutes\":%d,"
-                     "\"hours\":%d,\"latitude\":%.2f,\"longitude\":%.2f,\"location_configured\":true,"
-                     "\"credential_configured\":%s,\"configured\":%s,\"busy\":%s,\"status\":\"%s\"}}",
-                     cJSON_IsTrue(field(config.get(), "enabled")) ? "true" : "false",
-                     field(config.get(), "minutes")->valueint, w.enabled ? "true" : "false",
-                     w.minutes, w.hours, w.latitude, w.longitude,
-                     credential_configured ? "true" : "false", configured ? "true" : "false",
-                     weather_busy() ? "true" : "false", weather_status());
-        } else {
-            snprintf(reply, sizeof(reply),
-                     "{\"enabled\":%s,\"minutes\":%d,\"weather\":{\"enabled\":%s,\"minutes\":%d,"
-                     "\"hours\":%d,\"latitude\":null,\"longitude\":null,\"location_configured\":false,"
-                     "\"credential_configured\":%s,\"configured\":false,\"busy\":%s,\"status\":\"%s\"}}",
-                     cJSON_IsTrue(field(config.get(), "enabled")) ? "true" : "false",
-                     field(config.get(), "minutes")->valueint, w.enabled ? "true" : "false",
-                     w.minutes, w.hours, credential_configured ? "true" : "false",
-                     weather_busy() ? "true" : "false", weather_status());
+        if (result == ESP_OK) {
+            const auto w = weather_options_locked();
+            const bool location_configured = weather_location_valid(w);
+            const bool credential_configured = weather_configured();
+            const bool configured = location_configured && credential_configured;
+            Json body(cJSON_CreateObject(), cJSON_Delete);
+            cJSON *weather = body ? cJSON_AddObjectToObject(body.get(), "weather") : nullptr;
+            bool serialized = body && weather &&
+                              cJSON_AddBoolToObject(body.get(), "enabled",
+                                                    cJSON_IsTrue(field(config.get(), "enabled"))) &&
+                              cJSON_AddNumberToObject(body.get(), "minutes",
+                                                      field(config.get(), "minutes")->valueint) &&
+                              cJSON_AddBoolToObject(weather, "enabled", w.enabled) &&
+                              cJSON_AddNumberToObject(weather, "minutes", w.minutes) &&
+                              cJSON_AddNumberToObject(weather, "hours", w.hours) &&
+                              cJSON_AddBoolToObject(weather, "location_configured", location_configured);
+            if (serialized && location_configured) {
+                serialized =
+                    cJSON_AddNumberToObject(weather, "latitude", w.latitude) &&
+                    cJSON_AddNumberToObject(weather, "longitude", w.longitude) &&
+                    cJSON_AddStringToObject(weather, "province", w.province) &&
+                    cJSON_AddStringToObject(weather, "city", w.city) &&
+                    cJSON_AddStringToObject(weather, "name", w.name);
+            } else if (serialized) {
+                serialized =
+                    cJSON_AddNullToObject(weather, "latitude") &&
+                    cJSON_AddNullToObject(weather, "longitude") &&
+                    cJSON_AddStringToObject(weather, "province", "") &&
+                    cJSON_AddStringToObject(weather, "city", "") &&
+                    cJSON_AddStringToObject(weather, "name", "");
+            }
+            serialized = serialized &&
+                         cJSON_AddBoolToObject(weather, "credential_configured", credential_configured) &&
+                         cJSON_AddBoolToObject(weather, "configured", configured) &&
+                         cJSON_AddBoolToObject(weather, "busy", weather_busy()) &&
+                         cJSON_AddStringToObject(weather, "status", weather_status());
+            if (!serialized) {
+                result = ESP_ERR_NO_MEM;
+            } else {
+                reply.reset(cJSON_PrintUnformatted(body.get()));
+                if (!reply) result = ESP_ERR_NO_MEM;
+            }
         }
     }
     if (result == ESP_ERR_INVALID_ARG) return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "照片、排序或轮播时长无效");
     if (result != ESP_OK) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "无法保存轮播，请检查 SD 卡空间");
+    if (!reply) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "轮播状态编码失败");
     httpd_resp_set_type(request, "application/json");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
-    return httpd_resp_sendstr(request, reply);
+    return httpd_resp_send(request, reply.get(), static_cast<int>(strlen(reply.get())));
 }
 
 /** @brief POST 投递刷新 weather.bin，GET 返回根目录最新的天气 EPD1 快照。 */
@@ -699,7 +862,9 @@ bool saved_widget_registry_version(const cJSON *root)
 
 bool legacy_default_location(double latitude, double longitude)
 {
-    return std::fabs(latitude - 39.12) <= 1e-9 && std::fabs(longitude - 117.20) <= 1e-9;
+    return std::fabs(latitude - 39.12) <= 1e-9 &&
+           (std::fabs(longitude - 117.20) <= 1e-9 ||
+            std::fabs(longitude - 117.16) <= 1e-9);
 }
 
 bool normalize_weather_config(cJSON *root)
@@ -740,11 +905,40 @@ bool normalize_weather_config(cJSON *root)
             set_bool(weather, "location_configured", true);
             changed = true;
         }
+        for (const char *key : {"province", "city", "name"}) {
+            const cJSON *value = field(weather, key);
+            if (value == nullptr) continue;
+            char normalized[kWeatherPlaceTextBytes] = {};
+            if (!cJSON_IsString(value) || value->valuestring == nullptr ||
+                !weather_place_text_copy(normalized, sizeof(normalized), value->valuestring) ||
+                normalized[0] == '\0') {
+                delete_all_keys(weather, key);
+                changed = true;
+            }
+        }
+        const cJSON *city_bitmap_crc = field(weather, "city_bitmap_crc");
+        if (city_bitmap_crc != nullptr) {
+            const bool valid_crc = cJSON_IsNumber(city_bitmap_crc) &&
+                                   std::isfinite(city_bitmap_crc->valuedouble) &&
+                                   city_bitmap_crc->valuedouble > 0.0 &&
+                                   city_bitmap_crc->valuedouble <= 4294967295.0 &&
+                                   city_bitmap_crc->valuedouble == std::floor(city_bitmap_crc->valuedouble);
+            if (!valid_crc) {
+                delete_all_keys(weather, "city_bitmap_crc");
+                changed = true;
+            }
+        }
     } else {
         if (latitude != nullptr || longitude != nullptr) {
             delete_all_keys(weather, "latitude");
             delete_all_keys(weather, "longitude");
             changed = true;
+        }
+        for (const char *key : {"province", "city", "name", "city_bitmap_crc"}) {
+            if (field(weather, key) != nullptr) {
+                delete_all_keys(weather, key);
+                changed = true;
+            }
         }
         if (!cJSON_IsFalse(flag)) {
             set_bool(weather, "location_configured", false);

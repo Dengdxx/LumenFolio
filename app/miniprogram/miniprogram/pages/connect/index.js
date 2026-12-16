@@ -2,6 +2,7 @@ const { FrameSession, rememberAddress, rememberedAddress } = require("../../fram
 const { watchFrames } = require("../../frame/link")
 const workspace = require("../../frame/workspace")
 const { wifiSummary, wifiBrief, wifiFailure, validationError, pollWifi } = require("../../frame/wifi")
+const { userMessage } = require("../../frame/errors")
 
 /** 连续建连失败达到该次数后停止自动重连，等待用户主动重试。 */
 const CONNECT_FAILURE_LIMIT = 3
@@ -165,7 +166,7 @@ Page({
       this.setData({ step: "", keyboardBottom: 0 })
       wx.switchTab({ url: "/pages/compose/index" })
     } catch (error) {
-      this.setData({ error: error.message || "没有连上相框" })
+      this.setData({ error: userMessage(error, "没有连上相框，请检查网络后重试。") })
     } finally {
       // 旧的一轮结束时不能把新一轮的 busy 清掉。
       if (!this.hidden && pick === this.pick) this.setData({ busy: false })
@@ -201,7 +202,7 @@ Page({
     } catch (error) {
       if (session !== workspace.current()) return null
       console.log("[wifi] status failed", error.message || error)
-      const message = error.message || "读取相框 Wi-Fi 失败"
+      const message = userMessage(error, "读取相框 Wi-Fi 失败，请检查连接后重试。")
       const brief = message.includes("暂不支持") ? "固件暂不支持" : "读取失败"
       this.setData({
         wifi: null,
@@ -289,7 +290,9 @@ Page({
         wifiError: wifiFailure(status || lastStatus, { timedOut: !status }),
       })
     } catch (error) {
-      if (token === this.wifiToken) this.setData({ wifiError: error.message || "保存 Wi-Fi 失败" })
+      if (token === this.wifiToken) {
+        this.setData({ wifiError: userMessage(error, "保存 Wi-Fi 失败，请检查相框连接后重试。") })
+      }
     } finally {
       if (token === this.wifiToken) this.setData({ wifiBusy: false })
     }
@@ -416,5 +419,5 @@ function bluetoothError(error) {
   if (message.includes("auth deny") || message.includes("authorize")) return "请允许使用蓝牙后再查找相框"
   if (message.includes("location")) return "请打开定位后再查找相框"
   if (error.errCode === 10001 || message.includes("not available")) return "请先打开手机蓝牙"
-  return message || "没有找到相框"
+  return userMessage(error, "没有找到相框，请确认蓝牙已开启后重试。")
 }

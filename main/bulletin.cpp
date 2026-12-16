@@ -86,6 +86,17 @@ struct Canvas {
     {
         text(x - text(0, 0, str, size, ink, false) / 2, y, str, size, ink);
     }
+    void bitmap(int x, int y, const CityLabelBitmap &label, Ink ink = Black)
+    {
+        if (label.pixels == nullptr || label.width <= 0 || label.height <= 0) return;
+        const int row_bytes = (label.width + 7) / 8;
+        for (int row = 0; row < label.height; ++row) {
+            for (int col = 0; col < label.width; ++col) {
+                const uint8_t byte = label.pixels[row * row_bytes + col / 8];
+                if (byte & (0x80 >> (col % 8))) dot(x + col, y + row, ink);
+            }
+        }
+    }
     void round_rect(int x, int y, int w, int h, int r, Ink ink)
     {
         rect(x + r, y, w - 2 * r, h, ink);
@@ -162,10 +173,16 @@ void draw_storage_notice(uint8_t *pixels, bool mounted)
     c.center(600, 970, mounted ? "Add a photo in LumenFolio" : "Reinsert the card and restart", 46, Blue);
 }
 
-void draw_bulletin(uint8_t *pixels, const Bulletin &b, const uint8_t *font)
+void draw_bulletin(uint8_t *pixels, const Bulletin &b, const uint8_t *font,
+                   const CityLabelBitmap *city_label)
 {
     memset(pixels, 0x11, 960000);
     Canvas c{pixels, font};
+    // 内置点阵字库在 35px 时的实心高度为 29px，与 30px 城市位图一致。
+    constexpr int kFooterTextSize = 35;
+    constexpr int kFooterSourceY = 1531;
+    constexpr int kFooterRight = 1144;
+    constexpr int kCityBitmapRightPadding = 6;
     char s[128];
     c.qweather_logo(90, 78);
     c.text(146, 44, "天气播报", 68, Black);
@@ -240,12 +257,8 @@ void draw_bulletin(uint8_t *pixels, const Bulletin &b, const uint8_t *font)
     snprintf(s, sizeof(s), "%d° / %d°", b.tomorrowLow, b.tomorrowHigh);
     c.center(919, 1371, s, c.text(0, 0, s, 80, Black, false) > 456 ? 66 : 80, Black);
     const char *src = "数据来源：和风天气";
-    snprintf(s, sizeof(s), "天气位置：%.2f, %.2f", b.latitude, b.longitude);
-    int footer_size = 26;
-    if (c.text(0, 0, src, footer_size, Black, false) + c.text(0, 0, s, footer_size, Black, false) + 24 > 1088) {
-        footer_size = 24;
+    c.text(56, kFooterSourceY, src, kFooterTextSize, Black);
+    if (city_label != nullptr && city_label->pixels != nullptr) {
+        c.bitmap(kFooterRight + kCityBitmapRightPadding - city_label->width, 1528, *city_label, Black);
     }
-    c.text(56, 1534, src, footer_size, Black);
-    const int loc_w = c.text(0, 0, s, footer_size, Black, false);
-    c.text(1144 - loc_w, 1534, s, footer_size, Black);
 }

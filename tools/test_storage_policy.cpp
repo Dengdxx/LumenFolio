@@ -165,7 +165,7 @@ void test_playlist_reset_json()
 {
     using namespace lumenfolio::storage;
     const char *input =
-        R"({"enabled":true,"minutes":15,"order":["old.bin","weather.bin"],"photos":{"old.bin":{"enabled":false,"minutes":5}},"weather":{"enabled":true,"minutes":90,"hours":24,"latitude":10.5,"longitude":20.25,"extra":"kept"},"custom":{"value":7}})";
+        R"({"enabled":true,"minutes":15,"order":["old.bin","weather.bin"],"photos":{"old.bin":{"enabled":false,"minutes":5}},"weather":{"enabled":true,"minutes":90,"hours":24,"latitude":10.5,"longitude":20.25,"province":"江苏省","city":"苏州市","name":"姑苏区","city_bitmap_crc":12345,"extra":"kept"},"custom":{"value":7}})";
     size_t length = 0;
     char *output = build_playlist_reset_json(input, std::strlen(input), length);
     check(output != nullptr && length == std::strlen(output), "reset JSON built");
@@ -191,9 +191,16 @@ void test_playlist_reset_json()
     const cJSON *lon = weather ? cJSON_GetObjectItemCaseSensitive(weather, "longitude") : nullptr;
     const cJSON *location_configured =
         weather ? cJSON_GetObjectItemCaseSensitive(weather, "location_configured") : nullptr;
+    const cJSON *province = weather ? cJSON_GetObjectItemCaseSensitive(weather, "province") : nullptr;
+    const cJSON *city = weather ? cJSON_GetObjectItemCaseSensitive(weather, "city") : nullptr;
+    const cJSON *place_name = weather ? cJSON_GetObjectItemCaseSensitive(weather, "name") : nullptr;
+    const cJSON *bitmap_crc =
+        weather ? cJSON_GetObjectItemCaseSensitive(weather, "city_bitmap_crc") : nullptr;
     check(cJSON_IsNumber(weather_minutes) && weather_minutes->valueint == 30, "weather default duration");
     check(cJSON_IsNumber(weather_hours) && weather_hours->valueint == 12, "weather default hours");
     check(lat == nullptr && lon == nullptr, "weather coordinates cleared on reset");
+    check(province == nullptr && city == nullptr && place_name == nullptr && bitmap_crc == nullptr,
+          "weather city display fields and label reference cleared on reset");
     check(cJSON_IsFalse(location_configured), "weather location explicitly unconfigured");
     check(cJSON_IsString(extra) && std::strcmp(extra->valuestring, "kept") == 0,
           "unknown weather extension preserved");
@@ -305,6 +312,21 @@ void test_template_payloads_and_weather_policy()
     check(weather_snapshot_options_changed(explicit_default, changed),
           "coordinate change invalidates snapshot");
 
+    WeatherOptions with_city = explicit_default;
+    weather_place_text_copy(with_city.province, sizeof(with_city.province), "江苏省");
+    weather_place_text_copy(with_city.city, sizeof(with_city.city), "苏州市");
+    with_city.city_bitmap_crc = 2468;
+    check(weather_cache_matches(with_city, 39.12, 117.20, 12, "苏州市", 2468),
+          "matching city label accepted for cache");
+    check(!weather_cache_matches(with_city, 39.12, 117.20, 12, "北京市", 2468),
+          "cache from another city name rejected");
+    check(!weather_cache_matches(with_city, 39.12, 117.20, 12, "苏州市", 1357),
+          "cache from another city label bitmap rejected");
+    WeatherOptions relabeled = with_city;
+    relabeled.city_bitmap_crc = 1357;
+    check(weather_snapshot_options_changed(with_city, relabeled),
+          "city label bitmap change invalidates snapshot");
+
     auto weather = minimal_frame(nullptr, 0);
     std::vector<uint8_t> output(kBlankComponentMaxBytes);
     size_t output_size = 0;
@@ -377,6 +399,39 @@ void test_template_payloads_and_weather_policy()
     check(header_cleared, "countdown personal header bitmaps cleared");
 }
 
+void test_weather_city_label_and_text()
+{
+    char text[kWeatherPlaceTextBytes] = {};
+    check(weather_place_text_copy(text, sizeof(text), "  苏州市  ") &&
+              std::strcmp(text, "苏州市") == 0,
+          "Chinese city text trims ASCII spaces");
+    check(!weather_place_text_copy(text, sizeof(text), "苏州\n市"),
+          "control character in city text rejected");
+    check(!weather_place_text_copy(text, sizeof(text), "\xff"),
+          "invalid UTF-8 city text rejected");
+    check(!weather_place_text_copy(text, sizeof(text),
+                                   "一个超过四十七字节的非常非常非常非常非常非常非常非常长的城市名称"),
+          "oversized city text rejected");
+
+    std::string hex(kWeatherCityBitmapHexBytes, 'a');
+    for (size_t index = 1; index < hex.size(); index += 2) hex[index] = '5';
+    std::vector<uint8_t> bitmap(kWeatherCityBitmapBytes, 0);
+    uint32_t crc = 0;
+    check(weather_city_bitmap_decode(hex.c_str(), bitmap.data(), bitmap.size(), crc),
+          "city label bitmap decoded");
+    check(crc != 0 && crc == weather_city_bitmap_crc(bitmap.data(), bitmap.size()),
+          "city label checksum matches decoded pixels");
+    check(bitmap[0] == 0xa5 && bitmap[bitmap.size() - 1] == 0xa5,
+          "city label packs high bit on the left");
+    hex[17] = 'z';
+    check(!weather_city_bitmap_decode(hex.c_str(), bitmap.data(), bitmap.size(), crc),
+          "invalid hex in city label rejected");
+    hex[17] = 'a';
+    hex.pop_back();
+    check(!weather_city_bitmap_decode(hex.c_str(), bitmap.data(), bitmap.size(), crc),
+          "truncated city label rejected");
+}
+
 }  // namespace
 
 int main()
@@ -387,6 +442,7 @@ int main()
     test_widget_tail();
     test_playlist_reset_json();
     test_template_payloads_and_weather_policy();
+    test_weather_city_label_and_text();
     if (failures != 0) {
         std::fprintf(stderr, "%d storage policy test(s) failed\n", failures);
         return 1;

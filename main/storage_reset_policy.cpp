@@ -165,6 +165,10 @@ char *build_playlist_reset_json(const char *existing, size_t existing_size, size
          replace_bool(weather, "location_configured", false);
     delete_all(weather, "latitude");
     delete_all(weather, "longitude");
+    delete_all(weather, "province");
+    delete_all(weather, "city");
+    delete_all(weather, "name");
+    delete_all(weather, "city_bitmap_crc");
     if (!ok) {
         cJSON_Delete(root);
         return nullptr;

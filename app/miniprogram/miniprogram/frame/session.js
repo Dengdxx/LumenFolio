@@ -4,6 +4,7 @@ const { formatStatus, formatUsage, frameFileName, identityFromBluetooth, inspect
 const { stripThumbTrailer } = require("./dither")
 const { decodeText } = require("./http")
 const { FrameLink, textBytes } = require("./link")
+const weatherService = require("./weather")
 
 const STORAGE = "lumenfolio-frame"
 
@@ -452,6 +453,16 @@ class FrameSession {
   async refreshWeather() {
     const response = await this.link.request("POST", "/weather")
     if (response.status !== 202) throw fail(response.status, response.body, "天气更新请求失败")
+  }
+
+  /** 由公开地理编码接口按坐标查询中文城市，不读取也不发送天气凭据。 */
+  async lookupWeatherPlace(latitude, longitude) {
+    return weatherService.lookupPlace(latitude, longitude)
+  }
+
+  /** 由公开地理编码接口按城市名称查询候选；搜索本身不写入设备。 */
+  async searchWeatherCity(city) {
+    return weatherService.searchCity(city)
   }
 
   async storage() {

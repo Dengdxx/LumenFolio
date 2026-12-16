@@ -2,6 +2,7 @@ const { durationLabel, chooseDuration } = require("../../frame/duration")
 const { bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
 const { normalizeFrameName } = require("../../frame/protocol")
+const { userMessage } = require("../../frame/errors")
 
 const MAX_THUMB_CACHE = 48
 
@@ -476,7 +477,10 @@ Page({
       await session.playlist({ order: next.map((item) => item.id) })
       wx.showToast({ title: "播放顺序已更新", icon: "none" })
     } catch (error) {
-      this.setData({ pictures: previous, error: error.message || "保存播放顺序失败" })
+      this.setData({
+        pictures: previous,
+        error: userMessage(error, "保存播放顺序失败，请检查相框连接后重试。"),
+      })
     } finally {
       this.setData({ orderBusy: false })
     }
@@ -514,7 +518,7 @@ Page({
     } catch (error) {
       if (this.loadingSession !== session || this.refreshPending !== refreshKey) return
       this.listFailed = true
-      this.setData({ error: error.message })
+      this.setData({ error: userMessage(error, "读取图库失败，请检查相框连接后重试。") })
     } finally {
       if (this.loadingSession === session && this.refreshPending === refreshKey) {
         this.loadingSession = null
@@ -566,7 +570,7 @@ Page({
       const storage = force ? await session.refreshStorage() : await session.storage()
       if (session === workspace.current()) this.setData({ sd: storage.sd })
     } catch (error) {
-      this.setData({ error: error.message })
+      this.setData({ error: userMessage(error, "读取相框容量失败，请检查连接后重试。") })
     }
   },
 
@@ -579,7 +583,7 @@ Page({
       const source = this.data.source
       this.setData({ pictures: this.data.pictures.concat(page.pictures.map((picture) => present(picture, source))), next: page.next })
     } catch (error) {
-      this.setData({ error: error.message })
+      this.setData({ error: userMessage(error, "加载更多图片失败，请检查相框连接后重试。") })
     } finally {
       this.setData({ busy: false })
       this.prefetchThumbs()
@@ -620,7 +624,13 @@ Page({
       this.thumbPath = path
       this.setData({ preview: path, previewLoading: false })
     } catch (error) {
-      if (current()) this.setData({ preview: "", previewLoading: false, previewError: error.message || "预览加载失败" })
+      if (current()) {
+        this.setData({
+          preview: "",
+          previewLoading: false,
+          previewError: userMessage(error, "预览加载失败，请检查相框连接后重试。"),
+        })
+      }
     } finally {
       if (current()) this.prefetchThumbs()
     }
@@ -664,7 +674,11 @@ Page({
         }
       } catch (error) {
         if (this.previewRequest === request) {
-          this.setData({ preview: "", previewLoading: false, previewError: error.message || "预览加载失败" })
+          this.setData({
+            preview: "",
+            previewLoading: false,
+            previewError: userMessage(error, "预览加载失败，请检查相框连接后重试。"),
+          })
         }
       } finally {
         if (this.previewRequest === request) this.prefetchThumbs()
@@ -755,7 +769,9 @@ Page({
       wx.showToast({ title: "已重命名", icon: "none" })
       this.prefetchThumbs()
     } catch (error) {
-      if (this.previewRequest === request) this.setData({ error: error.message || "重命名失败" })
+      if (this.previewRequest === request) {
+        this.setData({ error: userMessage(error, "重命名失败，请检查名称和相框连接后重试。") })
+      }
     } finally {
       if (this.previewRequest === request) this.setData({ busy: false, orderBusy: false, renameBusy: false })
     }
@@ -774,7 +790,10 @@ Page({
       const selected = pictures.find((item) => item.id === this.data.selected)
       this.setData({ pictures, rule: selected ? selected.rule : null })
     } catch (error) {
-      this.setData({ error: error.message, rule: this.data.rule })
+      this.setData({
+        error: userMessage(error, "保存轮播规则失败，请检查相框连接后重试。"),
+        rule: this.data.rule,
+      })
     } finally {
       this.savingRule = false
       this.setData({ busy: false })
@@ -789,7 +808,7 @@ Page({
       await session.display(this.data.source, this.data.selected)
       wx.showToast({ title: "已安排刷新", icon: "none" })
     } catch (error) {
-      this.setData({ error: error.message })
+      this.setData({ error: userMessage(error, "安排显示失败，请检查相框连接后重试。") })
     } finally {
       this.setData({ busy: false })
       this.prefetchThumbs()
@@ -830,7 +849,7 @@ Page({
       this.setData({ selected: "", preview: "", previewLoading: false })
       await this.refresh()
     } catch (error) {
-      this.setData({ error: error.message, busy: false })
+      this.setData({ error: userMessage(error, "删除图片失败，请检查相框连接后重试。"), busy: false })
     }
   },
 })

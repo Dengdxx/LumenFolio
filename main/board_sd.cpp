@@ -60,14 +60,18 @@ constexpr size_t kResetLogNames = 8;
 struct ResetCacheFile {
     const char *path;
     const char *backup_name;
+    bool transient_cache;
 };
 
 constexpr ResetCacheFile kResetCacheFiles[] = {
-    {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.cache", "weather.cache"},
-    {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.cache.tmp", "weather.cache.tmp"},
-    {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.cache.bak", "weather.cache.bak"},
-    {BOARD_SD_MOUNT_POINT "/LumenFolio-weather.tmp", "LumenFolio-weather.tmp"},
-    {BOARD_SD_MOUNT_POINT "/LumenFolio-weather.bak", "LumenFolio-weather.bak"},
+    {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.cache", "weather.cache", true},
+    {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.cache.tmp", "weather.cache.tmp", true},
+    {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.cache.bak", "weather.cache.bak", true},
+    {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.city", "weather.city", false},
+    {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.city.tmp", "weather.city.tmp", false},
+    {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.city.bak", "weather.city.bak", false},
+    {BOARD_SD_MOUNT_POINT "/LumenFolio-weather.tmp", "LumenFolio-weather.tmp", true},
+    {BOARD_SD_MOUNT_POINT "/LumenFolio-weather.bak", "LumenFolio-weather.bak", true},
 };
 
 int make_directory(const char *path)
@@ -1026,6 +1030,7 @@ esp_err_t remove_weather_cache_locked()
 {
     esp_err_t err = ESP_OK;
     for (const auto &entry : kResetCacheFiles) {
+        if (!entry.transient_cache) continue;
         if (unlink(entry.path) != 0 && errno != ENOENT) err = ESP_FAIL;
     }
     return err;

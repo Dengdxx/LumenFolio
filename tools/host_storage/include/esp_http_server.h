@@ -21,6 +21,7 @@ typedef struct httpd_req {
     size_t host_body_size;
     size_t host_body_offset;
     int host_trusted_ble;
+    const char *host_query;
 } httpd_req_t;
 
 typedef esp_err_t (*httpd_uri_handler_t)(httpd_req_t *request);
@@ -47,6 +48,8 @@ typedef enum {
 
 int httpd_req_get_hdr_value_len(httpd_req_t *request, const char *field);
 int httpd_req_recv(httpd_req_t *request, char *buffer, size_t length);
+esp_err_t httpd_req_get_url_query_str(httpd_req_t *request, char *buffer, size_t length);
+esp_err_t httpd_query_key_value(const char *query, const char *key, char *value, size_t length);
 esp_err_t httpd_resp_set_status(httpd_req_t *request, const char *status);
 esp_err_t httpd_resp_set_type(httpd_req_t *request, const char *type);
 esp_err_t httpd_resp_set_hdr(httpd_req_t *request, const char *field, const char *value);

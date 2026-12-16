@@ -485,6 +485,37 @@ esp_err_t httpd_resp_send_err(httpd_req_t *request, httpd_err_code_t error, cons
     return ESP_OK;
 }
 
+esp_err_t httpd_req_get_url_query_str(httpd_req_t *request, char *buffer, size_t length)
+{
+    if (request == nullptr || buffer == nullptr || length == 0 || request->host_query == nullptr) {
+        return ESP_FAIL;
+    }
+    if (strlen(request->host_query) >= length) return ESP_ERR_INVALID_SIZE;
+    strcpy(buffer, request->host_query);
+    return ESP_OK;
+}
+
+esp_err_t httpd_query_key_value(const char *query, const char *key, char *value, size_t length)
+{
+    if (query == nullptr || key == nullptr || value == nullptr || length == 0) return ESP_ERR_INVALID_ARG;
+    const size_t key_length = strlen(key);
+    const char *item = query;
+    while (item != nullptr && *item != '\0') {
+        const char *end = strchr(item, '&');
+        const size_t span = end != nullptr ? static_cast<size_t>(end - item) : strlen(item);
+        if (span > key_length && strncmp(item, key, key_length) == 0 && item[key_length] == '=') {
+            const size_t value_length = span - key_length - 1;
+            if (value_length >= length) return ESP_ERR_INVALID_SIZE;
+            memcpy(value, item + key_length + 1, value_length);
+            value[value_length] = '\0';
+            return ESP_OK;
+        }
+        if (end == nullptr) break;
+        item = end + 1;
+    }
+    return ESP_ERR_NOT_FOUND;
+}
+
 int gpio_get_level(gpio_num_t pin)
 {
     if (pin == GPIO_NUM_4) return g_host_sd_present ? 0 : 1;

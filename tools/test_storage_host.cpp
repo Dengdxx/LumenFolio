@@ -809,8 +809,14 @@ void seed_reset_settings_and_files()
     write_bytes(test_path("notes.txt"), std::vector<uint8_t>{'h', 'i'});
     write_bytes(test_path("LumenFolio-rename-0.tmp"), std::vector<uint8_t>{'K', 'E', 'E', 'P'});
     write_bytes(test_path("LumenFolio/weather.cache"), std::vector<uint8_t>{1, 2, 3, 4});
+    std::vector<uint8_t> city_label(kWeatherCityBitmapBytes, 0x5a);
+    write_bytes(test_path("LumenFolio/weather.city"), city_label);
+    const uint32_t city_label_crc = weather_city_bitmap_crc(city_label.data(), city_label.size());
+    const std::string playlist =
+        R"({"enabled":true,"minutes":15,"order":["照片.bin","weather.bin"],"photos":{"照片.bin":{"enabled":false,"minutes":5},"weather.bin":{"enabled":true,"minutes":15}},"weather":{"enabled":true,"minutes":45,"hours":24,"latitude":10.5,"longitude":20.25,"province":"江苏省","city":"苏州市","name":"姑苏区","city_bitmap_crc":)" +
+        std::to_string(city_label_crc) + R"(,"extra":"kept"},"custom":{"value":7}})";
     write_playlist(
-        R"({"enabled":true,"minutes":15,"order":["照片.bin","weather.bin"],"photos":{"照片.bin":{"enabled":false,"minutes":5},"weather.bin":{"enabled":true,"minutes":15}},"weather":{"enabled":true,"minutes":45,"hours":24,"latitude":10.5,"longitude":20.25,"extra":"kept"},"custom":{"value":7}})");
+        playlist);
 
     hostNvsPutStr("wifi", "ssid", "user-net");
     hostNvsPutStr("wifi", "password", "user-password");
@@ -876,6 +882,11 @@ void verify_reset_playlist_defaults(bool expect_extensions = true)
     check(cJSON_GetObjectItemCaseSensitive(weather, "hours")->valueint == 12, "reset weather hours");
     check(cJSON_GetObjectItemCaseSensitive(weather, "latitude") == nullptr, "reset removes latitude");
     check(cJSON_GetObjectItemCaseSensitive(weather, "longitude") == nullptr, "reset removes longitude");
+    check(cJSON_GetObjectItemCaseSensitive(weather, "province") == nullptr &&
+              cJSON_GetObjectItemCaseSensitive(weather, "city") == nullptr &&
+              cJSON_GetObjectItemCaseSensitive(weather, "name") == nullptr &&
+              cJSON_GetObjectItemCaseSensitive(weather, "city_bitmap_crc") == nullptr,
+          "reset removes city display fields and bitmap reference");
     check(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(weather, "location_configured")),
           "reset weather location is unconfigured");
     if (expect_extensions) {
@@ -898,6 +909,11 @@ void verify_factory_rollback_state(const std::string &original_playlist)
           "failed reset removes empty staging directory");
     check(read_text(test_path("LumenFolio/playlist.json")) == original_playlist,
           "failed reset restores exact playlist bytes");
+    const auto city_label = read_bytes(test_path("LumenFolio/weather.city"));
+    check(city_label.size() == kWeatherCityBitmapBytes &&
+              std::all_of(city_label.begin(), city_label.end(),
+                          [](uint8_t byte) { return byte == 0x5a; }),
+          "failed reset restores the city label bitmap");
     check(has_exact_name(root_path, "weather.bin") && has_exact_name(root_path, "LF-calendar.bin") &&
               has_exact_name(root_path, "unknown.bin") && has_exact_name(root_path, "notes.txt"),
           "failed reset leaves components and unknown files untouched");
@@ -948,6 +964,30 @@ void test_blank_widget_visibility()
     check(playlist_frame_visible(name), "registered memo survives restart");
 }
 
+void test_weather_legacy_location_migration()
+{
+    Fixture fixture;
+    write_playlist(
+        R"({"enabled":true,"minutes":15,"photos":{"weather.bin":{"enabled":true,"minutes":15}},)"
+        R"("weather":{"enabled":true,"minutes":30,"hours":12,"latitude":39.12,"longitude":117.16}})");
+    load_playlist(true);
+    cJSON *root = parse_playlist();
+    const cJSON *weather = cJSON_GetObjectItemCaseSensitive(root, "weather");
+    check(cJSON_IsObject(weather), "legacy weather config remains an object");
+    check(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(weather, "location_configured")),
+          "legacy 117.16 default is not treated as a confirmed location");
+    check(cJSON_GetObjectItemCaseSensitive(weather, "latitude") == nullptr &&
+              cJSON_GetObjectItemCaseSensitive(weather, "longitude") == nullptr,
+          "legacy 117.16 default coordinates are removed");
+    check(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(weather, "enabled")),
+          "legacy default weather is disabled");
+    const cJSON *photos = cJSON_GetObjectItemCaseSensitive(root, "photos");
+    const cJSON *rule = photos ? cJSON_GetObjectItemCaseSensitive(photos, "weather.bin") : nullptr;
+    check(rule && cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(rule, "enabled")),
+          "legacy default weather rule is disabled");
+    cJSON_Delete(root);
+}
+
 void test_factory_reset_full_and_card_binding()
 {
     Fixture fixture;
@@ -969,6 +1009,7 @@ void test_factory_reset_full_and_card_binding()
               has_exact_name(root_path, "LumenFolio-rename-0.tmp"),
           "unknown files and similar temporary names preserved");
     check(!fs::exists(test_path("LumenFolio/weather.cache")), "weather cache cleared");
+    check(!fs::exists(test_path("LumenFolio/weather.city")), "weather city label cleared");
     const auto blank = read_bytes(test_path("weather.bin"));
     check(is_blank_epd1(blank.data(), blank.size()), "blank weather pixels");
     for (const char *name : {"LF-calendar.bin", "LF-memo-123.bin", "LF-countdown-abc.bin", "renamed-component.bin"}) {
@@ -1678,6 +1719,7 @@ int main(int argc, char **argv)
         {"rename_recovery_interruptions", test_rename_recovery_interruptions},
         {"rename_wrong_card_and_stale_display", test_rename_wrong_card_and_stale_display},
         {"blank_widget_visibility", test_blank_widget_visibility},
+        {"weather_legacy_location_migration", test_weather_legacy_location_migration},
         {"factory_reset_full_and_card_binding", test_factory_reset_full_and_card_binding},
         {"factory_reset_rollback_and_resume_interruptions", test_factory_reset_rollback_and_resume_interruptions},
         {"factory_reset_power_loss_resume", test_factory_reset_power_loss_resume},

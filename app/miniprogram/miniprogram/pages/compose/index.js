@@ -1,6 +1,7 @@
 const workspace = require("../../frame/workspace")
 const dither = require("../../frame/dither")
 const gesture = require("../../frame/gesture")
+const { userMessage } = require("../../frame/errors")
 
 const PANEL_WIDTH = dither.PANEL_WIDTH
 const PANEL_HEIGHT = dither.PANEL_HEIGHT
@@ -87,7 +88,7 @@ Page({
       if (session !== workspace.current()) return
       this.setData({ sdMounted: storage.sdMounted })
     } catch (error) {
-      this.setData({ error: error.message })
+      this.setData({ error: userMessage(error, "读取相框存储信息失败，请检查连接后重试。") })
     }
   },
 
@@ -258,7 +259,11 @@ Page({
       await this.paintPreview()
     } catch (error) {
       if (token !== this.token) return
-      this.setData({ previewing: false, previewMode: false, error: error.message || "六色预览没有完成" })
+      this.setData({
+        previewing: false,
+        previewMode: false,
+        error: userMessage(error, "六色预览生成失败，请重试。"),
+      })
       this.paint()
     }
   },
@@ -314,7 +319,11 @@ Page({
       if ((error && error.cancelled) || signal.aborted) {
         this.setData({ error: "", progress: "已取消上传", percent: -1 })
       } else {
-        this.setData({ error: error.message || "没有传到相框", progress: "", percent: -1 })
+        this.setData({
+          error: userMessage(error, "图片没有传到相框，请检查连接后重试。"),
+          progress: "",
+          percent: -1,
+        })
       }
     } finally {
       if (this.uploadSignal === signal) this.uploadSignal = null
@@ -406,7 +415,7 @@ Page({
       const width = Math.max(2, Math.round((canvas._displayWidth || 360) * 2))
       const height = Math.round(width * 4 / 3)
       return this.draw(canvas, width, height, false)
-    }).catch((error) => this.setData({ error: error.message }))
+    }).catch((error) => this.setData({ error: userMessage(error, "画面预览失败，请重新选择图片。") }))
   },
 
   async paintPreview() {
