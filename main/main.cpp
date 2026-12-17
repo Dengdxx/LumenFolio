@@ -129,7 +129,7 @@ namespace power = lumenfolio::power;
 std::atomic<power::Level> s_level{power::Level::normal};
 RTC_DATA_ATTR bool s_shutdown_latched;
 // 沿用 power/shut_scr 的 0、1 兼容旧版本。普通文件名同时是最后成功的轮播游标。
-enum Screen : int32_t { Normal = 0, Shutdown = 1, Refreshing = 2, ShuttingDown = 3, StorageNotice = 4, Diagnostic = 5 };
+enum Screen : int32_t { Normal = 0, Shutdown = 1, Refreshing = 2, ShuttingDown = 3, StorageNotice = 4, Diagnostic = 5, RefreshingFrame = 6 };
 using LastFrame = lumenfolio::storage::FrameReference;
 RTC_DATA_ATTR Screen s_screen;
 std::atomic<Screen> s_visible_screen{Normal};
@@ -285,18 +285,41 @@ void remember_frame(const char *name, int index)
     mark_screen(Normal);
 }
 
-/** @brief 挂卡并加载轮播设置后按名字重定位，旧下标只用于原件丢失后的后继选择。 */
-void resume_frame()
+/** @brief 校验文件引用，旧固件缺少待刷记录时返回空引用。 */
+LastFrame read_frame_reference(const char *key)
 {
     LastFrame loaded{};
     nvs_handle_t handle = 0;
     size_t size = sizeof(loaded);
     if (nvs_open("power", NVS_READONLY, &handle) == ESP_OK) {
-        const auto err = nvs_get_blob(handle, "frame_v1", &loaded, &size);
+        const auto err = nvs_get_blob(handle, key, &loaded, &size);
         nvs_close(handle);
         if (err != ESP_OK || size != sizeof(loaded) || loaded.name[sizeof(loaded.name) - 1] ||
             loaded.index > INT32_MAX || strpbrk(loaded.name, "/\\:")) loaded = {};
     }
+    return loaded;
+}
+
+/** @brief 先提交目标再发布刷新标记。只有 RefreshingFrame 能消费该记录，正常完成后旧目标自动失效。 */
+void begin_frame_refresh(const char *name)
+{
+    LastFrame pending{board_sd_serial(), 0, 0, {}};
+    strlcpy(pending.name, name, sizeof(pending.name));
+    nvs_handle_t handle = 0;
+    esp_err_t err = nvs_open("power", NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(handle, "pending_frame", &pending, sizeof(pending));
+        if (err == ESP_OK) err = nvs_commit(handle);
+        nvs_close(handle);
+    }
+    if (err != ESP_OK) ESP_LOGW(kTag, "无法保存待刷目标：%s", esp_err_to_name(err));
+    mark_screen(err == ESP_OK ? RefreshingFrame : Refreshing);
+}
+
+/** @brief 挂卡并加载轮播设置后按名字重定位，旧下标只用于原件丢失后的后继选择。 */
+void resume_frame()
+{
+    const LastFrame loaded = read_frame_reference("frame_v1");
     {
         std::lock_guard lock(s_frame_mutex);
         s_last_frame = loaded;
@@ -677,7 +700,7 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_onl
     }
     const esp_err_t err = board_sd_load_frame(path);
     if (err == ESP_OK) {
-        mark_screen(Refreshing);
+        begin_frame_refresh(sd_name);
         if (sent) *sent = true;
     }
     const bool shown = err == ESP_OK && present_back(is_weather ? "天气" : path, transfer_id);
@@ -1161,6 +1184,16 @@ restore_outcome restore_display()
         return {true, shown ? "factory-reset-ok" : "factory-reset-failed"};
     }
 
+    // 只重放本卡已有的画面。文件丢失或损坏时，沿用上次成功画面和后继选择。
+    if (s_screen == RefreshingFrame) {
+        const auto pending = read_frame_reference("pending_frame");
+        if (pending.name[0] && pending.card == board_sd_serial() &&
+            playlist_frame_index(pending.name) >= 0) {
+            bool sent = false;
+            if (show_sd_file(pending.name, 0, true, &sent) == ESP_OK) return {true, "restored-target"};
+            if (sent) return {false, "restore-failed"};
+        }
+    }
     char name[BOARD_SD_FRAME_NAME_BYTES] = {};
     playlist_current(name, sizeof(name));
     if (name[0]) {

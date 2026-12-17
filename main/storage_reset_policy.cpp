@@ -107,7 +107,7 @@ bool reset_nvs_entry(const char *namespace_name, const char *key, bool preserve_
                strcmp(key, "standby") == 0 || strcmp(key, "usb_disk") == 0;
     }
     if (strcmp(namespace_name, "power") == 0) {
-        return strcmp(key, "frame_v1") == 0 ||
+        return strcmp(key, "frame_v1") == 0 || strcmp(key, "pending_frame") == 0 ||
                (!preserve_power_screen && strcmp(key, "shut_scr") == 0);
     }
     if (strcmp(namespace_name, "nvs.net80211") == 0) {
