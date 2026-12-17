@@ -13,6 +13,24 @@ Level current();
 inline constexpr uint32_t kChargeCheckSeconds = 60;
 inline constexpr uint32_t kLowConfirmDelayMs = 2000;
 
+/** @brief 调用者串行提交样本。负载期间沿用的百分比不能当作新的低电证据。 */
+struct LowBatteryCheck {
+    uint8_t strikes = 0;
+    int64_t first_us = 0;
+
+    constexpr void observe(uint8_t percent, bool powered, bool valid, int64_t now_us)
+    {
+        if (powered || (valid && percent > 5)) {
+            strikes = 0;
+        } else if (valid && strikes == 0) {
+            strikes = 1;
+            first_us = now_us;
+        } else if (valid && now_us - first_us >= 1000LL * kLowConfirmDelayMs) {
+            strikes = 2;
+        }
+    }
+};
+
 /** @brief 连续两次独立采样都确认未接外供且电量 <= 5% 才进入关机，抑制插拔瞬变误触发。 */
 constexpr bool shutdown_confirmed(uint8_t strikes, bool powered)
 {

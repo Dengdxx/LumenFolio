@@ -245,7 +245,10 @@ void mark_screen(Screen state)
 {
     s_screen = state;
     s_visible_screen.store(state);
-    power_nvs_write("shut_scr", state);
+    if (!power_nvs_write("shut_scr", state) && !power_nvs_write("shut_scr", state)) {
+        ESP_LOGE(kTag, "屏幕状态 %d 未持久化，断电后可能需要手动刷新", int(state));
+        led_event_post(LED_EV_ANOMALY, 0);
+    }
 }
 
 /** @brief NVS 对整个版本化 blob 做校验，避免文件名、卡号与位置分开提交。 */
@@ -403,7 +406,8 @@ bool quiet_for_power()
 
 board_charge_t s_last_charge = BOARD_CHARGE_UNKNOWN;
 int s_last_percent = -1;
-uint8_t s_low_battery_strikes = 0;
+power::LowBatteryCheck s_low_battery;
+std::atomic<bool> s_confirm_low{false};
 int s_charge_drop_mv = kDefaultChargeDropMv;
 int s_pre_charge_mv = 0;
 uint8_t s_pre_charge_percent = 0;
@@ -467,7 +471,7 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet)
     }
 }
 
-void publish_power(const board_power_sample_t &sample)
+void publish_power(const board_power_sample_t &sample, bool valid)
 {
     deviceStatusSetPower(sample);
 
@@ -484,17 +488,14 @@ void publish_power(const board_power_sample_t &sample)
     }
     led_state_set(LED_STATE_CHARGING, plugged);
     const bool ext = plugged || usb_serial_jtag_is_connected();
-    if (ext || sample.percent > 5) {
-        s_low_battery_strikes = 0;
-    } else if (s_low_battery_strikes < 2) {
-        ++s_low_battery_strikes;
-        if (s_low_battery_strikes == 1) {
-            ESP_LOGW(kTag, "首次测得电量 %u%%（%d mV），等待 2 秒二次确认",
-                     static_cast<unsigned>(sample.percent), sample.millivolts);
-        }
+    s_low_battery.observe(sample.percent, ext, valid, esp_timer_get_time());
+    const bool pending = s_low_battery.strikes == 1;
+    if (!s_confirm_low.exchange(pending) && pending) {
+        ESP_LOGW(kTag, "首次低电 %u%%，等待独立空载复测", static_cast<unsigned>(sample.percent));
+        app_reschedule_power();
     }
     const auto level = power::classify(
-        sample.percent, ext, false, power::shutdown_confirmed(s_low_battery_strikes, ext));
+        sample.percent, ext, false, power::shutdown_confirmed(s_low_battery.strikes, ext));
     const bool level_changed = s_level.exchange(level) != level;
     deviceStatusSetWifiIdleMs(ext ? 0 : (level == power::Level::protect ? 3000 : 10000));
     const bool changed = s_plugged.exchange(plugged) != plugged;
@@ -520,21 +521,21 @@ esp_err_t sample_power_sync(bool force = false)
 
     board_power_sample_t sample = {};
     if (s_sampling_lock) esp_pm_lock_acquire(s_sampling_lock);
-    const bool quiet = quiet_for_power();
+    const bool quiet = quiet_for_power() && !board_wifi_active();
     const esp_err_t result = read_power(sample);
     if (s_sampling_lock) esp_pm_lock_release(s_sampling_lock);
     if (result != ESP_OK) {
         ESP_LOGW(kTag, "电池采样失败");
         return result;
     }
-    const bool valid = quiet && quiet_for_power();
+    const bool valid = quiet && quiet_for_power() && !board_wifi_active();
     s_quiet_sample_us = valid ? esp_timer_get_time() : 0;
     if (!valid && sample.charge == BOARD_CHARGE_IDLE) {
         board_power_sample_t previous = {};
         if (deviceStatusPower(&previous)) sample.percent = previous.percent;
     }
     apply_charge_compensation(sample, valid);
-    publish_power(sample);
+    publish_power(sample, valid);
     return ESP_OK;
 }
 
@@ -546,7 +547,7 @@ void power_task(void *)
         result = sample_power_sync(true);
     }
     for (;;) {
-        const uint32_t wait_ms = (s_low_battery_strikes == 1 && !s_plugged)
+        const uint32_t wait_ms = (s_confirm_low.load() && !s_plugged)
             ? power::kLowConfirmDelayMs
             : ((s_plugged || result != ESP_OK || board_wifi_active()) ? 30000 : playlist_power_wait_ms());
         uint32_t bits = 0;
@@ -630,10 +631,14 @@ bool present_back(const char *what, uint32_t transfer_id = 0)
 esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_only = false, bool *sent = nullptr)
 {
     if (sd_name == nullptr || sd_name[0] == '\0') return ESP_ERR_INVALID_ARG;
-    if (!playlist_frame_visible(sd_name)) return ESP_ERR_NOT_FOUND;
+    if (!playlist_frame_visible(sd_name)) {
+        playlist_shown(sd_name, false);
+        return ESP_ERR_NOT_FOUND;
+    }
     const bool is_weather = !local_only && strcasecmp(sd_name, kWeatherFile) == 0;
     if (is_weather) {
         if (!weather_busy() && !weather_begin()) {
+            playlist_shown(sd_name, false);
             return ESP_FAIL;
         }
         sample_environment();
@@ -1986,7 +1991,7 @@ extern "C" void app_main(void)
     }
     if (sampled) {
         apply_charge_compensation(initial, true);
-        publish_power(initial);
+        publish_power(initial, true);
         s_quiet_sample_us = esp_timer_get_time();
     }
     board_wifi_load_config();

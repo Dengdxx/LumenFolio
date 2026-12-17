@@ -11,6 +11,7 @@
 #include "storage_reset_policy.h"
 #include "template_payload.h"
 #include "weather_policy.h"
+#include "power_policy.h"
 #include "widget.h"
 
 namespace {
@@ -436,6 +437,19 @@ void test_weather_city_label_and_text()
 
 int main()
 {
+    constexpr auto check_low = [] {
+        lumenfolio::power::LowBatteryCheck low;
+        low.observe(5, false, true, 1000);
+        low.observe(4, false, true, 1000000);
+        if (low.strikes != 1) return false;
+        low.observe(5, false, false, 3000000);
+        if (low.strikes != 1) return false;
+        low.observe(5, false, true, 4000000);
+        if (low.strikes != 2) return false;
+        low.observe(5, true, false, 5000000);
+        return low.strikes == 0;
+    };
+    static_assert(check_low());
     test_frame_names();
     test_reset_classification();
     test_nvs_policy();
