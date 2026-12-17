@@ -132,11 +132,13 @@ Page({
   },
 
   onUnload() {
+    clearTimeout(this.usbTimer)
     this.wifiToken = (this.wifiToken || 0) + 1
     if (this.unsubscribe) this.unsubscribe()
   },
 
   onHide() {
+    clearTimeout(this.usbTimer)
     this.pageSession = null
     this.playlistTicket = (this.playlistTicket || 0) + 1
     this.wifiToken = (this.wifiToken || 0) + 1
@@ -175,6 +177,8 @@ Page({
     const section = event.currentTarget.dataset.section
     const next = this.data.openSection === section ? "" : section
     this.setData({ openSection: next })
+    clearTimeout(this.usbTimer)
+    if (next === "usb" && this.pageSession) this.loadWifi()
     if (next === "ota" && this.pageSession) this.loadCloud()
   },
 
@@ -203,6 +207,14 @@ Page({
       usbDiskError: usb.error,
       ...extra,
     })
+    clearTimeout(this.usbTimer)
+    // 仅在展开的磁盘设置中跟踪异步握手与安全弹出，避免后台持续占用 BLE。
+    if (this.data.openSection === "usb" && this.pageSession &&
+        (usb.mode === 1 || usb.state === "ejecting" || usb.state === "connected")) {
+      this.usbTimer = setTimeout(() => {
+        if (this.pageSession && !this.data.usbBusy) this.loadWifi()
+      }, 3000)
+    }
   },
 
   async syncPlaylist(rule) {
@@ -257,6 +269,7 @@ Page({
     const session = workspace.current()
     if (!session || session.link.kind !== "bluetooth" || this.data.usbBusy || this.data.busy || ![0, 1].includes(mode)) return
     if (mode === this.data.usbDiskMode) return
+    this.wifiToken = (this.wifiToken || 0) + 1
     this.setData({ usbBusy: true, usbDiskError: "", usbDiskMessage: "" })
     try {
       const wifi = await session.wireless(`usb_disk=${mode}`)
