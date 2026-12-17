@@ -25,13 +25,7 @@ function thumbCacheKey(session, picture) {
   return `${sessionScope(session)}::${id}::${rev}${day}`
 }
 
-function wifiPrewarmLabel(session) {
-  if (!session || session.link.kind !== "bluetooth") return ""
-  if (session.wifiWarmState === "ready") return "Wi-Fi 预览就绪"
-  if (session.wifiWarmState === "warming") return "Wi-Fi 预唤醒中…"
-  if (session.wifiWarmState === "unavailable") return "重试 Wi-Fi 唤醒"
-  return "准备 Wi-Fi…"
-}
+const { readGallery, saveGallery } = require("../../frame/gallery-cache")
 
 Page({
   data: {
@@ -41,7 +35,8 @@ Page({
     next: "",
     sd: "",
     sdMounted: false,
-    wifiPrewarmLabel: "",
+    snapshot: false,
+    snapshotTime: "",
     rule: null,
     selected: "",
     preview: "",
@@ -66,7 +61,7 @@ Page({
       this.unsubscribe = workspace.subscribe((session) => {
         if (this.pageHidden) return
         if (session !== this.cachedSession) this.showSession(session)
-        else this.syncWifiPrewarm()
+
       })
     }
     const session = workspace.current()
@@ -97,6 +92,10 @@ Page({
   },
 
   showSession(session, skipRefresh = false) {
+    const retain = this.data.snapshot && session && this.cacheOwner?.identity === session.identity &&
+      this.data.preview && this.data.selected ? {
+        selected: this.data.selected, preview: this.data.preview, rule: this.data.rule,
+      } : {}
     if (this.cachedSession !== session) {
       this.cancelPrefetch()
       this.previewRequest += 1
@@ -108,46 +107,30 @@ Page({
       this.thumbCache = loadThumbIndex()
       this.cachedSession = session
     }
-    if (!session) {
-      this.setData({
-        connected: false,
-        pictures: [],
-        next: "",
-        wifiPrewarmLabel: "",
-        selected: "",
-        preview: "",
-        previewLoading: false,
-        previewError: "",
-        renameOpen: false,
-        renameValue: "",
-        renameBusy: false,
-        dragPressedIndex: -1,
-        draggingIndex: -1,
-        error: "",
-      })
-      return
-    }
+    const saved = readGallery(session && session.identity)
+    const card = session && session.lastStatus && session.lastStatus.card_id
+    const usable = saved && (!card || !saved.card || card === saved.card)
+    this.cacheOwner = session || (usable ? { identity: saved.identity } : null)
+    const pictures = usable ? saved.pictures.map(item => present(item, "sd")) : []
+    const showSaved = !session || !this.data.pictures.length || this.data.snapshot
     this.setData({
-      connected: true,
-      selected: "",
-      preview: "",
-      previewLoading: false,
-      previewError: "",
-      renameOpen: false,
-      renameValue: "",
-      renameBusy: false,
-      wifiPrewarmLabel: wifiPrewarmLabel(session),
+      connected: Boolean(session), selected: "", preview: "", previewLoading: false,
+      previewError: "", renameOpen: false, renameValue: "", renameBusy: false, error: "",
+      ...(usable ? retain : {}),
+      ...(showSaved ? {
+        pictures, snapshot: Boolean(pictures.length), next: "",
+        snapshotTime: usable ? new Date(saved.updated).toLocaleString() : "",
+      } : {}),
     })
+    if (!session) return
     // 同一会话已经在拉列表时不要再发一次：冷启动时旧页面还没回包，
     // 新页面会重复请求 /frames 与 /frames/storage，蓝桥只有一条通道时后一条会挤掉前一条。
     if (!skipRefresh && this.loadingSession !== session && !this.refreshPending) this.refresh()
   },
 
-  syncWifiPrewarm() {
-    const label = wifiPrewarmLabel(workspace.current())
-    if (label !== this.data.wifiPrewarmLabel) {
-      this.setData({ wifiPrewarmLabel: label })
-    }
+  enlarge() {
+    const path = this.data.preview
+    if (path) wx.previewImage({ current: path, urls: [path] })
   },
 
   /**
@@ -158,33 +141,22 @@ Page({
    * 缩略图按版本号复用，没变的图片不会重复下载。
    */
   async reload() {
+    if (!workspace.current()) return this.goConnect()
     if (this.data.busy || this.data.orderBusy) return
     await this.refresh(false, true)
   },
 
-  retryPrewarm() {
+  /** 只有缺图或蓝牙清单失败时才申请高速通道。 */
+  prewarm() {
     const session = workspace.current()
-    if (!session || session.link.kind !== "bluetooth" || session.wifiWarmState === "warming") return
-    this.prewarm(true)
-    this.syncWifiPrewarm()
-  },
-
-  onTabItemTap(event) {
-    const pagePath = String(event && event.pagePath || "").replace(/^\//, "")
-    if (pagePath && pagePath !== "pages/gallery/index") return
-    // 仅在图库页已停留且空闲时由重复点击触发；首次切换由 onShow -> refresh 串行完成后启动预热。
-    if (!this.pageHidden && !this.data.busy) this.prewarm(true)
-  },
-
-  /** 进入图库或主动重触发后台 Wi-Fi 预唤醒；局域网就绪后后台预取全部未缓存照片。 */
-  prewarm(force = false) {
-    const session = workspace.current()
-    if (!session || this.pageHidden) return
+    if (!session || this.pageHidden || this.prefetchFull) return
+    if (!this.listFailed && (this.thumbCache?.size >= MAX_THUMB_CACHE || !this.data.pictures.some(item =>
+      !this.thumbCache?.has(thumbCacheKey(session, item))))) return
     if (session.link.kind === "wifi") {
       this.prefetchThumbs()
       return
     }
-    if (!force && session.wifiWarmState === "ready" && session.lanSession) {
+    if (session.lanSession && !this.listFailed) {
       this.prefetchThumbs()
       return
     }
@@ -260,7 +232,7 @@ Page({
   async prefetchThumbs() {
     const session = workspace.current()
     if (this.prefetchRunning || !session || this.pageHidden || this.data.previewLoading || this.data.busy) return
-    if (session.link.kind !== "wifi" && !session.lanSession) return
+    if (this.data.snapshot || (session.link.kind !== "wifi" && !session.lanSession)) return
     this.prefetchRunning = true
     try {
       for (const item of this.data.pictures) {
@@ -415,7 +387,7 @@ Page({
   },
 
   onDragTouchStart(event) {
-    if (this.data.orderBusy || this.savingRule || this.data.pictures.length < 2) return
+    if (this.data.snapshot || this.data.busy || this.data.orderBusy || this.savingRule || this.data.pictures.length < 2) return
     const index = Number(event.currentTarget.dataset.index)
     const touch = event.touches && event.touches[0]
     if (!touch || !Number.isInteger(index) || index < 0 || index >= this.data.pictures.length) return
@@ -565,11 +537,7 @@ Page({
     this.setData({ busy: true, error: "" })
     try {
       if (session.link.kind === "bluetooth") {
-        let lan = session.lanSession
-        if (!retrying) {
-          lan = await session.transport(true).catch(() => null)
-          if (this.loadingSession !== session || this.refreshPending !== refreshKey) return
-        }
+        const lan = session.lanSession
         if (lan) {
           try {
             await this.refreshWifi(lan, session, force)
@@ -628,11 +596,12 @@ Page({
     const pictures = page.pictures.map((picture) => present(picture, this.data.source))
     if (!page.next) this.pruneThumbCache(owner, pictures)
     this.setData({
-      sd: storage.sd, sdMounted: storage.sdMounted,
+      snapshot: false, sd: storage.sd, sdMounted: storage.sdMounted,
       pictures,
       next: page.next,
       ...this.selectionFor(owner, pictures),
     })
+    saveGallery(owner, this.data)
   },
 
   /**
@@ -649,10 +618,11 @@ Page({
     const pictures = page.pictures.map((picture) => present(picture, this.data.source))
     if (!page.next) this.pruneThumbCache(session, pictures)
     this.setData({
-      pictures,
+      snapshot: false, pictures,
       next: page.next,
       ...this.selectionFor(session, pictures),
     })
+    saveGallery(session, this.data)
     try {
       const storage = force ? await session.refreshStorage() : await session.storage()
       if (active()) this.setData({ sd: storage.sd, sdMounted: storage.sdMounted })
@@ -672,6 +642,7 @@ Page({
       const page = await session.pictures(source, next)
       if (!active() || this.data.next !== next) return
       this.setData({ pictures: this.data.pictures.concat(page.pictures.map((picture) => present(picture, source))), next: page.next })
+      saveGallery(session, this.data)
     } catch (error) {
       if (active()) this.setData({ error: userMessage(error, "加载更多图片失败，请检查相框连接后重试。") })
     } finally {
@@ -684,7 +655,7 @@ Page({
 
   async openPicture(event) {
     const session = workspace.current()
-    if (!session || this.savingRule || this.dragActive || this.data.orderBusy) return
+    if ((!session && !this.cacheOwner) || this.savingRule || this.dragActive || this.data.orderBusy) return
     const id = event.currentTarget.dataset.id
     const picture = this.data.pictures.find((item) => item.id === id)
     if (!picture) return
@@ -694,7 +665,7 @@ Page({
       this.prefetchThumbs()
       return
     }
-    const key = thumbCacheKey(session, picture)
+    const key = thumbCacheKey(session || this.cacheOwner, picture)
     const current = () => this.previewRequest === request && !this.pageHidden && session === workspace.current()
     const cached = () => this.thumbCache && this.thumbCache.get(key)
     const hitPath = cached()
@@ -707,6 +678,10 @@ Page({
       this.thumbPath = hitPath
       console.log("[thumb] cache-hit", id)
       this.prefetchThumbs()
+      return
+    }
+    if (!session || this.data.snapshot) {
+      this.setData({ previewLoading: false, previewError: "这张照片尚未缓存，连接并同步后可查看。" })
       return
     }
     try {

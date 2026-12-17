@@ -16,6 +16,7 @@ function installRuntime() {
     getSystemInfoSync: () => ({ platform: "devtools" }),
     getStorageSync: (key) => storage[key] || "",
     setStorageSync: (key, value) => { storage[key] = value },
+    removeStorageSync: key => { delete storage[key] },
     switchTab() {},
     vibrateShort() {},
     showToast() {},
@@ -206,7 +207,31 @@ async function testPreviewQuotaRecovery() {
   assert.equal(downloads, 2)
 }
 
+async function testOfflineSnapshot() {
+  installRuntime()
+  const session = makeSession()
+  const { saveGallery, forgetGallery } = require("../miniprogram/frame/gallery-cache")
+  wx.setStorageSync("lastFrame", { identity: session.identity })
+  const id = "cached.bin"
+  saveGallery(session, { pictures: [{ id, revision: "v1" }] })
+  wx.setStorageSync("lumenfolio-thumb-cache-v1", [{ key: session.identity + "::cached.bin::v1", path: "cached.bmp" }])
+  const page = makePage(loadGalleryPage(null))
+  page.onShow()
+  assert.equal(page.data.snapshot, true)
+  await page.openPicture({ currentTarget: { dataset: { id } } })
+  assert.equal(page.data.preview, "cached.bmp")
+  session.prewarmWifi = () => assert.fail("cached gallery woke Wi-Fi")
+  const online = makePage(loadGalleryPage(session))
+  online.thumbCache = page.thumbCache
+  online.data.pictures = page.data.pictures
+  online.prewarm()
+  forgetGallery(session.identity)
+  page.onShow()
+  assert.equal(page.data.pictures.length, 0)
+}
+
 Promise.resolve()
+  .then(testOfflineSnapshot)
   .then(testReloadReadsTheListAgain)
   .then(testReloadKeepsUnchangedThumbnails)
   .then(testStorageGenerationRefreshesAfterShow)

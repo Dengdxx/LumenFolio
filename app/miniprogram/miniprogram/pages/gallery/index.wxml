@@ -8,26 +8,27 @@
     </view>
   </view>
 
-  <view class="panel-card empty-card" wx:if="{{!connected}}">
+  <view class="panel-card empty-card" wx:if="{{!connected && !snapshot}}">
     <view class="line-icon icon-sparkles"></view>
     <view class="heading">尚未连接相框</view>
     <view class="muted">先通过 Wi-Fi 或蓝牙连接相框，即可查看 SD 卡容量与设备画面。</view>
     <button class="primary" bindtap="goConnect">前往连接相框</button>
   </view>
 
-  <block wx:if="{{connected}}">
+  <block wx:if="{{connected || snapshot}}">
+  <view wx:if="{{snapshot}}" class="notice-banner" bindtap="goConnect">{{connected ? '正在同步相框，暂时仅供浏览' : '上次同步 · ' + snapshotTime + ' · 点击连接'}}</view>
   <view class="task-bar tone-yellow">
     <view class="check-circle solid"><view class="line-icon sm icon-sd"></view></view>
     <view class="task-content">
       <view class="task-meta">SD 存储卡</view>
-      <view class="storage-usage">{{sd || '读取中…'}}</view>
+      <view class="storage-usage">{{snapshot ? '本地预览' : (sd || '读取中…')}}</view>
     </view>
-    <view class="task-pill" wx:if="{{wifiPrewarmLabel}}" hover-class="tap-pressed" bindtap="retryPrewarm">{{wifiPrewarmLabel}}</view>
+
   </view>
 
   <view class="section-head">
     <view class="section-title">SD 卡画面清单</view>
-    <view class="section-meta">{{orderBusy ? '正在保存顺序…' : ((next ? '已加载 ' : '共 ') + pictures.length + ' 项 · 长按右侧排序')}}</view>
+    <view class="section-meta">{{orderBusy ? '正在保存顺序…' : ((next ? '已加载 ' : '共 ') + pictures.length + (snapshot ? ' 项' : ' 项 · 长按右侧排序'))}}</view>
     <view class="icon-circle-btn" hover-class="tap-pressed" bindtap="reload" disabled="{{busy || orderBusy}}">
       <view class="line-icon sm icon-refresh"></view>
     </view>
@@ -55,7 +56,7 @@
           <view class="task-title">{{item.title || item.name}}</view>
         </view>
         <view
-          class="drag-handle {{draggingIndex === index ? 'active' : (dragPressedIndex === index ? 'pressed' : '')}}"
+          wx:if="{{!snapshot}}" class="drag-handle {{draggingIndex === index ? 'active' : (dragPressedIndex === index ? 'pressed' : '')}}"
           data-index="{{index}}"
           data-id="{{item.id}}"
           catchtap="noop"
@@ -75,7 +76,7 @@
 
       <view class="panel-card stack inline-preview" wx:if="{{selected === item.id}}">
         <view class="preview-frame">
-          <image wx:if="{{preview}}" class="preview" data-path="{{preview}}" src="{{preview}}" mode="aspectFit" bindload="onPreviewLoad" binderror="onPreviewError"></image>
+          <image wx:if="{{preview}}" class="preview" data-path="{{preview}}" src="{{preview}}" mode="aspectFit" bindtap="enlarge" bindload="onPreviewLoad" binderror="onPreviewError"></image>
           <view wx:elif="{{previewLoading}}" class="preview-placeholder">
             <view class="preview-progress-shell">
               <view class="preview-progress-track">
@@ -93,7 +94,7 @@
             <view class="preview-placeholder-text">暂无预览画面</view>
           </view>
         </view>
-        <block wx:if="{{rule}}">
+        <block wx:if="{{!snapshot && rule}}">
           <view class="row-between">
             <view class="heading">参与轮播</view>
             <switch color="#249970" checked="{{rule.enabled}}" disabled="{{busy}}" bindchange="togglePhoto" />
@@ -103,11 +104,11 @@
             <view class="badge">{{rule.label}} ›</view>
           </view>
         </block>
-        <view wx:if="{{item.removable}}" class="row-between rename-row {{item.removable && !busy && !orderBusy && !renameBusy ? '' : 'rename-disabled'}}" bindtap="{{item.removable ? 'openRename' : ''}}">
+        <view wx:if="{{!snapshot && item.removable}}" class="row-between rename-row {{item.removable && !busy && !orderBusy && !renameBusy ? '' : 'rename-disabled'}}" bindtap="{{item.removable ? 'openRename' : ''}}">
           <view class="muted">重命名</view>
           <view class="badge">{{item.name || item.id}} ›</view>
         </view>
-        <view class="action-grid">
+        <view class="action-grid" wx:if="{{!snapshot}}">
           <button class="primary" bindtap="display" disabled="{{busy}}">在相框上显示</button>
           <button class="{{item.removable ? 'danger-btn' : 'quiet'}}" bindtap="{{item.removable ? 'remove' : 'goWidgets'}}" disabled="{{busy}}">{{item.removable ? '删除' : '去组件管理'}}</button>
         </view>

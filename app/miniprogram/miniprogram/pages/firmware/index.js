@@ -510,6 +510,7 @@ Page({
     try {
       await session.factoryReset()
       forgetDeviceThumbs(session.identity)
+      require("../../frame/gallery-cache").forgetGallery(session.identity)
       // 只有设备明确回复 rebooting 才清理记忆；页面离开不应阻止清理。
       const saved = wx.getStorageSync("lastFrame")
       if (saved && saved.identity === session.identity) {
