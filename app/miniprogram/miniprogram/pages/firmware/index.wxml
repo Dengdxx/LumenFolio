@@ -4,7 +4,7 @@
   <view class="hero-header">
     <view class="grow">
       <view class="hero-title">设置</view>
-      <view class="hero-subtitle">联网 · 待机 · 轮播 · 恢复出厂 · 固件升级</view>
+      <view class="hero-subtitle">联网 · 待机 · 轮播 · 固件更新 · 恢复出厂</view>
     </view>
   </view>
 
@@ -64,7 +64,7 @@
       <view class="row grow">
         <view class="check-circle solid"><view class="line-icon sm icon-battery"></view></view>
         <view class="task-content">
-          <view class="task-title">随时蓝牙开关</view>
+          <view class="task-title">蓝牙待机模式</view>
           <view class="task-meta">{{connectionKind === 'bluetooth' ? (standbyMode !== null ? standbyDesc : (wifi ? '当前固件不支持待机档位' : '读取中…')) : (connected ? '需通过蓝牙会话调整' : '尚未连接相框')}}</view>
         </view>
       </view>
@@ -185,18 +185,18 @@
       <view class="row grow">
         <view class="check-circle solid"><view class="line-icon sm icon-flash"></view></view>
         <view class="task-content">
-          <view class="task-title">固件升级（OTA）</view>
-          <view class="task-meta">{{!connected ? '尚未连接相框' : (selected ? '已就绪 · ' + version : (files.length ? '云端可用 ' + files.length + ' 项' : '本地文件或云端升级'))}}</view>
+          <view class="task-title">固件更新</view>
+          <view class="task-meta">{{!connected ? '尚未连接相框' : (currentVersion ? '当前版本 ' + currentVersion : '从微信文件或云端更新')}}</view>
         </view>
       </view>
-      <view class="task-pill">{{!connected ? '未连接' : (selected ? version : '已连接')}}</view>
+      <view class="task-pill">{{!connected ? '未连接' : (selected ? '待安装' : '查看')}}</view>
     </view>
 
     <view class="setting-body stack" wx:if="{{openSection === 'ota'}}">
       <view class="empty-card stack" wx:if="{{!connected}}">
         <view class="line-icon icon-flash"></view>
         <view class="heading">尚未连接相框</view>
-        <view class="muted">连接相框后，可选择微信聊天文件或云端固件进行无线 OTA 升级。</view>
+        <view class="muted">连接相框后，可选择微信聊天文件或云端固件进行无线更新。</view>
       </view>
       <block wx:else>
         <view class="bento-grid">
@@ -207,7 +207,7 @@
             </view>
             <view class="bento-body">
               <view class="bento-time">微信聊天文件</view>
-              <view class="bento-name">选择 bin</view>
+              <view class="bento-name">选择文件</view>
             </view>
           </view>
 
@@ -217,19 +217,19 @@
               <view class="bento-tag">云端</view>
             </view>
             <view class="bento-body">
-              <view class="bento-time">{{files.length ? '已发现 ' + files.length + ' 个镜像' : '云端发布清单'}}</view>
-              <view class="bento-name">云端 bin</view>
+              <view class="bento-time">{{files.length ? '已发现 ' + files.length + ' 个固件' : '云端发布清单'}}</view>
+              <view class="bento-name">{{checkingCloud ? '检查中…' : (cloud ? '重试' : '检查更新')}}</view>
             </view>
           </view>
         </view>
 
         <view class="panel-card tone-yellow stack" wx:if="{{selected}}">
           <view class="row-between">
-            <view class="heading">已就绪镜像</view>
+            <view class="heading">待安装固件</view>
             <view class="badge online">版本 {{version}}</view>
           </view>
           <view class="selected-name">{{selected}}</view>
-          <view class="muted">镜像已通过 ESP-IDF 魔数与 LumenFolio 工程名校验。升级期间请保持相框供电并停留在当前页面。</view>
+          <view class="muted">固件格式与项目名称已通过检查。升级期间请保持相框供电并停留在当前页面。</view>
           <button class="task-bar tone-mint" bindtap="confirmUpgrade" disabled="{{busy}}">
             <view class="check-circle solid">
               <view class="line-icon sm icon-check"></view>
@@ -238,11 +238,11 @@
               <view class="task-meta">目标版本 {{version}} · 自动回滚保护</view>
               <view class="task-title">{{busy ? '正在升级…' : '开始升级'}}</view>
             </view>
-            <view class="task-pill">刷写</view>
+            <view class="task-pill">安装</view>
           </button>
         </view>
 
-        <view class="section-head" wx:if="{{files.length || cloud}}">
+        <view class="section-head" wx:if="{{files.length}}">
           <view class="section-title">云端固件列表</view>
           <view class="section-meta">{{files.length}} 项</view>
         </view>
@@ -290,24 +290,30 @@
     </view>
 
     <view class="setting-body stack" wx:if="{{openSection === 'factory'}}">
-      <view class="notice-banner" wx:if="{{resetMessage}}">{{resetMessage}}</view>
-      <view class="empty-card stack" wx:if="{{!connected}}">
+      <view class="stack" wx:if="{{resetMessage}}">
+        <view class="notice-banner">{{resetMessage}}</view>
+        <button class="primary" wx:if="{{!connected}}" bindtap="goConnect">重新配对相框</button>
+      </view>
+      <view class="empty-card stack" wx:elif="{{!connected}}">
         <view class="line-icon icon-reset"></view>
         <view class="heading">尚未连接相框</view>
         <view class="muted">先用蓝牙连接相框，才能恢复出厂。</view>
       </view>
       <block wx:elif="{{connectionKind !== 'bluetooth'}}">
-        <view class="muted">当前是 Wi-Fi 会话。请先到连接页改用蓝牙，避免可信认证通道降级。</view>
+        <view class="muted">请先在连接页通过蓝牙连接这台相框，再恢复出厂设置。</view>
       </block>
       <block wx:else>
-        <view class="muted">恢复全部设备设置默认值，删除全部普通照片及关联缩略图和失效引用；清除手机配对、Wi-Fi 凭据、休眠、待机、自动轮播、天气位置确认和相关设置。小组件保留为空白模板，组件内容和天气缓存清空，和风天气凭据、校准与硬件身份保留；请先备份照片，完成后需重新配网。</view>
+        <view class="heading">清除前请先备份</view>
+        <view class="muted">普通照片、组件内容和天气缓存将永久删除。蓝牙配对、Wi-Fi、天气位置、待机和轮播设置会重置。</view>
+        <view class="muted">保留空白组件模板、和风天气凭据、硬件身份与校准数据。</view>
+        <view class="notice-banner">备份方法：相框完全断电后取出 SD 卡，用读卡器把卡内文件复制到电脑。重新插卡并开机后再继续。</view>
         <view class="error-banner" wx:if="{{resetError}}">{{resetError}}</view>
         <button class="task-bar tone-coral" bindtap="confirmFactoryReset" disabled="{{resetBusy || busy || wifiBusy}}">
           <view class="task-content">
-            <view class="task-meta">{{resetBusy ? '请勿重复提交或关闭小程序' : '需两次确认，取消安全'}}</view>
-            <view class="task-title">{{resetBusy ? '正在恢复出厂…' : '删除普通照片并清空组件内容'}}</view>
+            <view class="task-meta">{{resetBusy ? '请勿重复提交或关闭小程序' : '下一步核对目标相框'}}</view>
+            <view class="task-title">{{resetBusy ? '正在恢复出厂…' : '继续恢复出厂'}}</view>
           </view>
-          <view class="task-pill">确认清除</view>
+          <view class="task-pill">继续</view>
         </button>
       </block>
     </view>
@@ -339,19 +345,22 @@
         bindkeyboardheightchange="onKeyboardHeight"
         disabled="{{wifiBusy}}"
       />
-      <input
-        class="field"
-        password="{{true}}"
-        placeholder-class="field-placeholder"
-        value="{{wifiPassword}}"
-        placeholder="密码（开放网络留空）"
-        adjust-position="{{false}}"
-        cursor-spacing="0"
-        bindinput="editWifiPassword"
-        bindkeyboardheightchange="onKeyboardHeight"
-        disabled="{{wifiBusy}}"
-      />
-      <view class="muted">只支持 2.4GHz。保存后相框会自动重连；密码不会保存到手机，取消不会向相框发送请求。</view>
+      <view class="password-row">
+        <input
+          class="field"
+          password="{{!showPassword}}"
+          placeholder-class="field-placeholder"
+          value="{{wifiPassword}}"
+          placeholder="密码（开放网络留空）"
+          adjust-position="{{false}}"
+          cursor-spacing="0"
+          bindinput="editWifiPassword"
+          bindkeyboardheightchange="onKeyboardHeight"
+          disabled="{{wifiBusy}}"
+        />
+        <button class="chip" bindtap="togglePassword">{{showPassword ? '隐藏' : '显示'}}</button>
+      </view>
+      <view class="muted">请选择 2.4 GHz 网络。保存后相框会尝试连接。</view>
       <view class="error-banner" wx:if="{{wifiError}}">{{wifiError}}</view>
       <view class="notice-banner" wx:if="{{wifiMessage}}">{{wifiMessage}}</view>
       <button class="sheet-primary tone-mint" bindtap="saveWifi" disabled="{{wifiBusy || busy || !wifiSsid}}">

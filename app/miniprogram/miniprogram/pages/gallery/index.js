@@ -1,7 +1,7 @@
 const { durationLabel, chooseDuration } = require("../../frame/duration")
 const { bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
-const { normalizeFrameName } = require("../../frame/protocol")
+const { normalizeFrameName, isProtectedFrameName } = require("../../frame/protocol")
 const { userMessage } = require("../../frame/errors")
 
 const MAX_THUMB_CACHE = 48
@@ -40,6 +40,7 @@ Page({
     pictures: [],
     next: "",
     sd: "",
+    sdMounted: false,
     wifiPrewarmLabel: "",
     rule: null,
     selected: "",
@@ -229,6 +230,14 @@ Page({
       for (const item of this.data.pictures) {
         if (this.thumbInFlight) await this.thumbInFlight.catch(() => {})
         if (this.pageHidden || this.data.previewLoading || this.data.busy || session !== workspace.current()) break
+        if (item.label && !item.title) {
+          const channel = session.lanSession || session
+          const model = await channel.widget(item.id).catch(() => null)
+          if (this.pageHidden || session !== workspace.current() || this.data.busy) break
+          const index = this.data.pictures.indexOf(item)
+          if (index >= 0 && model && model.title) this.setData({ [`pictures[${index}].title`]: model.title })
+          if (this.data.previewLoading) break
+        }
         const key = thumbCacheKey(session, item)
         if (this.thumbCache && this.thumbCache.has(key)) continue
         const signal = { id: item.id, aborted: false }
@@ -555,7 +564,7 @@ Page({
     const pictures = page.pictures.map((picture) => present(picture, this.data.source))
     if (!page.next) this.pruneThumbCache(owner, pictures)
     this.setData({
-      sd: storage.sd,
+      sd: storage.sd, sdMounted: storage.sdMounted,
       pictures,
       next: page.next,
       ...this.selectionFor(owner, pictures),
@@ -582,7 +591,7 @@ Page({
     })
     try {
       const storage = force ? await session.refreshStorage() : await session.storage()
-      if (active()) this.setData({ sd: storage.sd })
+      if (active()) this.setData({ sd: storage.sd, sdMounted: storage.sdMounted })
     } catch (error) {
       if (active()) this.setData({ error: userMessage(error, "读取相框容量失败，请检查连接后重试。") })
     }
@@ -717,7 +726,11 @@ Page({
   },
 
   editRename(event) {
-    this.setData({ renameValue: event.detail.value, canRename: !!normalizeFrameName(event.detail.value.trim()), error: "" })
+    const renameValue = event.detail.value
+    const name = normalizeFrameName(renameValue)
+    const error = !renameValue.trim() ? "" : !name ? "请缩短名称，并去掉特殊字符" :
+      isProtectedFrameName(name) ? "这个名称已保留给相框组件" : ""
+    this.setData({ renameValue, canRename: !!name && !error, error })
   },
 
   openRename() {
@@ -729,12 +742,12 @@ Page({
 
   closeRename() {
     if (this.data.busy || this.data.orderBusy || this.data.renameBusy) return
-    this.setData({ renameOpen: false, renameValue: "" })
+    this.setData({ renameOpen: false, renameValue: "", error: "" })
   },
 
   cancelRename() {
     if (this.data.busy || this.data.orderBusy || this.data.renameBusy) return
-    this.setData({ renameOpen: false, renameValue: "" })
+    this.setData({ renameOpen: false, renameValue: "", error: "" })
   },
 
   confirmRename() {
@@ -744,8 +757,8 @@ Page({
       this.cancelRename()
       return
     }
-    if (!name) {
-      this.setData({ error: "请输入有效名称，不能包含路径或非法字符" })
+    if (!name || isProtectedFrameName(name)) {
+      this.setData({ error: name ? "这个名称已保留给相框组件" : "请输入有效名称，不能包含路径或非法字符" })
       return
     }
     if (name.toLowerCase() === picture.id.toLowerCase()) {
@@ -885,7 +898,7 @@ function present(picture, source) {
   const component = /^LF-(calendar|memo|countdown)(?:-\d{13})?\.bin$/.exec(picture.id)
   const label = component && { calendar: "日历", memo: "备忘录", countdown: "纪念日" }[component[1]]
   const isWidget = Boolean(isWeather || label)
-  const displayName = isWidget ? picture.name : String(picture.name || picture.id || "").replace(/\.bin$/i, "")
+  const displayName = isWidget ? (isWeather ? "天气画报" : label) : String(picture.name || picture.id || "").replace(/\.bin$/i, "")
   return {
     ...picture,
     name: displayName,

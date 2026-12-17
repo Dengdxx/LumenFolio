@@ -16,6 +16,7 @@ function targetLabel(value) {
 Page({
   data: {
     step: "",
+    hasHistory: false,
     address: "",
     targetLabel: "",
     busy: false,
@@ -31,6 +32,7 @@ Page({
     wifiLoading: false,
     wifiBusy: false,
     wifiSsid: "",
+    showPassword: false,
     wifiPassword: "",
     wifiError: "",
     wifiMessage: "",
@@ -65,6 +67,7 @@ Page({
     this.owner = current
     const currentKind = current ? current.link.kind : ""
     this.setData({
+      hasHistory: !!wx.getStorageSync("lastFrame"),
       connected: Boolean(current),
       currentLabel: current ? current.label() : "",
       currentKind,
@@ -129,7 +132,7 @@ Page({
     this.stopWatch()
     // 用户主动打开连接面板视为重试意图，清掉上一次的失败计数。
     this.connectFailures = 0
-    this.setData({ step: "connect", error: "", message: "", keyboardBottom: 0 })
+    this.setData({ hasHistory: !!wx.getStorageSync("lastFrame"), step: "connect", error: "", message: "", keyboardBottom: 0 })
   },
 
   /** 蓝牙关掉再打开后，用户点重试要能立刻重新连上。 */
@@ -164,7 +167,7 @@ Page({
 
   editAddress(event) {
     const address = event.detail.value
-    this.setData({ address, targetLabel: targetLabel(address) })
+    this.setData({ address, targetLabel: targetLabel(address), error: "" })
   },
 
   async connectWifi() {
@@ -191,7 +194,7 @@ Page({
         this.addressRequest = null
         this.setData({ busy: false })
       }
-      if (session && session !== workspace.current()) await session.close().catch(() => {})
+      if (session && session !== workspace.current()) await session.close()
     }
   },
 
@@ -248,6 +251,7 @@ Page({
       step: "deviceWifi",
       wifiError: "",
       wifiMessage: "",
+      showPassword: false,
       wifiPassword: "",
       homeWifiMessage: "",
       keyboardBottom: 0,
@@ -259,6 +263,10 @@ Page({
 
   editWifiSsid(event) {
     this.setData({ wifiSsid: event.detail.value, wifiError: "" })
+  },
+
+  togglePassword() {
+    this.setData({ showPassword: !this.data.showPassword })
   },
 
   editWifiPassword(event) {
@@ -328,11 +336,11 @@ Page({
     this.pick = (this.pick || 0) + 1
     this.setData({ error: "", devices: [], message: "正在查找相框。长按重刷键约两秒，只有一台时会直接进入。" })
     const watch = watchFrames((found) => {
+      if (!found.length || this.hidden) return
       this.setData({ devices: found })
       if (found.length > 1) {
         this.pick += 1
-        this.setData({ busy: false })
-        this.setData({ message: "找到多台相框，请选择一台。" })
+        this.setData({ busy: false, message: "找到多台相框，请选择一台。" })
         return
       }
       const saved = wx.getStorageSync("lastFrame")
@@ -386,10 +394,25 @@ Page({
       }
       this.connectFailures = 0
       this.stopWatch()
-      workspace.open(session)
+      const paired = session
+      workspace.open(paired)
       session = null
-      this.setData({ step: "", keyboardBottom: 0 })
-      wx.switchTab({ url: "/pages/compose/index" })
+      this.setData({ step: "", connected: true, currentKind: "bluetooth", currentLabel: paired.label(), hasHistory: true, keyboardBottom: 0 })
+      const wifi = await this.loadDeviceWifi()
+      if (this.hidden || pick !== this.pick || workspace.current() !== paired) return
+      if (wifi && wifi.configured === false) {
+        wx.showModal({
+          title: "相框已连接",
+          content: "设置 Wi-Fi 可以加快传图，还能自动更新天气。也可以先通过蓝牙发送照片。",
+          confirmText: "设置网络",
+          cancelText: "先传照片",
+          success: ({ confirm }) => {
+            if (workspace.current() !== paired || this.hidden) return
+            if (confirm) this.openDeviceWifi()
+            else this.resumeCurrent()
+          },
+        })
+      } else this.resumeCurrent()
     } catch (error) {
       if (session) session.close()
       console.error("[ble] connect failed", error.errCode || "", error.errMsg || error.message || error)

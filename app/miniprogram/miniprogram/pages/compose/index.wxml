@@ -43,6 +43,7 @@
     </view>
 
     <block wx:if="{{picture}}">
+      <view class="muted" wx:if="{{!previewMode}}">单指移动照片，双指缩放或旋转。</view>
       <view class="viewport-wrap">
         <view class="viewport">
           <canvas type="2d" id="viewport" class="viewport-canvas" disable-scroll="{{!previewMode}}" bindtouchstart="touchStart" bindtouchmove="touchMove" bindtouchend="touchEnd" bindtouchcancel="touchEnd"></canvas>
@@ -50,12 +51,11 @@
         </view>
       </view>
 
-      <view class="muted" wx:if="{{!previewMode}}">单指拖动平移，双指缩放或任意角度旋转；填充至适合会保持当前方向铺满画幅。</view>
       <view class="tool-grid" wx:if="{{!previewMode}}">
         <button class="tool-btn tone-blue" data-turn="-90" bindtap="rotate" disabled="{{busy}}">−90°</button>
         <button class="tool-btn tone-yellow" data-turn="90" bindtap="rotate" disabled="{{busy}}">+90°</button>
         <button class="tool-btn tone-coral" bindtap="reset" disabled="{{busy}}">复位</button>
-        <button class="tool-btn tone-mint fill-btn" bindtap="fillToFrame" disabled="{{busy}}">填充至适合</button>
+        <button class="tool-btn tone-mint fill-btn" bindtap="fillToFrame" disabled="{{busy}}">铺满画框</button>
       </view>
 
       <picker mode="selector" range="{{algorithms}}" value="{{algorithm}}" bindchange="selectAlgorithm" disabled="{{busy}}">
@@ -64,7 +64,7 @@
             <view class="line-icon sm icon-palette"></view>
           </view>
           <view class="task-content">
-            <view class="task-meta">六色抖动算法 · 点击切换</view>
+            <view class="task-meta">六色抖动算法 · {{algorithm === 1 ? '推荐' : '点击切换'}}</view>
             <view class="task-title">{{algorithms[algorithm]}}</view>
           </view>
           <view class="task-pill">切换 ▾</view>
@@ -102,10 +102,10 @@
           <view class="line-icon sm icon-upload"></view>
         </view>
         <view class="task-content">
-          <view class="task-meta">SD 存储卡 · 自动压缩传输</view>
+          <view class="task-meta">SD 存储卡 · 自动选择传输方式</view>
           <view class="task-title">{{busy ? '正在处理…' : '上传到相框'}}</view>
         </view>
-        <view class="task-pill">送屏</view>
+        <view class="task-pill">发送</view>
       </button>
 
       <button class="danger-btn" wx:if="{{canCancel}}" bindtap="cancelUpload">取消上传</button>

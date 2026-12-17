@@ -26,6 +26,7 @@ function identityFromBluetooth(address) {
 
 function formatBytes(value) {
   const bytes = Number(value) || 0
+  if (bytes >= 1000000000) return `${(bytes / 1000000000).toFixed(1)} GB`
   if (bytes < 1000) return `${bytes} B`
   if (bytes < 1000 * 1000) return `${(bytes / 1000).toFixed(bytes < 10000 ? 1 : 0)} KB`
   return `${(bytes / 1000000).toFixed(bytes < 10000000 ? 1 : 0)} MB`
@@ -36,15 +37,20 @@ function formatUsage(usage) {
   const total = Number(usage && usage.total_bytes) || 0
   if (!total) return "容量不可用"
   const used = Number(usage.used_bytes) || 0
-  const percent = (100 * used / total).toFixed(1)
-  return `${formatBytes(used)}/${formatBytes(total)}（${percent}%）`
+  return `已用 ${formatBytes(used)} / ${formatBytes(total)}`
 }
 
 const CHARGING = { charging: "充电中", full: "已充满", idle: "未充电", unknown: "充电状态未知" }
 
 /** 顶部状态条只放电量与充电状态，温湿度单独一行。 */
-function formatBattery(status) {
+function formatBattery(status, compact = false) {
   if (!status) return ""
+  if (compact) {
+    const level = status.battery_percent != null ? status.battery_percent + "%" :
+      status.battery_mv != null ? status.battery_mv + " mV" : ""
+    const charging = status.charge === "charging" ? "⚡" : status.charge === "full" ? "已满" : ""
+    return [level, charging].filter(Boolean).join(" ")
+  }
   const parts = []
   if (status.battery_percent != null) parts.push(`电量 ${status.battery_percent}%`)
   else if (status.battery_mv != null) parts.push(`电池 ${status.battery_mv} mV`)

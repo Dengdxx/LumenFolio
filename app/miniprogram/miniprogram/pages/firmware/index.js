@@ -20,12 +20,15 @@ Page({
     standbyShort: "",
     standbyDesc: "",
     wifiSsid: "",
+    showPassword: false,
     wifiPassword: "",
     wifiBusy: false,
     wifiError: "",
     wifiMessage: "",
     wifiEditorOpen: false,
     keyboardBottom: 0,
+    currentVersion: "",
+    checkingCloud: false,
     files: [],
     selected: "",
     version: "",
@@ -43,10 +46,20 @@ Page({
   onShow() {
     const session = workspace.current()
     this.pageSession = session
+    this.setData({ currentVersion: session && session.lastStatus ? session.lastStatus.version || "" : "" })
+    if (this.owner !== session) {
+      this.owner = session
+      this.image = null
+      this.setData({
+        selected: "", version: "", progress: "", error: "",
+        wifi: null, wifiSsid: "", wifiSummary: "", wifiMessage: "",
+      })
+    }
     if (!this.unsubscribe) {
       this.unsubscribe = workspace.subscribe(() => {
         if (workspace.current() || !this.pageSession) return
         this.pageSession = null
+        this.wifiToken = (this.wifiToken || 0) + 1
         this.setData({
           connected: false,
           connectionKind: "",
@@ -76,9 +89,9 @@ Page({
       })
       return
     }
-    this.setData({ playlist: null, playlistError: "" })
+    this.setData({ playlist: null, playlistError: "", resetMessage: "" })
     this.syncPlaylist()
-    this.loadCloud()
+    if (this.data.openSection === "ota") this.loadCloud()
     if (connectionKind === "bluetooth") this.loadWifi()
     else {
       this.applyWifi(null, {
@@ -127,6 +140,7 @@ Page({
     const section = event.currentTarget.dataset.section
     const next = this.data.openSection === section ? "" : section
     this.setData({ openSection: next })
+    if (next === "ota" && this.pageSession) this.loadCloud()
   },
 
   noop() {},
@@ -196,15 +210,19 @@ Page({
   },
 
   async loadWifi() {
+    const token = this.wifiToken
     const session = workspace.current()
     if (!session || session.link.kind !== "bluetooth") return
     try {
       const wifi = await session.wifiStatus()
+      if (this.data.wifiEditorOpen) return
+      if (token !== this.wifiToken || session !== workspace.current()) return
       this.applyWifi(wifi, {
         wifiSsid: wifi.ssid || "",
         wifiError: "",
       })
     } catch (error) {
+      if (token !== this.wifiToken || session !== workspace.current()) return
       this.applyWifi(null, {
         wifiSummary: "",
         wifiError: userMessage(error, "读取相框 Wi-Fi 失败，请检查连接后重试。"),
@@ -217,6 +235,7 @@ Page({
     if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy || this.data.busy) return
     this.setData({
       wifiEditorOpen: true,
+      showPassword: false,
       wifiSsid: (this.data.wifi && this.data.wifi.ssid) || this.data.wifiSsid || "",
       wifiPassword: "",
       wifiError: "",
@@ -240,6 +259,10 @@ Page({
 
   editWifiSsid(event) {
     this.setData({ wifiSsid: event.detail.value, wifiError: "" })
+  },
+
+  togglePassword() {
+    this.setData({ showPassword: !this.data.showPassword })
   },
 
   editWifiPassword(event) {
@@ -297,25 +320,22 @@ Page({
   },
 
   async loadCloud() {
-    if (this.data.busy || this.data.wifiBusy) return
+    if (this.data.busy || this.data.wifiBusy || this.data.checkingCloud) return
     if (!firmwareCloud.cloudReady()) {
-      this.setData({ cloud: "当前微信没有云开发能力，可以改从手机文件选择固件。" })
+      this.setData({ cloud: "当前微信无法检查更新，可从聊天文件选择固件。", files: [] })
       return
     }
-    this.setData({ busy: true, error: "" })
+    // 查询云端清单时仍允许使用本地文件和其他设置。
+    this.setData({ checkingCloud: true, cloud: "", files: [] })
     try {
       const result = await firmwareCloud.listFirmware()
-      this.setData({
-        files: (result.files || []).map((file) => ({ ...file, sizeText: formatBytes(file.size) })),
-        cloud: result.configured ? "" : "云环境还没有配置固件清单。",
-      })
+      const files = (result.files || []).map((file) => ({ ...file, sizeText: formatBytes(file.size) }))
+      this.setData({ files, cloud: files.length ? "" : "暂无可下载的固件。" })
     } catch (error) {
-      this.setData({
-        cloud: "云端固件暂时不可用，可以改从手机文件选择。",
-        error: userMessage(error, "读取云端固件失败，请改从手机文件选择。"),
-      })
+      console.warn("[firmware] list", error.errCode || error.code || "unavailable")
+      this.setData({ cloud: "暂时无法检查更新，请重试或从微信聊天文件选择固件。" })
     } finally {
-      this.setData({ busy: false })
+      this.setData({ checkingCloud: false })
     }
   },
 
@@ -359,7 +379,7 @@ Page({
       this.setData({ selected: name, version: firmware.version, error: "" })
     } catch (error) {
       this.image = null
-      this.setData({ selected: "", version: "", error: userMessage(error, "这个固件文件无效，请重新选择。") })
+      this.setData({ selected: "", version: "", error: "文件校验失败，请选择适用于此相框的 LumenFolio.bin。" })
     }
   },
 
@@ -390,7 +410,7 @@ Page({
         if (!first.confirm) return
         wx.showModal({
           title: "再次确认恢复出厂",
-          content: "警告：普通照片和全部设备设置将被永久删除且无法恢复；小组件内容清空后只保留空白模板与和风天气凭据。确定立即执行吗？",
+          content: "警告：照片和组件内容将永久删除，配对和网络设置会清除。已备份并确认清除吗？",
           confirmText: "确认清除",
           confirmColor: "#D94F3D",
           success: (second) => { if (second.confirm) this.factoryReset(session) },
@@ -450,7 +470,8 @@ Page({
     this.setData({ busy: true, error: "" })
     try {
       const version = await session.upgrade(this.image, (progress) => this.setData({ progress }))
-      this.setData({ progress: `新固件 ${version} 已启动并确认` })
+      if (session !== workspace.current()) return
+      this.setData({ currentVersion: version, progress: `新固件 ${version} 已启动并确认` })
     } catch (error) {
       this.setData({ error: userMessage(error, "升级没有完成，请保持相框供电后重试。") })
     } finally {

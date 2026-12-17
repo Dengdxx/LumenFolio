@@ -20,14 +20,14 @@
     <view class="check-circle solid"><view class="line-icon sm icon-sd"></view></view>
     <view class="task-content">
       <view class="task-meta">SD 存储卡</view>
-      <view class="task-title">{{sd || '读取中…'}}</view>
+      <view class="storage-usage">{{sd || '读取中…'}}</view>
     </view>
     <view class="task-pill" wx:if="{{wifiPrewarmLabel}}" hover-class="tap-pressed" bindtap="retryPrewarm">{{wifiPrewarmLabel}}</view>
   </view>
 
   <view class="section-head">
     <view class="section-title">SD 卡画面清单</view>
-    <view class="section-meta">{{orderBusy ? '正在保存顺序…' : ('共 ' + pictures.length + ' 项 · 长按右侧滑块排序')}}</view>
+    <view class="section-meta">{{orderBusy ? '正在保存顺序…' : ((next ? '已加载 ' : '共 ') + pictures.length + ' 项 · 长按右侧排序')}}</view>
     <view class="icon-circle-btn" hover-class="tap-pressed" bindtap="reload" disabled="{{busy || orderBusy}}">
       <view class="line-icon sm icon-refresh"></view>
     </view>
@@ -52,7 +52,7 @@
         </view>
         <view class="task-content">
           <view class="task-meta">#{{index + 1}} · {{item.isWeather ? '天气 · ' : (item.label ? item.label + ' · ' : '')}}{{item.rule ? (item.rule.enabled ? item.rule.label : '跳过轮播') : 'SD 卡照片'}}</view>
-          <view class="task-title">{{item.name}}</view>
+          <view class="task-title">{{item.title || item.name}}</view>
         </view>
         <view
           class="drag-handle {{draggingIndex === index ? 'active' : (dragPressedIndex === index ? 'pressed' : '')}}"
@@ -103,22 +103,23 @@
             <view class="badge">{{rule.label}} ›</view>
           </view>
         </block>
-        <view class="row-between rename-row {{item.removable && !busy && !orderBusy && !renameBusy ? '' : 'rename-disabled'}}" bindtap="{{item.removable ? 'openRename' : ''}}">
+        <view wx:if="{{item.removable}}" class="row-between rename-row {{item.removable && !busy && !orderBusy && !renameBusy ? '' : 'rename-disabled'}}" bindtap="{{item.removable ? 'openRename' : ''}}">
           <view class="muted">重命名</view>
-          <view class="badge">{{item.removable ? (item.name || item.id) : '组件不可改'}} ›</view>
+          <view class="badge">{{item.name || item.id}} ›</view>
         </view>
         <view class="action-grid">
           <button class="primary" bindtap="display" disabled="{{busy}}">在相框上显示</button>
-          <button class="{{item.removable ? 'danger-btn' : 'quiet'}}" bindtap="{{item.removable ? 'remove' : 'goWidgets'}}" disabled="{{busy}}">{{item.removable ? '删除' : '请在小组件关闭'}}</button>
+          <button class="{{item.removable ? 'danger-btn' : 'quiet'}}" bindtap="{{item.removable ? 'remove' : 'goWidgets'}}" disabled="{{busy}}">{{item.removable ? '删除' : '去组件管理'}}</button>
         </view>
       </view>
     </view>
   </view>
 
-  <view class="panel-card empty-card" wx:if="{{!pictures.length && !busy}}">
+  <view class="panel-card empty-card" wx:if="{{!pictures.length && !busy && !error && sd}}">
     <view class="line-icon icon-crop"></view>
-    <view class="heading">这里还没有图片</view>
-    <view class="muted">可前往「取景」工作台制作并上传六色画面。</view>
+    <view class="heading">{{sdMounted ? '这里还没有图片' : '未检测到 SD 卡'}}</view>
+    <view class="muted">{{sdMounted ? '从手机相册选择照片，预览后发送到相框。' : '请检查相框的 SD 卡，然后刷新图库。'}}</view>
+    <navigator wx:if="{{sdMounted}}" class="primary" open-type="switchTab" url="/pages/compose/index">上传第一张照片</navigator>
   </view>
 
   <button wx:if="{{next}}" class="task-bar tone-apricot" bindtap="more" disabled="{{busy}}">
@@ -126,7 +127,7 @@
       <view class="line-icon sm icon-refresh"></view>
     </view>
     <view class="task-content">
-      <view class="task-meta">分页游标读取</view>
+      <view class="task-meta">相框图库</view>
       <view class="task-title">继续加载更多画面</view>
     </view>
     <view class="task-pill">下一页</view>

@@ -5,21 +5,8 @@
   <view class="status-copy" hover-class="status-tapped" hover-stay-time="110" bindtap="tapStatus">
     <view class="status-line">
       <view class="status-dot {{state}} {{refreshing ? 'refreshing' : ''}}"></view>
-      <view class="status-scroll" id="status-scroll">
-        <view
-          class="status-scroll-track {{marquee ? 'is-marquee' : ''}}"
-          style="{{marquee ? 'animation-duration:' + marqueeDuration + 's;' : ''}}"
-        >
-          <view class="status-segment" id="status-segment">
-            <text class="status-connection">{{connectionText}}</text>
-            <text class="status-battery" wx:if="{{batteryText}}">· {{batteryText}}</text>
-          </view>
-          <view class="status-segment" wx:if="{{marquee}}" aria-hidden="true">
-            <text class="status-connection">{{connectionText}}</text>
-            <text class="status-battery" wx:if="{{batteryText}}">· {{batteryText}}</text>
-          </view>
-        </view>
-      </view>
+      <text class="status-connection">{{connectionText}}</text>
+      <text class="status-battery" wx:if="{{batteryText}}">{{batteryText}}</text>
     </view>
     <view class="status-environment" wx:if="{{showEnvironment && connected && environmentText}}">
       {{environmentText}}

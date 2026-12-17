@@ -13,8 +13,6 @@ Component({
     connectionText: "未连接",
     batteryText: "",
     environmentText: "",
-    marquee: false,
-    marqueeDuration: 0,
   },
 
   pageLifetimes: {
@@ -103,7 +101,6 @@ Component({
           batteryText: "",
           environmentText: "",
         })
-        this.scheduleMeasure()
         return
       }
       const kind = session.activeKind() === "bluetooth" ? "蓝牙" : "Wi-Fi"
@@ -112,11 +109,10 @@ Component({
       this.setData({
         connected: true,
         state: hasError ? "error" : "online",
-        connectionText: hasError ? `连接异常 · ${kind}` : `已连接 · ${kind}`,
-        batteryText: last ? formatBattery(last) : "",
+        connectionText: hasError ? `${kind}异常` : `${kind}已连接`,
+        batteryText: formatBattery(last, true),
         environmentText: last ? formatEnvironment(last) : "",
       })
-      this.scheduleMeasure()
     },
 
     tapStatus() {
@@ -157,26 +153,6 @@ Component({
         this.polling = false
         if (this.visible && this.data.refreshing) this.setData({ refreshing: false })
       }
-    },
-
-    scheduleMeasure() {
-      if (!this.visible) return
-      wx.nextTick(() => {
-        if (!this.visible) return
-        const query = this.createSelectorQuery()
-        query.select("#status-scroll").boundingClientRect()
-        query.select("#status-segment").boundingClientRect()
-        query.exec((result) => {
-          const box = result && result[0]
-          const segment = result && result[1]
-          if (!box || !segment || !box.width || !segment.width) return
-          const overflow = segment.width > box.width + 1
-          const duration = overflow ? Math.max(6, Math.min(20, Math.round(segment.width / 40))) : 0
-          if (this.data.marquee !== overflow || this.data.marqueeDuration !== duration) {
-            this.setData({ marquee: overflow, marqueeDuration: duration })
-          }
-        })
-      })
     },
   },
 })
