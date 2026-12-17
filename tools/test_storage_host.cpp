@@ -1593,6 +1593,23 @@ void test_factory_reset_screen_marker_and_power_boundary()
     }
 }
 
+void test_city_slots()
+{
+    Fixture fixture;
+    std::vector<uint8_t> first(kWeatherCityBitmapBytes, 0x55);
+    std::vector<uint8_t> second(kWeatherCityBitmapBytes, 0xaa);
+    std::vector<uint8_t> buffer(kWeatherCityBitmapBytes);
+    const auto old_crc = weather_city_bitmap_crc(first.data(), first.size());
+    const auto new_crc = weather_city_bitmap_crc(second.data(), second.size());
+    write_bytes(test_path("LumenFolio/weather.city"), first);
+    check(board_sd_stage_city(old_crc, second.data()) == ESP_OK, "stage second city");
+    check(board_sd_read_city(old_crc, buffer.data()) && buffer == first, "before config commit old city survives");
+    check(board_sd_read_city(new_crc, buffer.data()) && buffer == second, "after commit new city selected");
+    first[0] = 0;
+    check(board_sd_stage_city(new_crc, first.data()) == ESP_OK, "alternate city slot");
+    check(board_sd_read_city(new_crc, buffer.data()) && buffer == second, "second slot protected");
+}
+
 void test_large_playlist()
 {
     Fixture fixture;
@@ -1784,6 +1801,7 @@ int main(int argc, char **argv)
         {"http_reset_response_and_ble_cleanup", test_http_reset_response_and_ble_cleanup},
         {"factory_reset_screen_marker_and_power_boundary",
          test_factory_reset_screen_marker_and_power_boundary},
+        {"city_slots", test_city_slots},
         {"large_playlist", test_large_playlist},
         {"failed_rotation", test_failed_rotation},
         {"sd_hotplug_state_machine", test_sd_hotplug_state_machine},

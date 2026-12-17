@@ -25,6 +25,7 @@
 #include "esp_vfs_fat.h"
 #include "sdmmc_cmd.h"
 #include "storage_reset_policy.h"
+#include "weather_policy.h"
 #include "storage_name.h"
 #include "storage_fault_hooks.h"
 
@@ -67,6 +68,9 @@ constexpr ResetCacheFile kResetCacheFiles[] = {
     {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.cache", "weather.cache", true},
     {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.cache.tmp", "weather.cache.tmp", true},
     {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.cache.bak", "weather.cache.bak", true},
+    {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.city2", "weather.city2", false},
+    {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.city2.tmp", "weather.city2.tmp", false},
+    {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.city2.bak", "weather.city2.bak", false},
     {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.city", "weather.city", false},
     {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.city.tmp", "weather.city.tmp", false},
     {BOARD_SD_MOUNT_POINT "/LumenFolio/weather.city.bak", "weather.city.bak", false},
@@ -2674,6 +2678,32 @@ size_t board_sd_read_system(const char *name, void *bytes, size_t limit)
     const bool complete = fgetc(file) == EOF && !ferror(file);
     fclose(file);
     return complete ? size : 0;
+}
+
+static bool city_matches(const char *slot, uint32_t crc, uint8_t *bytes)
+{
+    return crc && board_sd_read_system(slot, bytes, kWeatherCityBitmapBytes) == kWeatherCityBitmapBytes &&
+           weather_city_bitmap_crc(bytes, kWeatherCityBitmapBytes) == crc;
+}
+
+bool board_sd_read_city(uint32_t crc, uint8_t *bytes)
+{
+    return bytes && (city_matches("weather.city", crc, bytes) || city_matches("weather.city2", crc, bytes));
+}
+
+esp_err_t board_sd_stage_city(uint32_t active_crc, const uint8_t *bytes)
+{
+    if (!bytes) return ESP_ERR_INVALID_ARG;
+    const uint32_t crc = weather_city_bitmap_crc(bytes, kWeatherCityBitmapBytes);
+    if (!crc) return ESP_ERR_INVALID_ARG;
+    std::unique_ptr<uint8_t, decltype(&free)> scratch(
+        static_cast<uint8_t *>(heap_caps_malloc(kWeatherCityBitmapBytes, MALLOC_CAP_SPIRAM)), free);
+    if (!scratch) return ESP_ERR_NO_MEM;
+    if (board_sd_read_city(crc, scratch.get())) return ESP_OK;
+    const char *slot = city_matches("weather.city", active_crc, scratch.get()) ? "weather.city2" : "weather.city";
+    const auto err = board_sd_save_system(slot, bytes, kWeatherCityBitmapBytes);
+    if (err != ESP_OK) return err;
+    return city_matches(slot, crc, scratch.get()) ? ESP_OK : ESP_ERR_INVALID_CRC;
 }
 
 esp_err_t board_sd_snapshot_system(const char *name, uint8_t *bytes, size_t limit,

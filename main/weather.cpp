@@ -103,10 +103,7 @@ bool render_and_save_weather(Bulletin &b)
     if (b.city_bitmap_crc != 0) {
         city_bytes = static_cast<uint8_t *>(
             heap_caps_malloc(kWeatherCityBitmapBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        if (city_bytes &&
-            board_sd_read_system("weather.city", city_bytes, kWeatherCityBitmapBytes) ==
-                kWeatherCityBitmapBytes &&
-            weather_city_bitmap_crc(city_bytes, kWeatherCityBitmapBytes) == b.city_bitmap_crc) {
+        if (board_sd_read_city(b.city_bitmap_crc, city_bytes)) {
             city_label = {city_bytes, kWeatherCityBitmapWidth, kWeatherCityBitmapHeight};
         }
     }

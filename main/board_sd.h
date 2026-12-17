@@ -278,6 +278,11 @@ esp_err_t board_sd_load_frame(const char *path);
 esp_err_t board_sd_save_system(const char *name, const void *bytes, size_t size);
 /** @brief 读取不超过 limit 的完整系统文件，成功时返回实际长度。 */
 size_t board_sd_read_system(const char *name, void *bytes, size_t limit);
+
+/** @brief 读取已提交配置引用的城市点阵，调用者提供 kWeatherCityBitmapBytes 字节。 */
+bool board_sd_read_city(uint32_t crc, uint8_t *bytes);
+/** @brief 在配置锁内写入并回读非活动槽，调用者随后提交对应的播放配置。 */
+esp_err_t board_sd_stage_city(uint32_t active_crc, const uint8_t *bytes);
 /**
  * @brief 快照系统文件原始字节，并区分不存在、空文件和超出 limit。
  * @return ESP_OK 成功；ESP_ERR_INVALID_STATE 未挂载；ESP_ERR_INVALID_SIZE 文件超限；

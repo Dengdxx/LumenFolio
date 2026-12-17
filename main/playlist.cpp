@@ -54,6 +54,7 @@ RTC_DATA_ATTR int displayed_day;
 RTC_DATA_ATTR uint64_t midnight_retry;
 RTC_DATA_ATTR uint8_t failures;
 bool midnight_refresh;
+bool weather_snapshot_ready = true;
 
 RTC_DATA_ATTR char current[BOARD_SD_FRAME_NAME_BYTES];
 RTC_DATA_ATTR char cursor[BOARD_SD_FRAME_NAME_BYTES];
@@ -174,7 +175,7 @@ bool weather_visible_locked()
     PhotoRule rule = {};
     if (!explicit_rule_locked(kWeatherFile, rule) || !rule.enabled) return false;
     const WeatherOptions options = weather_options_locked();
-    return options.enabled && weather_location_valid(options) && weather_configured();
+    return weather_snapshot_ready && options.enabled && weather_location_valid(options) && weather_configured();
 }
 
 bool component_visible_locked(const char *name)
@@ -427,6 +428,7 @@ esp_err_t save_rule(cJSON *body)
 
     const bool is_weather_id = cJSON_IsString(id) && !strcmp(id->valuestring, kWeatherId);
     const bool is_weather_file = cJSON_IsString(id) && !strcasecmp(id->valuestring, kWeatherFile);
+    if ((is_weather_id || is_weather_file) && weather_busy()) return ESP_ERR_NOT_ALLOWED;
     const bool updates_rule = !order || has_rule;
     const WeatherOptions previous_weather = weather_options_locked();
     if (is_weather_id && updates_rule && !valid_hours(field(body, "hours"))) {
@@ -469,7 +471,7 @@ esp_err_t save_rule(cJSON *body)
     }
 
     std::unique_ptr<uint8_t, decltype(&free)> pending_city_bitmap(nullptr, free);
-    std::unique_ptr<uint8_t, decltype(&free)> previous_city_bitmap(nullptr, free);
+    bool invalidate_snapshot = false;
     bool clear_city_bitmap = false;
     if (!order || has_rule) {
         if (is_weather_id) {
@@ -567,9 +569,7 @@ esp_err_t save_rule(cJSON *body)
             }
             if (!w.location_configured) pending_city_bitmap.reset();
             clear_city_bitmap = w.city_bitmap_crc == 0 && previous_weather.city_bitmap_crc != 0;
-            if (weather_snapshot_options_changed(previous_weather, w) && !weather_invalidate_snapshot()) {
-                return ESP_FAIL;
-            }
+            invalidate_snapshot = weather_snapshot_options_changed(previous_weather, w);
             if (!sync_weather_object(next.get(), w) ||
                 !set_photo_rule(field(next.get(), "photos"), kWeatherFile, w.enabled, w.minutes)) {
                 return ESP_ERR_NO_MEM;
@@ -598,36 +598,25 @@ esp_err_t save_rule(cJSON *body)
 
     std::unique_ptr<char, decltype(&cJSON_free)> data(cJSON_PrintUnformatted(next.get()), cJSON_free);
     if (!data || strlen(data.get()) > kLimit) return ESP_ERR_NO_MEM;
-    if (pending_city_bitmap) {
-        if (previous_weather.city_bitmap_crc != 0) {
-            previous_city_bitmap.reset(static_cast<uint8_t *>(heap_caps_malloc(
-                kWeatherCityBitmapBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
-            if (previous_city_bitmap &&
-                (board_sd_read_system("weather.city", previous_city_bitmap.get(),
-                                      kWeatherCityBitmapBytes) != kWeatherCityBitmapBytes ||
-                 weather_city_bitmap_crc(previous_city_bitmap.get(), kWeatherCityBitmapBytes) !=
-                     previous_weather.city_bitmap_crc)) {
-                previous_city_bitmap.reset();
-            }
-        }
-        if (board_sd_save_system("weather.city", pending_city_bitmap.get(),
-                                 kWeatherCityBitmapBytes) != ESP_OK) {
-            return ESP_FAIL;
-        }
-    }
-    if (board_sd_save_system("playlist.json", data.get(), strlen(data.get())) != ESP_OK) {
-        if (pending_city_bitmap) {
-            if (previous_city_bitmap) {
-                (void)board_sd_save_system("weather.city", previous_city_bitmap.get(),
-                                           kWeatherCityBitmapBytes);
-            } else {
-                (void)board_sd_remove_system("weather.city");
-            }
-        }
+    // 先写非活动槽。playlist.json 中的校验值是唯一提交点，失败时旧槽仍可读。
+    if (pending_city_bitmap &&
+        board_sd_stage_city(previous_weather.city_bitmap_crc, pending_city_bitmap.get()) != ESP_OK) {
         return ESP_FAIL;
     }
-    if (clear_city_bitmap) (void)board_sd_remove_system("weather.city");
+    if (board_sd_save_system("playlist.json", data.get(), strlen(data.get())) != ESP_OK) {
+        return ESP_FAIL;
+    }
     config.swap(next);
+    bool cleanup_ok = true;
+    if (clear_city_bitmap) {
+        const auto primary = board_sd_remove_system("weather.city");
+        const auto secondary = board_sd_remove_system("weather.city2");
+        cleanup_ok = primary == ESP_OK && secondary == ESP_OK;
+    }
+    if (is_weather_id || is_weather_file) {
+        weather_snapshot_ready = (!invalidate_snapshot || weather_invalidate_snapshot()) &&
+                                 weather_ensure_file(weather_options_locked());
+    }
     if (current[0] && !component_visible_locked(current)) {
         current[0] = '\0';
         cursor[0] = '\0';
@@ -635,11 +624,11 @@ esp_err_t save_rule(cJSON *body)
         midnight_refresh = false;
         deadline = 0;
     }
-    if (is_weather_id || is_weather_file) {
-        (void)weather_ensure_file(weather_options_locked());
-    }
     if (!order) schedule(true);
     app_wake_display();
+    if (!cleanup_ok || ((is_weather_id || is_weather_file) && !weather_snapshot_ready)) {
+        return ESP_ERR_INVALID_STATE;
+    }
     return ESP_OK;
 }
 
@@ -727,6 +716,14 @@ esp_err_t handle_playlist(httpd_req_t *request)
                 if (!reply) result = ESP_ERR_NO_MEM;
             }
         }
+    }
+    if (result == ESP_ERR_NOT_ALLOWED) {
+        httpd_resp_set_status(request, "409 Conflict");
+        return httpd_resp_sendstr(request, "天气正在更新，请稍后再保存");
+    }
+    if (result == ESP_ERR_INVALID_STATE) {
+        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                   "配置已保存，天气文件更新失败，请检查 SD 卡后重新保存");
     }
     if (result == ESP_ERR_INVALID_ARG) return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "照片、排序或轮播时长无效");
     if (result != ESP_OK) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "无法保存轮播，请检查 SD 卡空间");
@@ -1139,6 +1136,7 @@ esp_err_t load_playlist_settings(bool load_saved)
         if (!config) return ESP_ERR_NO_MEM;
         if (load_saved) {
             const bool weather_changed = normalize_weather_config(config.get());
+            weather_snapshot_ready = weather_ensure_file(weather_options_locked());
             bool registered = false;
             const bool registry_changed =
                 migrate_widget_registry(config.get(), had_saved_config, registered);
@@ -1160,7 +1158,6 @@ esp_err_t load_playlist_settings(bool load_saved)
             schedule(true);
         }
     }
-    if (load_saved) weather_ensure_file(playlist_weather());
     return ESP_OK;
 }
 

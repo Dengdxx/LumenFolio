@@ -613,7 +613,7 @@ bool weather_configured()
 
 bool weather_ensure_file(const WeatherOptions &)
 {
-    return false;
+    return true;
 }
 
 bool weather_prepare(const WeatherOptions &, bool)

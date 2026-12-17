@@ -11,7 +11,7 @@ bool weather_provision(const char *line);
 bool weather_configured();
 /** @brief 确保根目录存在可用的 weather.bin；地点确认后初始化空白模板。 */
 bool weather_ensure_file(const WeatherOptions &options);
-/** @brief 地点或小时数变化前清缓存并把有效旧快照替换为空白模板。 */
+/** @brief 提交地点或小时数变更后清缓存并把有效旧快照替换为空白模板。 */
 bool weather_invalidate_snapshot();
 /** @brief 由显示任务独占，联网、绘制并保存合法 EPD1 帧。失败时闪红灯并回退上次缓存。 */
 bool weather_prepare(const WeatherOptions &options, bool force);
