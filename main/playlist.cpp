@@ -39,6 +39,8 @@ Json config(nullptr, cJSON_Delete);
 // 仅由显示任务和配置接口在锁内更新。RTC 计数不随 SNTP 校时跳变。
 RTC_DATA_ATTR uint64_t deadline;
 RTC_DATA_ATTR int displayed_day;
+RTC_DATA_ATTR uint64_t midnight_retry;
+RTC_DATA_ATTR uint8_t failures;
 bool midnight_refresh;
 
 RTC_DATA_ATTR char current[BOARD_SD_FRAME_NAME_BYTES];
@@ -49,7 +51,7 @@ bool date_changed()
 {
     if (!widget_dynamic(current)) return false;
     const int today = widget_day();
-    return today && today != displayed_day;
+    return today && today != displayed_day && esp_rtc_get_time_us() >= midnight_retry;
 }
 
 cJSON *field(const cJSON *object, const char *name)
@@ -295,7 +297,12 @@ void schedule(bool success)
     if (weather.enabled && (!photos || !strcasecmp(current, kWeatherFile) || !strcmp(current, kWeatherId))) {
         duration = weather.minutes ? weather.minutes : global_minutes;
     }
-    deadline = esp_rtc_get_time_us() + kSecond * (success ? duration * 60 : 60);
+    // 渐进退避，连续失败时最多每 30 分钟尝试一次，成功后恢复正常间隔。
+    if (!success) {
+        duration = std::min(30, 5 << failures);
+        if (failures < 3) ++failures;
+    }
+    deadline = esp_rtc_get_time_us() + kSecond * duration * 60;
     app_reschedule_power();
 }
 
@@ -1190,8 +1197,10 @@ void playlist_resume(const char *name, int day)
     }
     const bool retained = current[0] && !strcasecmp(current, name);
     strlcpy(current, name, sizeof(current));
-    strlcpy(cursor, name, sizeof(cursor));
     if (!retained) {
+        midnight_retry = 0;
+        failures = 0;
+        strlcpy(cursor, name, sizeof(cursor));
         displayed_day = day;
         schedule(true);
     }
@@ -1234,6 +1243,8 @@ bool playlist_replacement(int start, const char *skip, char *name, size_t size)
 void playlist_reset_restore_state()
 {
     std::lock_guard lock(config_lock);
+    midnight_retry = 0;
+    failures = 0;
     deadline = 0;
     displayed_day = 0;
     midnight_refresh = false;
@@ -1646,6 +1657,9 @@ uint32_t playlist_sleep_seconds()
     if (visible_current && widget_dynamic(current) && widget_day()) {
         const uint32_t midnight = 86400 - (time(nullptr) + 28800) % 86400;
         check = std::min(check, midnight);
+        if (midnight_retry > now) {
+            check = std::min<uint64_t>(check, (midnight_retry - now + kSecond - 1) / kSecond);
+        }
     }
     if (!deadline) return check;
     if (now >= deadline) return 1;
@@ -1699,7 +1713,13 @@ bool playlist_next(char *name, size_t size)
         const char *id = names[index];
         if (!component_visible_locked(id) || !rule_for_locked(id).enabled) continue;
         const bool is_weather = strcasecmp(id, kWeatherFile) == 0;
-        if (!is_weather && !strcasecmp(current, id) && !date_changed()) break;
+        if (!is_weather && !strcasecmp(current, id) && !date_changed()) {
+            // 仅剩当前一张可播时，下一轮仍要重新尝试之前跳过的项目。
+            strlcpy(cursor, current, sizeof(cursor));
+            break;
+        }
+        // 尝试位置与实际屏幕分开保存，坏帧和离线天气不会一直挡住后续项目。
+        strlcpy(cursor, id, sizeof(cursor));
         strlcpy(name, id, size);
         free(names);
         return true;
@@ -1712,10 +1732,14 @@ bool playlist_next(char *name, size_t size)
 void playlist_shown(const char *name, bool success)
 {
     std::lock_guard lock(config_lock);
+    if (success) {
+        failures = 0;
+        midnight_retry = 0;
+    }
     if (midnight_refresh) {
         midnight_refresh = false;
-        displayed_day = widget_day();
-        if (!success) schedule(false);
+        if (success) displayed_day = widget_day();
+        else midnight_retry = esp_rtc_get_time_us() + 300 * kSecond;
         return;
     }
     if (success) {

@@ -1593,6 +1593,27 @@ void test_factory_reset_screen_marker_and_power_boundary()
     }
 }
 
+void test_failed_rotation()
+{
+    Fixture fixture;
+    for (const char *name : {"a.bin", "bad.bin", "b.bin"}) write_bytes(test_path(name), photo_frame());
+    write_playlist(R"({"enabled":true,"minutes":5,"order":["a.bin","bad.bin","b.bin"],"photos":{}})");
+    load_playlist();
+    playlist_resume("a.bin", 0);
+    hostAdvanceSeconds(301);
+    char name[BOARD_SD_FRAME_NAME_BYTES] = {};
+    check(playlist_next(name, sizeof(name)) && !strcmp(name, "bad.bin"), "first rotation target");
+    playlist_shown(name, false);
+    playlist_current(name, sizeof(name));
+    check(!strcmp(name, "a.bin"), "failed frame is not the visible frame");
+    playlist_resume("a.bin", 0);
+    hostAdvanceSeconds(61);
+    check(!playlist_due(), "failure does not retry each minute");
+    hostAdvanceSeconds(240);
+    check(playlist_next(name, sizeof(name)) && !strcmp(name, "b.bin"), "skip failed target after sleep");
+    playlist_shown(name, true);
+}
+
 void test_sd_hotplug_state_machine()
 {
     {
@@ -1749,6 +1770,7 @@ int main(int argc, char **argv)
         {"http_reset_response_and_ble_cleanup", test_http_reset_response_and_ble_cleanup},
         {"factory_reset_screen_marker_and_power_boundary",
          test_factory_reset_screen_marker_and_power_boundary},
+        {"failed_rotation", test_failed_rotation},
         {"sd_hotplug_state_machine", test_sd_hotplug_state_machine},
     };
     for (const auto &test : tests) {

@@ -49,6 +49,7 @@ void hostClearEvents();
 std::string hostResponseBody();
 std::string hostResponseStatus();
 
+void hostAdvanceSeconds(uint32_t seconds);
 void hostResetAppState();
 void hostSetSdSlotPresent(bool present);
 void hostSetSdMountResult(esp_err_t result);

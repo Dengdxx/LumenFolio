@@ -62,7 +62,7 @@ int g_cancel_count = 0;
 int g_wifi_load_count = 0;
 int g_wifi_stop_count = 0;
 int g_ble_suspend_count = 0;
-int g_fake_timer = 1000;
+int64_t g_fake_timer = 1000;
 bool g_host_sd_present = false;
 esp_err_t g_host_sd_mount_result = ESP_FAIL;
 sdmmc_card_t g_host_sd_mount_card = {};
@@ -1086,6 +1086,11 @@ std::string hostResponseBody()
 std::string hostResponseStatus()
 {
     return g_response_status;
+}
+
+void hostAdvanceSeconds(uint32_t seconds)
+{
+    g_fake_timer += int64_t(seconds) * 1000000;
 }
 
 void hostResetAppState()
