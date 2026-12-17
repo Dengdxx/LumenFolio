@@ -31,7 +31,7 @@ function loadWeatherModule(responder) {
   return { weather: require(weatherPath), calls }
 }
 
-async function testFuzzyLocationIsDisabledForDeviceDebugging() {
+async function testFuzzyLocationAfterPrivacy() {
   const calls = []
   const wxMock = {
     requirePrivacyAuthorize({ success }) {
@@ -49,11 +49,16 @@ async function testFuzzyLocationIsDisabledForDeviceDebugging() {
     },
   }
   const location = loadLocationModule(wxMock)
-  await assert.rejects(
-    () => location.requestLocationOnce(),
-    /自动定位已暂停，请手动输入城市名称/,
-  )
-  assert.deepEqual(calls, [], "自动定位暂停时不应调用任何微信定位或隐私接口")
+  assert.deepEqual(await location.requestLocationOnce(), { latitude: 31.23, longitude: 121.47 })
+  assert.deepEqual(calls, ["privacy", "fuzzy"])
+  wxMock.requirePrivacyAuthorize = ({ fail }) => fail({ errMsg: "requirePrivacyAuthorize:fail" })
+  await assert.rejects(location.requestLocationOnce(), /隐私/)
+  assert.deepEqual(calls, ["privacy", "fuzzy"])
+  delete wxMock.requirePrivacyAuthorize
+  wxMock.getFuzzyLocation = ({ success }) => success({ latitude: NaN, longitude: 121 })
+  await assert.rejects(location.requestLocationOnce(), /定位结果无效/)
+  delete wxMock.getFuzzyLocation
+  await assert.rejects(location.requestLocationOnce(), /不支持模糊定位/)
 }
 
 async function testPlaceLabelPreservesChineseNamesWithoutDuplicates() {
@@ -69,13 +74,13 @@ async function testPlaceLabelPreservesChineseNamesWithoutDuplicates() {
   assert.equal(location.placeLabel(null), "")
 }
 
-async function testAppJsonDoesNotDeclareFuzzyLocationWhileDisabled() {
+async function testAppJsonDeclaresFuzzyLocation() {
   const appJson = JSON.parse(fs.readFileSync(
     path.resolve(__dirname, "../miniprogram/app.json"),
     "utf8",
   ))
-  assert.deepEqual(appJson.requiredPrivateInfos || [], [])
-  assert.equal(appJson.permission["scope.userFuzzyLocation"], undefined)
+  assert.deepEqual(appJson.requiredPrivateInfos, ["getFuzzyLocation"])
+  assert.match(appJson.permission["scope.userFuzzyLocation"].desc, /天气/)
   assert.ok(appJson.permission["scope.userLocation"], "保留原有蓝牙发现权限配置")
 }
 
@@ -184,9 +189,9 @@ async function testSessionDelegatesCityQueriesToLocalIndex() {
 }
 
 Promise.resolve()
-  .then(testFuzzyLocationIsDisabledForDeviceDebugging)
+  .then(testFuzzyLocationAfterPrivacy)
   .then(testPlaceLabelPreservesChineseNamesWithoutDuplicates)
-  .then(testAppJsonDoesNotDeclareFuzzyLocationWhileDisabled)
+  .then(testAppJsonDeclaresFuzzyLocation)
   .then(testCityIndexLoadsOnlyWhenSearchRuns)
   .then(testLocalCitySearchFindsShanghaiSongjiangWithoutNetwork)
   .then(testLocalCitySearchValidatesInput)

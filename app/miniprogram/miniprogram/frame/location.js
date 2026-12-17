@@ -14,8 +14,6 @@ function privacyAuthorize() {
   })
 }
 
-/*
-// 真机调试阶段暂停自动定位，待微信公众平台开通模糊定位接口后恢复。
 function getWxFuzzyLocation() {
   return new Promise((resolve, reject) => {
     if (typeof wx.getFuzzyLocation !== "function") {
@@ -32,7 +30,6 @@ function getWxFuzzyLocation() {
     })
   })
 }
-*/
 
 function isValidCoordinate(latitude, longitude) {
   return Number.isFinite(latitude) && Number.isFinite(longitude) &&
@@ -60,23 +57,14 @@ function placeLabel(place) {
   return parts.join(" · ")
 }
 
-/**
- * 用户点击后的唯一定位入口。
- *
- * 自动定位目前已暂停，保留入口给页面做统一降级提示；不调用微信定位接口。
- * @returns {Promise<{latitude:number, longitude:number}>}
- */
+// 只在用户点击获取位置后申请隐私授权，坐标按天气接口的精度保留两位。
 async function requestLocationOnce() {
-  // 原实现待真机调试通过且平台接口开通后恢复：
-  // await privacyAuthorize()
-  // const { latitude, longitude } = await getWxFuzzyLocation()
-  // if (!isValidCoordinate(latitude, longitude)) {
-  //   throw Object.assign(new Error("定位结果无效"), { stage: "location" })
-  // }
-  // return { latitude: roundCoordinate(latitude), longitude: roundCoordinate(longitude) }
-  throw Object.assign(new Error("自动定位已暂停，请手动输入城市名称。"), {
-    stage: "location-disabled",
-  })
+  await privacyAuthorize()
+  const { latitude, longitude } = await getWxFuzzyLocation()
+  if (!isValidCoordinate(latitude, longitude)) {
+    throw Object.assign(new Error("定位结果无效，请重新获取位置。"), { stage: "location" })
+  }
+  return { latitude: roundCoordinate(latitude), longitude: roundCoordinate(longitude) }
 }
 
 module.exports = {

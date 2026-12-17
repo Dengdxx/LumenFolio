@@ -56,8 +56,12 @@
     ]
   },
   "permission": {
+    "scope.userFuzzyLocation": {
+      "desc": "用于匹配附近城市，确认后设置相框天气地点。"
+    },
     "scope.userLocation": {
       "desc": "用于发现附近蓝牙设备。"
     }
-  }
+  },
+  "requiredPrivateInfos": ["getFuzzyLocation"]
 }

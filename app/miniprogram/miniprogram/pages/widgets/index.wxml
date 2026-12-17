@@ -30,13 +30,11 @@
         <switch color="#249970" checked="{{playlist.weather.enabled}}" disabled="{{playlistBusy || busy || !playlist.weather.configured}}" bindchange="toggleWeather" />
       </view>
       <view class="muted">{{playlist.enabled ? '天气（weather.bin）可在图库调整顺序，展示时自动联网更新。' : '单独开启时，相框按展示时长更新天气。'}}</view>
-      <view class="muted" wx:if="{{!playlist.weather.location_configured}}">尚未设置天气位置。请手动输入城市，确认后才会写入相框。</view>
+      <view class="muted" wx:if="{{!playlist.weather.location_configured}}">可获取当前位置或手动输入城市，确认后才会写入相框。</view>
       <view class="muted" wx:if="{{!playlist.weather.credential_configured}}">天气凭据未配置：请通过 USB 为相框配置和风天气凭据。</view>
       <view class="muted" wx:if="{{playlist.weather.credential_configured && playlist.weather.location_configured && weatherReady}}">天气位置已确认。开启天气后，相框会按展示时长联网更新天气。</view>
-      <!-- 真机调试期间关闭自动定位，待平台接口授权后恢复：
-      <button class="primary" wx:if="{{!weatherReady && !editingPlace}}" bindtap="detectLocation" disabled="{{playlistBusy || busy || locating}}">获取当前位置</button>
-      -->
-      <button class="quiet" wx:if="{{!weatherReady && !editingPlace}}" bindtap="editPlace" disabled="{{playlistBusy || busy}}">手动输入城市</button>
+      <button class="primary" wx:if="{{!weatherReady && !editingPlace}}" bindtap="detectLocation" disabled="{{playlistBusy || busy || locating}}">{{locating ? '正在定位…' : '获取当前位置'}}</button>
+      <button class="quiet" wx:if="{{!weatherReady && !editingPlace}}" bindtap="editPlace" disabled="{{playlistBusy || busy || locating}}">手动输入城市</button>
       <block wx:if="{{playlist.weather.location_configured}}">
         <view class="field-group">
           <view class="field-label">展示时长</view>
@@ -76,9 +74,7 @@
             <view class="city-result-check" wx:if="{{selectedIndex == index}}">已选</view>
           </view>
         </view>
-        <!-- 真机调试期间关闭自动重新定位，待平台接口授权后恢复：
         <button class="quiet place-location-btn" bindtap="detectLocation" disabled="{{playlistBusy || busy || locating || searchingCity}}">{{locating ? '正在重新定位…' : (weatherReady ? '重新获取位置' : '获取当前位置')}}</button>
-        -->
         <view class="place-actions">
           <button class="quiet" bindtap="editPlace" disabled="{{playlistBusy || busy}}">取消</button>
           <button class="primary" bindtap="savePlace" disabled="{{playlistBusy || busy || !selectedPlace}}">保存位置</button>

@@ -59,7 +59,6 @@ Page({
     this.pageSession = session
     this.setData({ connected: !!session })
     if (!session) return
-    // 自动定位和坐标反查回填已暂时关闭，手动城市搜索保持可用。
     if (this.data.kind === "weather") this.syncPlaylist()
     else if (!this.data.kind) this.loadItems()
   },
@@ -71,7 +70,6 @@ Page({
     this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
     this.locationTicket = (this.locationTicket || 0) + 1
     this.citySearchTicket = (this.citySearchTicket || 0) + 1
-    this.cityBackfillKey = ""
     if (this.data.locating || this.data.searchingCity) {
       this.setData({ locating: false, searchingCity: false })
     }
@@ -266,7 +264,8 @@ Page({
 
   detectLocation() {
     const session = this.pageSession
-    if (!session || !this.data.playlist || this.data.playlistBusy || this.data.busy ||
+    if (!session || session !== workspace.current() || this.data.kind !== "weather" ||
+        !this.data.playlist || this.data.playlistBusy || this.data.busy ||
         this.data.locating || this.data.searchingCity) {
       return Promise.resolve()
     }
@@ -295,7 +294,7 @@ Page({
         return candidate
       })
       .then((candidate) => {
-        if (!candidate) return
+        if (!candidate || !current()) return
         const { label } = candidate
         return new Promise((resolve) => {
           wx.showModal({
@@ -331,14 +330,17 @@ Page({
                 resolve()
               }
             },
-            fail: () => resolve(),
+            fail: () => {
+              if (current()) this.setData({ weatherError: "位置确认未完成，请重新获取或手动选城。" })
+              resolve()
+            },
           })
         })
       })
       .catch((error) => {
         if (!current()) return
         this.citySearchTicket = (this.citySearchTicket || 0) + 1
-        this.setData({
+      this.setData({
           editingPlace: true,
           cityQuery: "",
           cityResults: [],
@@ -379,6 +381,7 @@ Page({
         weatherReady,
         weatherVisible,
       })
+      if (weatherReady && !weatherPlaceLabel) this.backfillWeatherCity()
       if (playlist.weather && playlist.weather.busy) this.watchWeather(session)
       else {
         this.setData({ weatherBusy: false })
@@ -434,22 +437,17 @@ Page({
     }
     const latitude = location.roundCoordinate(weather.latitude)
     const longitude = location.roundCoordinate(weather.longitude)
-    const key = `${latitude},${longitude}`
-    if (this.cityBackfillKey === key) return Promise.resolve()
-    this.cityBackfillKey = key
+    // 老配置已保存坐标，只在页面补充附近地名，避免自动改写设备。
+    const ticket = this.locationTicket
     return session.lookupWeatherPlace(latitude, longitude)
-      .then((place) => {
+      .then(place => {
         if (session !== this.pageSession || session !== workspace.current() ||
-            this.data.kind !== "weather" || this.data.editingPlace || !place || !place.city) return
-        return this.updateWeather(this.buildPlaceChange({
-          ...place,
-          latitude,
-          longitude,
-        }))
+            ticket !== this.locationTicket || this.data.kind !== "weather" ||
+            this.data.editingPlace || this.data.playlist?.weather !== weather) return
+        const label = location.placeLabel(place)
+        if (label) this.setData({ weatherPlaceLabel: label + "附近" })
       })
-      .catch(() => {
-        if (this.cityBackfillKey === key) this.cityBackfillKey = ""
-      })
+      .catch(() => {}) // 旧坐标仍可使用，离线索引未覆盖时允许手动选城。
   },
 
   toggleWeather(event) {
@@ -469,10 +467,9 @@ Page({
   },
 
   editPlace() {
+    this.locationTicket = (this.locationTicket || 0) + 1
     if (this.data.editingPlace) {
-      this.locationTicket = (this.locationTicket || 0) + 1
       this.citySearchTicket = (this.citySearchTicket || 0) + 1
-      this.cityBackfillKey = ""
       this.setData({
         editingPlace: false, cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1,
         locating: false, searchingCity: false, locatedPlace: "", weatherError: "",
@@ -480,7 +477,6 @@ Page({
       return
     }
     this.citySearchTicket = (this.citySearchTicket || 0) + 1
-    this.cityBackfillKey = ""
     this.setData({
       editingPlace: true,
       cityQuery: "",
