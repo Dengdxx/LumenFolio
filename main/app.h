@@ -107,6 +107,21 @@ void app_storage_maintenance_end();
 /** @brief 重命名或恢复出厂维护期间，其他存储读写必须拒绝。 */
 bool app_storage_maintenance_active();
 
+/** @brief 唤醒 SD 热插拔任务，重新检查挂载与播放列表恢复。 */
+void app_wake_storage();
+
+/** @brief 当前 SD 挂载代次；每次重新挂载成功后递增，供客户端失效图库缓存。 */
+uint32_t app_storage_generation();
+
+/**
+ * @brief 暂停 USB-SERIAL-JTAG 控制台并卸载驱动，为 OTG 让出共享 PHY。
+ * @return 控制台任务已停止并卸载驱动返回 true；超时返回 false。
+ */
+bool app_serial_console_suspend();
+
+/** @brief OTG 退出后重新安装 USB-SERIAL-JTAG 驱动并恢复控制台任务；失败时由守护任务重试。 */
+void app_serial_console_resume();
+
 /** @brief 缩略图后台任务仍有排队或运行中的画面读取。 */
 bool app_frame_worker_busy();
 

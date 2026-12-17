@@ -38,6 +38,7 @@ constexpr color kCyan  = {0, kBrightness, kBrightness};
 constexpr color kYellow = {kBrightness, kBrightness, 0};
 constexpr color kGreen = {0, kBrightness, 0};
 constexpr color kRed   = {kBrightness, 0, 0};
+constexpr color kPurple = {kBrightness, 0, kBrightness};
 
 // 绿（100%）到红（0%）的线性渐变。满电/低电阈值尚未标定，先按百分比直接映射。
 color battery_color(uint8_t percent)
@@ -65,16 +66,18 @@ int event_rank(led_event_t event)
     }
 }
 
-// 活动灯语盖过等待和充电：刷新 > 传输 > Pair 等待 > 充电。
+// 刷新与 USB 传输优先，其次无线传输、移动磁盘、Pair 等待和充电。
 int state_rank(led_state_t state)
 {
     switch (state) {
     case LED_STATE_EPD_BUSY:  return 0;
+    case LED_STATE_USB_XFER:  return 0;
     case LED_STATE_BLE_XFER:  return 1;
     case LED_STATE_WIFI_XFER: return 1;
-    case LED_STATE_PAIR_WAIT: return 2;
-    case LED_STATE_CHARGING:  return 3;
-    default:                  return 4;
+    case LED_STATE_USB_DISK:  return 2;
+    case LED_STATE_PAIR_WAIT: return 3;
+    case LED_STATE_CHARGING:  return 4;
+    default:                  return 5;
     }
 }
 
@@ -143,18 +146,21 @@ color state_color(led_state_t state)
     case LED_STATE_BLE_XFER:  return kBlue;
     case LED_STATE_WIFI_XFER: return kCyan;
     case LED_STATE_EPD_BUSY:  return kYellow;
+    case LED_STATE_USB_DISK:  return kPurple;
+    case LED_STATE_USB_XFER:  return kPurple;
     default:                  return kOff;
     }
 }
 
 bool state_is_steady(led_state_t state)
 {
-    return state == LED_STATE_CHARGING;
+    return state == LED_STATE_CHARGING || state == LED_STATE_USB_DISK;
 }
 
 uint32_t state_half_ms(led_state_t state)
 {
-    return (state == LED_STATE_BLE_XFER || state == LED_STATE_WIFI_XFER) ? kFastHalfMs : kSlowHalfMs;
+    return (state == LED_STATE_BLE_XFER || state == LED_STATE_WIFI_XFER ||
+            state == LED_STATE_USB_XFER) ? kFastHalfMs : kSlowHalfMs;
 }
 
 bool same_color(color a, color b)

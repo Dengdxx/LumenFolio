@@ -104,7 +104,7 @@ bool reset_nvs_entry(const char *namespace_name, const char *key, bool preserve_
     if (strcmp(namespace_name, "nimble_bond") == 0) return nimble_peer_key(key);
     if (strcmp(namespace_name, "wifi") == 0) {
         return strcmp(key, "ssid") == 0 || strcmp(key, "password") == 0 ||
-               strcmp(key, "standby") == 0;
+               strcmp(key, "standby") == 0 || strcmp(key, "usb_disk") == 0;
     }
     if (strcmp(namespace_name, "power") == 0) {
         return strcmp(key, "frame_v1") == 0 ||

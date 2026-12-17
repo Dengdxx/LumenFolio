@@ -3,8 +3,11 @@
 #include <cstdio>
 #include <cstring>
 
+#include "app.h"
+#include "board_wifi.h"
 #include "esp_mac.h"
 #include "freertos/FreeRTOS.h"
+#include "usb_disk.h"
 
 namespace {
 
@@ -125,6 +128,7 @@ int deviceStatusJson(char *buf, size_t size)
     char battery[128] = {};
     char env[96] = {};
     char wifi_idle[32] = {};
+    char usb[128] = {};
     int identity_len = 0;
     if (s_identity[0] != '\0') {
         identity_len = snprintf(identity, sizeof(identity), "\"id\":\"%s\"", s_identity);
@@ -135,6 +139,7 @@ int deviceStatusJson(char *buf, size_t size)
     int battery_len = 0;
     int env_len = 0;
     int wifi_idle_len = 0;
+    int usb_len = 0;
 
     if (state.battery_valid) {
         battery_len = snprintf(battery, sizeof(battery),
@@ -159,8 +164,15 @@ int deviceStatusJson(char *buf, size_t size)
             wifi_idle_len = 0;
         }
     }
+    usb_len = snprintf(usb, sizeof(usb),
+                       "\"usb_disk\":%s,\"usb_state\":\"%s\",\"usb_error\":\"%s\",\"storage_generation\":%u",
+                       board_wifi_usb_disk_mode() ? "true" : "false", usb_disk_state_name(),
+                       usb_disk_error_name(), static_cast<unsigned>(app_storage_generation()));
+    if (usb_len < 0 || static_cast<size_t>(usb_len) >= sizeof(usb)) {
+        usb_len = 0;
+    }
 
-    const int lengths[] = {identity_len, battery_len, env_len, wifi_idle_len};
+    const int lengths[] = {identity_len, battery_len, env_len, wifi_idle_len, usb_len};
     size_t total = 0;
     int parts = 0;
     for (const int length : lengths) {
@@ -176,9 +188,9 @@ int deviceStatusJson(char *buf, size_t size)
         return 0;
     }
 
-    const char *segments[] = {identity, battery, env, wifi_idle};
+    const char *segments[] = {identity, battery, env, wifi_idle, usb};
     size_t at = 0;
-    for (size_t index = 0; index < 4; index++) {
+    for (size_t index = 0; index < 5; index++) {
         if (lengths[index] <= 0) {
             continue;
         }

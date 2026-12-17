@@ -143,6 +143,16 @@ async function testPaginationIsNotSharedAcrossCursors() {
   console.log("pagination is not shared across cursors ok")
 }
 
+async function testStorageGenerationInvalidatesCaches() {
+  const session = makeSession()
+  session.recordStatus({ storage_generation: 0 })
+  await session.pictures("sd")
+  assert.ok(session.cachedRead("pictures:sd:"), "the list should be cached before remount")
+  session.recordStatus({ storage_generation: 1 })
+  assert.equal(session.cachedRead("pictures:sd:"), null, "a new SD mount generation must invalidate the list")
+  console.log("storage generation invalidates caches ok")
+}
+
 Promise.resolve()
   .then(testListIsCachedAndReused)
   .then(testRemoveInvalidatesListAndCapacity)
@@ -151,4 +161,5 @@ Promise.resolve()
   .then(testLateResultDoesNotRepopulateCache)
   .then(testExplicitInvalidateIsExposed)
   .then(testPaginationIsNotSharedAcrossCursors)
+  .then(testStorageGenerationInvalidatesCaches)
   .then(() => console.log("read-invalidation ok"))

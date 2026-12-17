@@ -41,6 +41,7 @@ uint32_t now_ms()
     return static_cast<uint32_t>(esp_timer_get_time() / 1000);
 }
 std::atomic<uint8_t> standby_mode{0};
+std::atomic<bool> usb_disk_mode{false};
 bool initialized;
 
 std::atomic<bool> connected{false};
@@ -61,6 +62,7 @@ void load_config()
     memset(current_password, 0, sizeof(current_password));
     current_ip[0] = '\0';
     standby_mode.store(0);
+    usb_disk_mode.store(false);
     provisioned.store(false);
 
     nvs_handle_t handle;
@@ -72,6 +74,11 @@ void load_config()
         standby_mode.store(value);
     } else {
         standby_mode.store(0);
+    }
+    if (nvs_get_u8(handle, "usb_disk", &value) == ESP_OK && value <= 1) {
+        usb_disk_mode.store(value != 0);
+    } else {
+        usb_disk_mode.store(false);
     }
     size_t length = sizeof(current_ssid);
     const esp_err_t ssid_result = nvs_get_str(handle, kSsidKey, current_ssid, &length);
@@ -469,4 +476,25 @@ bool board_wifi_standby()
 esp_err_t board_wifi_set_standby(bool enabled)
 {
     return board_wifi_set_standby_mode(enabled ? 1 : 0);
+}
+
+bool board_wifi_usb_disk_mode()
+{
+    return usb_disk_mode.load();
+}
+
+esp_err_t board_wifi_set_usb_disk_mode(bool enabled)
+{
+    if (app_factory_reset_in_progress()) return ESP_ERR_INVALID_STATE;
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
+    if (err != ESP_OK) return err;
+    err = nvs_set_u8(handle, "usb_disk", enabled ? 1 : 0);
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
+    if (err == ESP_OK) {
+        usb_disk_mode.store(enabled);
+        app_wake_guard();
+    }
+    return err;
 }

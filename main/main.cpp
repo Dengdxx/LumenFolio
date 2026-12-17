@@ -59,6 +59,7 @@
 #include "freertos/semphr.h"
 #include "status.h"
 #include "storage_name.h"
+#include "usb_disk.h"
 #include "wifi_config.h"
 #ifdef LUMEN_EPD_SELF_TEST
 #include "epd_self_test.h"
@@ -152,6 +153,7 @@ std::atomic<bool> s_going_to_sleep{false};
 std::atomic<bool> s_factory_reset_active{false};
 std::atomic<bool> s_storage_maintenance_active{false};
 std::atomic<bool> s_boot_reset_pending{false};
+std::atomic<uint32_t> s_storage_generation{0};
 std::mutex s_storage_mutex;
 std::mutex s_frame_mutex;
 bool s_factory_reset_wifi_active = false;
@@ -164,6 +166,10 @@ TaskHandle_t s_power_task = nullptr;
 TaskHandle_t s_guard_task = nullptr;
 TaskHandle_t s_hotplug_task = nullptr;
 bool s_hotplug_irq_installed = false;
+TaskHandle_t s_serial_task = nullptr;
+SemaphoreHandle_t s_serial_console_stopped = nullptr;
+std::atomic<bool> s_serial_console_stop_requested{false};
+std::atomic<bool> s_serial_console_resume_pending{false};
 
 extern "C" bool storage_write_locked_for_ota()
 {
@@ -375,7 +381,8 @@ void remove_sd_card_edge_watch()
 
 bool external_power()
 {
-    return board_power_charge() != BOARD_CHARGE_IDLE || usb_serial_jtag_is_connected();
+    return board_power_charge() != BOARD_CHARGE_IDLE || usb_serial_jtag_is_connected() ||
+           usb_disk_active();
 }
 
 /** @brief 关机、保护边界附近复测，三组中位数抑制短时跌落。 */
@@ -491,7 +498,7 @@ void publish_power(const board_power_sample_t &sample, bool valid)
         s_last_percent = sample.percent;
     }
     led_state_set(LED_STATE_CHARGING, plugged);
-    const bool ext = plugged || usb_serial_jtag_is_connected();
+    const bool ext = plugged || usb_serial_jtag_is_connected() || usb_disk_active();
     s_low_battery.observe(sample.percent, ext, valid, esp_timer_get_time());
     const bool pending = s_low_battery.strikes == 1;
     if (!s_confirm_low.exchange(pending) && pending) {
@@ -915,11 +922,14 @@ void power_guard_task(void *)
                           display == display_state::starting || display == display_state::busy ||
                           status.phase != otaIdle || app_storage_transfer_pending() ||
                           s_factory_reset_active.load() || s_storage_maintenance_active.load() ||
-                          app_frame_worker_busy();
+                          app_frame_worker_busy() || usb_disk_busy();
         // 浅睡中可能错过充电边沿，守护任务醒来时用实际电平兜底。
         const bool charging = board_power_charge() != BOARD_CHARGE_IDLE;
         if (charging != s_plugged && s_power_task) xTaskNotify(s_power_task, kPowerNotifyEdge, eSetBits);
-        const bool powered = charging || usb_serial_jtag_is_connected();
+        const bool powered = charging || usb_serial_jtag_is_connected() || usb_disk_active();
+        if (s_serial_console_resume_pending.load() && !usb_disk_active()) {
+            app_serial_console_resume();
+        }
         const bool online = powered || board_ble_active() || board_wifi_active();
         if (online != was_online && s_env_task) xTaskNotifyGive(s_env_task);
         was_online = online;
@@ -1021,8 +1031,15 @@ void serial_cmd_task(void *)
     size_t length = 0;
 
     for (;;) {
+        if (s_serial_console_stop_requested.load()) {
+            if (s_serial_console_stopped != nullptr) {
+                xSemaphoreGive(s_serial_console_stopped);
+            }
+            (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            continue;
+        }
         uint8_t ch = 0;
-        if (usb_serial_jtag_read_bytes(&ch, 1, portMAX_DELAY) != 1) {
+        if (usb_serial_jtag_read_bytes(&ch, 1, pdMS_TO_TICKS(50)) != 1) {
             continue;
         }
 
@@ -1585,6 +1602,70 @@ bool app_storage_maintenance_active()
     return s_storage_maintenance_active.load() || s_boot_reset_pending.load();
 }
 
+void app_wake_storage()
+{
+    if (s_hotplug_task != nullptr) xTaskNotifyGive(s_hotplug_task);
+}
+
+uint32_t app_storage_generation()
+{
+    return s_storage_generation.load();
+}
+
+bool app_serial_console_suspend()
+{
+    if (s_serial_task == nullptr) {
+        if (usb_serial_jtag_is_driver_installed()) {
+            const esp_err_t err = usb_serial_jtag_driver_uninstall();
+            if (err != ESP_OK) {
+                ESP_LOGW(kTag, "USB 串口驱动卸载失败：%s", esp_err_to_name(err));
+                return false;
+            }
+        }
+        return true;
+    }
+    if (s_serial_console_stopped != nullptr) {
+        while (xSemaphoreTake(s_serial_console_stopped, 0) == pdTRUE) {}
+    }
+    s_serial_console_stop_requested.store(true);
+    xTaskNotifyGive(s_serial_task);
+    if (s_serial_console_stopped == nullptr ||
+        xSemaphoreTake(s_serial_console_stopped, pdMS_TO_TICKS(1500)) != pdTRUE) {
+        s_serial_console_stop_requested.store(false);
+        xTaskNotifyGive(s_serial_task);
+        return false;
+    }
+    if (usb_serial_jtag_is_driver_installed()) {
+        const esp_err_t err = usb_serial_jtag_driver_uninstall();
+        if (err != ESP_OK) {
+            s_serial_console_stop_requested.store(false);
+            xTaskNotifyGive(s_serial_task);
+            ESP_LOGW(kTag, "USB 串口驱动卸载失败：%s", esp_err_to_name(err));
+            return false;
+        }
+    }
+    return true;
+}
+
+void app_serial_console_resume()
+{
+    if (!usb_serial_jtag_is_driver_installed()) {
+        usb_serial_jtag_driver_config_t config = {};
+        config.tx_buffer_size = 256;
+        config.rx_buffer_size = 256;
+        const esp_err_t err = usb_serial_jtag_driver_install(&config);
+        if (err != ESP_OK) {
+            if (!s_serial_console_resume_pending.exchange(true)) {
+                ESP_LOGW(kTag, "USB 串口驱动恢复失败：%s", esp_err_to_name(err));
+            }
+            return;
+        }
+    }
+    s_serial_console_resume_pending.store(false);
+    s_serial_console_stop_requested.store(false);
+    if (s_serial_task != nullptr) xTaskNotifyGive(s_serial_task);
+}
+
 namespace {
 
 bool same_card_id(const board_sd_card_id &left, const board_sd_card_id &right)
@@ -1647,6 +1728,7 @@ void storage_hotplug_task(void *)
             }
             mounted_card = result.card;
             has_mounted_card = true;
+            s_storage_generation.fetch_add(1);
             s_idle_since_us = esp_timer_get_time();
             app_wake_guard();
             app_wake_display();
@@ -1688,7 +1770,8 @@ bool app_factory_reset_begin(bool &preserve_power_screen)
     {
         std::unique_lock<std::mutex> lock(s_storage_mutex, std::try_to_lock);
         if (!lock.owns_lock() || s_storage_maintenance_active.load() ||
-            s_factory_reset_active.load() || s_boot_reset_pending.load()) {
+            s_factory_reset_active.load() || s_boot_reset_pending.load() ||
+            usb_disk_busy()) {
             return false;
         }
         s_storage_maintenance_active.store(true);
@@ -1829,7 +1912,7 @@ void app_describe(char *buf, size_t size)
     }
 
     const int64_t idle_ms = (esp_timer_get_time() - s_idle_since_us) / 1000;
-    const bool usb = usb_serial_jtag_is_connected();
+    const bool usb = usb_serial_jtag_is_connected() || usb_disk_active();
     const char *sleep_state = s_sleep_hold ? "hold"
                             : (s_plugged || usb) ? "off-powered"
                             : (idle_ms < static_cast<int64_t>(active_idle_timeout_ms()) ? "waiting" : "due");
@@ -1857,6 +1940,9 @@ void app_describe(char *buf, size_t size)
     playlist_current(current, sizeof(current));
     append(buf, size, &used, "sd=%s screen=%d current=%s\n", board_sd_mounted() ? "mounted" : "none",
            int(s_visible_screen.load()), current[0] ? current : "-");
+    append(buf, size, &used, "usb_disk=%d usb_state=%s usb_error=%s storage_generation=%u\n",
+           board_wifi_usb_disk_mode() ? 1 : 0, usb_disk_state_name(), usb_disk_error_name(),
+           static_cast<unsigned>(s_storage_generation.load()));
     int rssi = 0, ch = 0, ps = -1;
     append(buf, size, &used, "ble_encrypted=%d ble_awake=%d\n", board_ble_encrypted(), board_ble_active());
     if (board_wifi_rf_info(&rssi, &ch, &ps)) {
@@ -2124,11 +2210,13 @@ extern "C" void app_main(void)
     }
 
     // 调试串口：USB-SERIAL-JTAG 的输入方向，和日志同一个口。
+    s_serial_console_stopped = xSemaphoreCreateBinary();
     usb_serial_jtag_driver_config_t serial_cfg = {};
     serial_cfg.tx_buffer_size = 256;
     serial_cfg.rx_buffer_size = 256;
     if (usb_serial_jtag_driver_install(&serial_cfg) == ESP_OK) {
-        if (xTaskCreate(serial_cmd_task, "serial_cmd", 5120, nullptr, 3, nullptr) != pdPASS) {
+        if (xTaskCreate(serial_cmd_task, "serial_cmd", 5120, nullptr, 3, &s_serial_task) != pdPASS) {
+            s_serial_task = nullptr;
             ESP_LOGE(kTag, "串口命令任务创建失败");
         }
     } else {
@@ -2147,6 +2235,9 @@ extern "C" void app_main(void)
     if (xTaskCreate(storage_hotplug_task, "sd_hotplug", 4096, nullptr, 3, &s_hotplug_task) != pdPASS) {
         ESP_LOGE(kTag, "SD 热插拔检测任务创建失败");
         s_hotplug_task = nullptr;
+    }
+    if (usb_disk_init() != ESP_OK) {
+        ESP_LOGE(kTag, "USB 移动磁盘任务创建失败");
     }
 
     // 放在最后：未调用则新镜像 60 s 后被回滚。

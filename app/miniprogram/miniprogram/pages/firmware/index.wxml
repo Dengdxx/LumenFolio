@@ -4,7 +4,7 @@
   <view class="hero-header">
     <view class="grow">
       <view class="hero-title">设置</view>
-      <view class="hero-subtitle">联网 · 待机 · 轮播 · 固件更新 · 恢复出厂</view>
+      <view class="hero-subtitle">联网 · 待机 · USB · 轮播 · 固件更新 · 恢复出厂</view>
     </view>
   </view>
 
@@ -140,6 +140,77 @@
       <view wx:elif="{{!wifi}}" class="muted">正在读取蓝牙待机设置…</view>
       <view class="muted">电池供电时，电量 ≤5% 自动关机。按键红闪后回睡，插电后约 1 分钟内恢复。</view>
       <view class="error-banner" wx:if="{{wifiError}}">{{wifiError}}</view>
+    </view>
+  </view>
+
+  <view class="panel-card stack setting-item">
+    <view class="row-between setting-trigger" data-section="usb" bindtap="toggleSection">
+      <view class="row grow">
+        <view class="check-circle solid"><view class="line-icon sm icon-sd"></view></view>
+        <view class="task-content">
+          <view class="task-title">USB 连接模式</view>
+          <view class="task-meta">{{connectionKind === 'bluetooth' ? (usbDiskMode !== null ? usbDiskDesc : (wifi ? '当前固件不支持 USB 磁盘模式' : '读取中…')) : (connected ? '需通过蓝牙会话调整' : '尚未连接相框')}}</view>
+        </view>
+      </view>
+      <view class="task-pill">{{!connected ? '未连接' : (connectionKind !== 'bluetooth' ? '需蓝牙' : (usbDiskShort || '读取中'))}}</view>
+    </view>
+
+    <view class="setting-body stack" wx:if="{{openSection === 'usb'}}">
+      <block wx:if="{{connectionKind === 'bluetooth' && wifi && usbDiskMode !== null}}">
+        <view class="muted">默认仅供电并正常运行。选择移动磁盘后，只有电脑完成 USB 握手才会暂停轮播并交接 SD 卡；充电器接入不会暂停相框。</view>
+        <view class="task-list">
+          <button
+            class="task-bar {{usbDiskMode === 0 ? 'tone-mint selected-bar' : 'tone-blue'}}"
+            data-mode="0"
+            hover-class="tap-pressed"
+            hover-stay-time="110"
+            bindtap="selectUsbDiskMode"
+            disabled="{{usbBusy || busy}}"
+          >
+            <view class="check-circle {{usbDiskMode === 0 ? 'solid' : ''}}">
+              <view class="line-icon sm icon-check" wx:if="{{usbDiskMode === 0}}"></view>
+            </view>
+            <view class="task-content">
+              <view class="task-title">仅供电与正常运行</view>
+              <view class="task-meta">接入充电器或电脑时仍正常轮播，不把 SD 卡交给电脑</view>
+            </view>
+            <view class="task-pill">{{usbDiskMode === 0 ? '已选' : '切换'}}</view>
+          </button>
+
+          <button
+            class="task-bar {{usbDiskMode === 1 ? 'tone-mint selected-bar' : 'tone-yellow'}}"
+            data-mode="1"
+            hover-class="tap-pressed"
+            hover-stay-time="110"
+            bindtap="selectUsbDiskMode"
+            disabled="{{usbBusy || busy}}"
+          >
+            <view class="check-circle {{usbDiskMode === 1 ? 'solid' : ''}}">
+              <view class="line-icon sm icon-check" wx:if="{{usbDiskMode === 1}}"></view>
+            </view>
+            <view class="task-content">
+              <view class="task-title">连接电脑作为移动磁盘</view>
+              <view class="task-meta">电脑握手后暂停轮播，紫灯常亮；实际读写时紫灯快闪</view>
+            </view>
+            <view class="task-pill">{{usbDiskMode === 1 ? '已选' : '切换'}}</view>
+          </button>
+        </view>
+        <view class="notice-banner" wx:if="{{usbDiskMessage}}">{{usbDiskMessage}}</view>
+        <view class="error-banner" wx:if="{{usbDiskError}}">{{usbDiskError}}</view>
+        <view class="muted">移动磁盘模式下请在电脑上安全弹出；弹出或拔线后相框会重新挂载 SD 卡并恢复轮播。</view>
+      </block>
+      <view class="empty-card stack" wx:elif="{{connectionKind === 'wifi'}}">
+        <view class="line-icon icon-sd"></view>
+        <view class="heading">需通过蓝牙调整</view>
+        <view class="muted">当前处于 Wi-Fi 会话，请先到连接页改用蓝牙连接相框后再切换 USB 连接模式。</view>
+      </view>
+      <view class="empty-card stack" wx:elif="{{!connected}}">
+        <view class="line-icon icon-sd"></view>
+        <view class="heading">尚未连接相框</view>
+        <view class="muted">蓝牙连接相框后，可在这里选择仅供电与正常运行，或连接电脑作为移动磁盘。</view>
+      </view>
+      <view wx:elif="{{!wifi}}" class="muted">正在读取 USB 连接设置…</view>
+      <view class="error-banner" wx:if="{{usbDiskError && !(connectionKind === 'bluetooth' && wifi && usbDiskMode !== null)}}">{{usbDiskError}}</view>
     </view>
   </view>
 

@@ -3,7 +3,7 @@ const { forgetDeviceThumbs } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
 const { formatBytes, inspectFirmware } = require("../../frame/protocol")
 const firmwareCloud = require("../../frame/firmware")
-const { wifiSummary, wifiFailure, validationError, standbyInfo, pollWifi } = require("../../frame/wifi")
+const { wifiSummary, wifiFailure, validationError, standbyInfo, usbDiskInfo, pollWifi } = require("../../frame/wifi")
 const { userMessage } = require("../../frame/errors")
 
 Page({
@@ -19,6 +19,14 @@ Page({
     standbyMode: null,
     standbyShort: "",
     standbyDesc: "",
+    usbDiskMode: null,
+    usbDiskShort: "",
+    usbDiskDesc: "",
+    usbDiskState: "",
+    usbDiskStateLabel: "",
+    usbDiskMessage: "",
+    usbDiskError: "",
+    usbBusy: false,
     wifiSsid: "",
     showPassword: false,
     wifiPassword: "",
@@ -53,6 +61,8 @@ Page({
       this.setData({
         selected: "", version: "", progress: "", error: "",
         wifi: null, wifiSsid: "", wifiSummary: "", wifiMessage: "",
+        usbDiskMode: null, usbDiskShort: "", usbDiskDesc: "", usbDiskState: "",
+        usbDiskStateLabel: "", usbDiskMessage: "", usbDiskError: "", usbBusy: false,
       })
     }
     if (!this.unsubscribe) {
@@ -71,6 +81,14 @@ Page({
           wifiPassword: "",
           wifiError: "",
           wifiMessage: "",
+          usbDiskMode: null,
+          usbDiskShort: "",
+          usbDiskDesc: "",
+          usbDiskState: "",
+          usbDiskStateLabel: "",
+          usbDiskMessage: "",
+          usbDiskError: "",
+          usbBusy: false,
           keyboardBottom: 0,
         })
       })
@@ -83,6 +101,14 @@ Page({
         wifiSummary: "",
         wifiError: "",
         wifiMessage: "",
+        usbDiskMode: null,
+        usbDiskShort: "",
+        usbDiskDesc: "",
+        usbDiskState: "",
+        usbDiskStateLabel: "",
+        usbDiskMessage: "",
+        usbDiskError: "",
+        usbBusy: false,
         wifiEditorOpen: false,
         wifiPassword: "",
         keyboardBottom: 0,
@@ -117,7 +143,8 @@ Page({
     this.resetToken = (this.resetToken || 0) + 1
     if (this.data.resetMessage || this.data.resetError || this.data.resetBusy ||
         this.data.wifiEditorOpen || this.data.wifiBusy || this.data.wifiPassword ||
-        this.data.wifiError || this.data.wifiMessage || this.data.keyboardBottom) {
+        this.data.wifiError || this.data.wifiMessage || this.data.usbDiskMessage ||
+        this.data.usbDiskError || this.data.usbBusy || this.data.keyboardBottom) {
       this.setData({
         resetMessage: "",
         resetError: "",
@@ -127,6 +154,14 @@ Page({
         wifiPassword: "",
         wifiError: "",
         wifiMessage: "",
+        usbDiskMode: null,
+        usbDiskShort: "",
+        usbDiskDesc: "",
+        usbDiskState: "",
+        usbDiskStateLabel: "",
+        usbDiskMessage: "",
+        usbDiskError: "",
+        usbBusy: false,
         keyboardBottom: 0,
       })
     }
@@ -152,12 +187,20 @@ Page({
 
   applyWifi(wifi, extra = {}) {
     const standby = standbyInfo(wifi)
+    const usb = usbDiskInfo(wifi)
     this.setData({
       wifi,
       wifiSummary: wifi ? wifiSummary(wifi) : "",
       standbyMode: standby.mode,
       standbyShort: standby.short,
       standbyDesc: standby.desc,
+      usbDiskMode: usb.mode,
+      usbDiskShort: usb.short,
+      usbDiskDesc: usb.desc,
+      usbDiskState: usb.state,
+      usbDiskStateLabel: usb.stateLabel,
+      usbDiskMessage: usb.message,
+      usbDiskError: usb.error,
       ...extra,
     })
   },
@@ -206,6 +249,30 @@ Page({
       this.setData({ wifiError: userMessage(error, "切换蓝牙待机模式失败，请稍后重试。") })
     } finally {
       this.setData({ wifiBusy: false })
+    }
+  },
+
+  async selectUsbDiskMode(event) {
+    const mode = Number(event.currentTarget.dataset.mode)
+    const session = workspace.current()
+    if (!session || session.link.kind !== "bluetooth" || this.data.usbBusy || this.data.busy || ![0, 1].includes(mode)) return
+    if (mode === this.data.usbDiskMode) return
+    this.setData({ usbBusy: true, usbDiskError: "", usbDiskMessage: "" })
+    try {
+      const wifi = await session.wireless(`usb_disk=${mode}`)
+      if (session !== workspace.current()) return
+      const info = usbDiskInfo(wifi)
+      let message = ""
+      if (mode === 0 && (info.state === "connected" || info.state === "ejecting")) {
+        message = "设置已保存，请先在电脑上安全弹出磁盘。"
+      } else if (mode === 1) {
+        message = "已开启，连接电脑后会先确认 USB 握手。"
+      }
+      this.applyWifi(wifi, { usbDiskMessage: message || info.message })
+    } catch (error) {
+      this.setData({ usbDiskError: userMessage(error, "切换 USB 连接模式失败，请稍后重试。") })
+    } finally {
+      this.setData({ usbBusy: false })
     }
   },
 

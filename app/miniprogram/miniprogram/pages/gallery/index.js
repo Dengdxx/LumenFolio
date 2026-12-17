@@ -69,15 +69,40 @@ Page({
         else this.syncWifiPrewarm()
       })
     }
-    this.showSession(workspace.current())
+    const session = workspace.current()
+    const previousSession = this.cachedSession
+    const checkGeneration = Boolean(session && previousSession === session &&
+      typeof session.checkStorageGeneration === "function")
+    this.showSession(session, checkGeneration)
+    if (checkGeneration) this.checkStorageGeneration(session)
   },
 
-  showSession(session) {
+  async checkStorageGeneration(session = workspace.current()) {
+    if (!session || typeof session.checkStorageGeneration !== "function" || this.pageHidden) return
+    try {
+      const changed = await session.checkStorageGeneration(2500)
+      if (session !== workspace.current() || this.pageHidden) return
+      if (this.data.busy || this.data.orderBusy) {
+        if (changed) this.storageRefreshPending = true
+        return
+      }
+      if (changed) await this.refresh(false, true)
+      else if (!this.loadingSession && !this.refreshPending) await this.refresh()
+    } catch {
+      if (session === workspace.current() && !this.pageHidden && !this.data.busy &&
+          !this.data.orderBusy && !this.loadingSession && !this.refreshPending) {
+        await this.refresh()
+      }
+    }
+  },
+
+  showSession(session, skipRefresh = false) {
     if (this.cachedSession !== session) {
       this.cancelPrefetch()
       this.previewRequest += 1
       this.loadingSession = null
       this.refreshPending = false
+      this.storageRefreshPending = false
       this.setData({ pictures: [], sd: "", next: "", busy: false, orderBusy: false })
       this.thumbCache = loadThumbIndex()
       this.cachedSession = session
@@ -114,7 +139,7 @@ Page({
     })
     // 同一会话已经在拉列表时不要再发一次：冷启动时旧页面还没回包，
     // 新页面会重复请求 /frames 与 /frames/storage，蓝桥只有一条通道时后一条会挤掉前一条。
-    if (this.loadingSession !== session && !this.refreshPending) this.refresh()
+    if (!skipRefresh && this.loadingSession !== session && !this.refreshPending) this.refresh()
   },
 
   syncWifiPrewarm() {
@@ -267,6 +292,7 @@ Page({
 
   onHide() {
     this.pageHidden = true
+    this.storageRefreshPending = false
     this.cancelPrefetch()
     this.previewRequest += 1
     this.previewStartAt = 0
@@ -534,12 +560,18 @@ Page({
       this.listFailed = true
       this.setData({ error: userMessage(error, "读取图库失败，请检查相框连接后重试。") })
     } finally {
+      const shouldForceRefresh = this.storageRefreshPending &&
+        this.loadingSession === session && this.refreshPending === refreshKey
       if (this.loadingSession === session && this.refreshPending === refreshKey) {
         this.loadingSession = null
         this.setData({ busy: false })
         if (!this.listFailed || !retrying) this.prewarm()
       }
       if (this.refreshPending === refreshKey) this.refreshPending = false
+      if (shouldForceRefresh && !this.pageHidden && session === workspace.current()) {
+        this.storageRefreshPending = false
+        this.refresh(false, true)
+      }
     }
   },
 

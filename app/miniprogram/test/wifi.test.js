@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict")
-const { wifiSummary, wifiBrief, wifiFailure, wifiReasonLabel, validationError, standbyMode, standbyInfo } = require("../miniprogram/frame/wifi")
+const { wifiSummary, wifiBrief, wifiFailure, wifiReasonLabel, validationError, standbyMode, standbyInfo, usbDiskMode, usbDiskInfo } = require("../miniprogram/frame/wifi")
 
 assert.equal(
   wifiSummary({ connected: true, configured: true, ssid: "smd", ip: "192.168.1.23" }),
@@ -31,6 +31,14 @@ assert.equal(standbyMode({ standby: true, standby_mode: 2 }), 2)
 assert.equal(standbyMode({ standby: false, standby_mode: 9 }), 2)
 assert.equal(standbyInfo({ standby_mode: 1 }).short, "间歇(推荐)")
 assert.equal(standbyInfo({ standby_mode: 2 }).short, "持续")
+assert.equal(usbDiskMode(null), null)
+assert.equal(usbDiskMode({ usb_disk: false }), 0)
+assert.equal(usbDiskMode({ usb_disk: true }), 1)
+assert.equal(usbDiskMode({}), null)
+assert.equal(usbDiskInfo({ usb_disk: false, usb_state: "disabled" }).desc, "仅供电与正常运行")
+assert.equal(usbDiskInfo({ usb_disk: true, usb_state: "connected" }).stateLabel, "已连接")
+assert.match(usbDiskInfo({ usb_disk: true, usb_state: "ejecting" }).message, /安全弹出/)
+assert.match(usbDiskInfo({ usb_disk: true, usb_state: "error", usb_error: "no_card" }).error, /SD 卡/)
 console.log("wifi ok")
 
 const { FrameSession } = require("../miniprogram/frame/session")

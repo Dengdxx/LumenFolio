@@ -182,11 +182,25 @@ class FrameSession {
   }
 
   recordStatus(status) {
+    const previousGeneration = this.lastStatus ? Number(this.lastStatus.storage_generation) : NaN
+    const nextGeneration = Number(status && status.storage_generation)
+    if (Number.isFinite(previousGeneration) && Number.isFinite(nextGeneration) &&
+        previousGeneration !== nextGeneration) {
+      this.invalidateReads()
+    }
     this.lastStatus = status
     this.lastStatusAt = Date.now()
     this.statusError = this.link.kind === "bluetooth" && this.link.connected === false
     this.notifyState()
     return status
+  }
+
+  /** 读取最新状态；SD 重新挂载导致代次变化时返回 true，并已失效图库缓存。 */
+  async checkStorageGeneration(timeout) {
+    const before = this.lastStatus ? Number(this.lastStatus.storage_generation) : NaN
+    const status = await this.status(timeout)
+    const after = Number(status && status.storage_generation)
+    return Number.isFinite(before) && Number.isFinite(after) && before !== after
   }
 
   setWifiWarmState(state, address = "") {

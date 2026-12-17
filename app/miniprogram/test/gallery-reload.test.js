@@ -149,7 +149,28 @@ async function testReloadKeepsUnchangedThumbnails() {
   console.log("gallery reload keeps unchanged thumbnails ok")
 }
 
+async function testStorageGenerationRefreshesAfterShow() {
+  calls.length = 0
+  const session = makeSession()
+  session.checkStorageGeneration = async () => true
+  const definition = loadGalleryPage(session)
+  const page = makePage(definition)
+  page.onShow()
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(calls.filter((call) => call === "/frames").length, 1)
+
+  page.onHide()
+  page.onShow()
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(calls.filter((call) => call === "/frames").length, 2,
+    "a changed SD mount generation must force a fresh list")
+  assert.equal(calls.filter((call) => call === "/frames/storage").length, 2,
+    "a changed SD mount generation must force fresh capacity")
+  console.log("gallery storage generation refresh ok")
+}
+
 Promise.resolve()
   .then(testReloadReadsTheListAgain)
   .then(testReloadKeepsUnchangedThumbnails)
+  .then(testStorageGenerationRefreshesAfterShow)
   .then(() => console.log("gallery-reload ok"))

@@ -91,6 +91,64 @@ function standbyInfo(wifi) {
   return { mode, ...STANDBY_META[mode] }
 }
 
+const USB_DISK_META = {
+  0: { short: "仅供电", desc: "仅供电与正常运行" },
+  1: { short: "移动磁盘", desc: "连接电脑作为移动磁盘" },
+}
+
+const USB_STATE_META = {
+  disabled: { label: "仅供电", message: "" },
+  idle: { label: "待连接", message: "已开启移动磁盘模式；接入电脑后先确认 USB 握手，再暂停相框。" },
+  waiting_host: { label: "等待电脑", message: "正在等待电脑完成 USB 握手；充电器接入不会暂停相框。" },
+  waiting_idle: { label: "等待空闲", message: "已识别电脑，正在等待相框完成当前任务后交接 SD 卡。" },
+  connected: { label: "已连接", message: "电脑已连接，可像 U 盘一样管理 SD 卡。完成后请在电脑上安全弹出。" },
+  ejecting: { label: "请安全弹出", message: "设置已关闭，请先在电脑上安全弹出磁盘；弹出后相框会自动恢复轮播。" },
+  error: { label: "连接异常", message: "USB 磁盘连接异常，请拔线重试或关闭后重新开启。" },
+}
+
+function usbDiskMode(wifi) {
+  if (!wifi) return null
+  if (wifi.usb_disk === true) return 1
+  if (wifi.usb_disk === false) return 0
+  return null
+}
+
+function usbDiskError(code) {
+  switch (code) {
+    case "no_card": return "相框里没有可用的 SD 卡。"
+    case "sd_not_mounted": return "SD 卡尚未挂载，请稍后重试。"
+    case "sd_unmount": return "无法安全卸载 SD 卡，请确认没有正在进行的任务。"
+    case "sd_host_init":
+    case "sd_slot_init":
+    case "sd_card_init":
+    case "sd_geometry":
+      return "SD 卡初始化失败，请检查卡是否插好。"
+    case "io_error": return "USB 读写中断，请重新连接电脑。"
+    case "usb_phy":
+    case "usb_init":
+      return "USB 设备启动失败，请拔线后重试。"
+    case "serial_busy": return "串口控制台正忙，请稍后重试。"
+    default: return code ? "USB 磁盘连接异常，请重试。" : ""
+  }
+}
+
+function usbDiskInfo(wifi) {
+  const mode = usbDiskMode(wifi)
+  if (mode === null) {
+    return { mode: null, short: "", desc: "", state: "", stateLabel: "", message: "", error: "" }
+  }
+  const state = wifi && typeof wifi.usb_state === "string" ? wifi.usb_state : ""
+  const meta = USB_STATE_META[state] || { label: "", message: "" }
+  return {
+    mode,
+    ...USB_DISK_META[mode],
+    state,
+    stateLabel: meta.label,
+    message: meta.message,
+    error: usbDiskError(wifi && wifi.usb_error),
+  }
+}
+
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -133,5 +191,7 @@ module.exports = {
   validationError,
   standbyMode,
   standbyInfo,
+  usbDiskMode,
+  usbDiskInfo,
   pollWifi,
 }

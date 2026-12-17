@@ -10,6 +10,7 @@
 #include "esp_log.h"
 #include "ota_service.h"
 #include "request_auth.h"
+#include "usb_disk.h"
 
 namespace {
 
@@ -123,14 +124,18 @@ esp_err_t handle_status(httpd_req_t *request)
         board_wifi_touch();
     }
     char escaped[256];
-    char json[512];
+    char json[768];
     escape_json(escaped, sizeof(escaped), status.ssid);
     snprintf(json, sizeof(json),
-             "{\"configured\":%s,\"connected\":%s,\"active\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"reason\":%d,\"standby\":%s,\"standby_mode\":%u}",
+             "{\"configured\":%s,\"connected\":%s,\"active\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"reason\":%d,"
+             "\"standby\":%s,\"standby_mode\":%u,\"usb_disk\":%s,\"usb_state\":\"%s\","
+             "\"usb_error\":\"%s\",\"storage_generation\":%u}",
              status.configured ? "true" : "false", status.connected ? "true" : "false",
              status.active ? "true" : "false", escaped, status.ip, status.reason,
              board_wifi_standby() ? "true" : "false",
-             static_cast<unsigned>(board_wifi_standby_mode()));
+             static_cast<unsigned>(board_wifi_standby_mode()),
+             board_wifi_usb_disk_mode() ? "true" : "false", usb_disk_state_name(),
+             usb_disk_error_name(), static_cast<unsigned>(app_storage_generation()));
     httpd_resp_set_type(request, "application/json");
     return httpd_resp_sendstr(request, json);
 }
@@ -178,6 +183,14 @@ esp_err_t handle_update(httpd_req_t *request)
         if (board_wifi_set_standby_mode(static_cast<uint8_t>(body[8] - '0')) != ESP_OK) {
             return send_text(request, "500 Internal Server Error", "保存失败");
         }
+        return handle_status(request);
+    }
+    if (!strcmp(body, "usb_disk=0") || !strcmp(body, "usb_disk=1")) {
+        const bool enabled = body[9] == '1';
+        if (board_wifi_set_usb_disk_mode(enabled) != ESP_OK) {
+            return send_text(request, "500 Internal Server Error", "保存失败");
+        }
+        usb_disk_notify_config_changed();
         return handle_status(request);
     }
     char ssid[33] = {};

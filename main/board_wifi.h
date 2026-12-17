@@ -73,3 +73,8 @@ esp_err_t board_wifi_set_standby_mode(uint8_t mode);
 bool board_wifi_standby();
 /** @brief 持久化电池待机策略（兼容旧接口）。 */
 esp_err_t board_wifi_set_standby(bool enabled);
+
+/** @brief USB 连接模式：false=仅供电与正常运行，true=连接电脑作为移动磁盘。 */
+bool board_wifi_usb_disk_mode();
+/** @brief 持久化 USB 连接模式；默认关闭。 */
+esp_err_t board_wifi_set_usb_disk_mode(bool enabled);

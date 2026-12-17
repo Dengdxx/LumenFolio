@@ -370,7 +370,7 @@ esp_err_t erase_matching_namespace(const char *namespace_name, bool preserve_pow
 
 esp_err_t erase_user_settings(bool preserve_power_screen)
 {
-    static constexpr const char *kWifiKeys[] = {"ssid", "password", "standby"};
+    static constexpr const char *kWifiKeys[] = {"ssid", "password", "standby", "usb_disk"};
     esp_err_t err = erase_known_keys(kWifiNamespace, kWifiKeys, sizeof(kWifiKeys) / sizeof(kWifiKeys[0]));
     if (err == ESP_OK) err = erase_matching_namespace(kBleNamespace, false);
     if (err == ESP_OK) err = erase_power_restore_state(preserve_power_screen);

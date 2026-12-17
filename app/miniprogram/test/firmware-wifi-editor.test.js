@@ -72,6 +72,7 @@ function makeSession(wifi) {
     link: { kind: "bluetooth" },
     wifi,
     configureWifiCalls: [],
+    wirelessCalls: [],
     statusCalls: 0,
     label() { return "LumenFolio" },
     async wifiStatus() {
@@ -80,6 +81,10 @@ function makeSession(wifi) {
     },
     async configureWifi(ssid, password) {
       this.configureWifiCalls.push({ ssid, password })
+    },
+    async wireless(form) {
+      this.wirelessCalls.push(form)
+      return this.wifi
     },
   }
 }
@@ -167,9 +172,33 @@ function testHideClosesEditor() {
   assert.equal(session.configureWifiCalls.length, 0)
 }
 
+async function testUsbDiskModeUsesBleAndShowsEjectGuidance() {
+  installRuntime()
+  const session = makeSession({
+    configured: true, connected: true, ssid: "Home", ip: "192.168.1.8",
+    usb_disk: false, usb_state: "disabled",
+  })
+  const page = loadFirmwarePage({ session }, { status: null })
+  await page.loadWifi()
+  assert.equal(page.data.usbDiskMode, 0)
+
+  session.wifi = { ...session.wifi, usb_disk: true, usb_state: "waiting_host" }
+  await page.selectUsbDiskMode({ currentTarget: { dataset: { mode: 1 } } })
+  assert.deepEqual(session.wirelessCalls, ["usb_disk=1"])
+  assert.equal(page.data.usbDiskMode, 1)
+  assert.match(page.data.usbDiskMessage, /USB 握手/)
+
+  session.wifi = { ...session.wifi, usb_disk: false, usb_state: "ejecting" }
+  await page.selectUsbDiskMode({ currentTarget: { dataset: { mode: 0 } } })
+  assert.deepEqual(session.wirelessCalls, ["usb_disk=1", "usb_disk=0"])
+  assert.equal(page.data.usbDiskMode, 0)
+  assert.match(page.data.usbDiskMessage, /安全弹出/)
+}
+
 Promise.resolve()
   .then(testTapOpensEditorWithoutRequests)
   .then(testConfirmedConnectionClosesEditor)
   .then(testIncompleteOrFailedConnectionStaysOpen)
   .then(testHideClosesEditor)
+  .then(testUsbDiskModeUsesBleAndShowsEjectGuidance)
   .then(() => console.log("firmware-wifi-editor ok"))

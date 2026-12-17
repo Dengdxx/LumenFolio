@@ -38,6 +38,8 @@ typedef enum {
     LED_STATE_BLE_XFER,       // 蓝色快闪
     LED_STATE_WIFI_XFER,      // 青色快闪
     LED_STATE_EPD_BUSY,       // 黄色慢闪
+    LED_STATE_USB_DISK,       // 紫色常亮
+    LED_STATE_USB_XFER,       // 紫色快闪
     LED_STATE_COUNT,
 } led_state_t;
 
