@@ -36,7 +36,7 @@ function describeDate(dateText) {
   const target = Math.floor(Date.parse(`${dateText}T00:00:00Z`) / 86400000)
   if (!Number.isFinite(target)) return ""
   const delta = target - widget.localDay()
-  if (delta < 0) return `已过 ${Math.abs(delta)} 天`
+  if (delta < 0) return `已经 ${Math.abs(delta)} 天`
   if (delta === 0) return "就是今天 · 0 天"
   return `还有 ${delta} 天`
 }

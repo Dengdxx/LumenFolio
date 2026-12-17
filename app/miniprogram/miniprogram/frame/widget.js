@@ -121,7 +121,7 @@ function calendar(ctx, day) {
 }
 
 function headerText(title, past) {
-  return past ? `${title}已过` : `距${title}还有`
+  return past ? `距离${title}已经` : `距${title}还有`
 }
 
 function headerFontSize(text) {
@@ -267,7 +267,7 @@ function calendarQuotes() {
   return packBitmaps(almanac.MONTHLY_QUOTES, CAL_QUOTE_W, CAL_QUOTE_H, 34)
 }
 
-/** 打包「距xxx还有」与「距xxx已经」两枚 1104×128 单色头图，供固件离线跨日切换方向。 */
+/** 打包「距xxx还有」与「距离xxx已经」两枚 1104×128 单色头图，供固件离线跨日切换方向。 */
 function countdownHeaders(title) {
   const safeTitle = String(title || "").trim()
   return packBitmaps(

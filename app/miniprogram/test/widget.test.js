@@ -57,7 +57,7 @@ const widget = require("../miniprogram/frame/widget")
   assert.equal(ctx.texts.some((t) => t.text === almanac.MONTHLY_QUOTES[11]), true)
 }
 
-// 2. 纪念日：双向计时，第一行显示“xxx已过或距xxx还有”，支持自定义祝福语。
+// 2. 纪念日：双向计时，第一行显示“距离xxx已经或距xxx还有”，支持自定义祝福语。
 {
   const day = Date.parse("2026-12-13T00:00:00Z") / 86400000
   const futureCtx = mockCtx()
@@ -68,7 +68,7 @@ const widget = require("../miniprogram/frame/widget")
 
   const pastCtx = mockCtx()
   widget.paint(pastCtx, { kind: "countdown", title: "相恋", body: "", target: day - 365 }, day)
-  assert.equal(pastCtx.texts.some((t) => t.text === "相恋已过"), true)
+  assert.equal(pastCtx.texts.some((t) => t.text === "距离相恋已经"), true)
   assert.equal(pastCtx.texts.some((t) => t.text === "365"), true)
   assert.equal(pastCtx.texts.some((t) => t.text.includes("+")), false)
 
