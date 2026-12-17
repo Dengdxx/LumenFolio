@@ -9,6 +9,8 @@
 #include "app.h"
 #include "board_pins.h"
 #include "board_sd.h"
+#include "board_power.h"
+#include "hal/usb_serial_jtag_hal.h"
 #include "board_wifi.h"
 #include "console.h"
 #include "driver/sdmmc_host.h"
@@ -25,7 +27,8 @@
 namespace {
 
 constexpr const char *kTag = "usb_disk";
-constexpr uint32_t kPollMs = 100;
+constexpr uint32_t kPollMs = 250;
+constexpr int64_t kUnplugDebounceUs = 1500000;
 constexpr uint32_t kTakeoverRetryUs = 200 * 1000;
 constexpr uint32_t kStartRetryUs = 1000 * 1000;
 constexpr uint32_t kXferLedHoldUs = 450 * 1000;
@@ -64,6 +67,7 @@ int64_t s_last_takeover_attempt_us = 0;
 int64_t s_last_start_attempt_us = 0;
 int64_t s_session_done_at_us = 0;
 int64_t s_last_io_us = 0;
+int64_t s_unpowered_since_us = 0;
 
 sdmmc_host_t s_host = {};
 sdmmc_card_t *s_card = nullptr;
@@ -118,7 +122,16 @@ void service_activity_led()
 bool cable_present()
 {
     if (!s_session_active.load()) return usb_serial_jtag_is_connected();
-    if (tud_mounted()) return true;
+    // S3 内置 PHY 在电池供电下拔线可能只报告挂起。电脑选择性挂起仍供电，继续保留介质。
+    if (tud_mounted()) {
+        if (!tud_suspended() || board_power_charge() != BOARD_CHARGE_IDLE) {
+            s_unpowered_since_us = 0;
+            return true;
+        }
+        const int64_t now = esp_timer_get_time();
+        if (!s_unpowered_since_us) s_unpowered_since_us = now;
+        return now - s_unpowered_since_us < kUnplugDebounceUs;
+    }
     if (!s_ever_mounted.load() &&
         esp_timer_get_time() - s_session_start_us < kEnumerationGraceUs) {
         return true;
@@ -203,6 +216,8 @@ bool init_raw_sd()
     return true;
 }
 
+void release_storage();
+
 /**
  * @brief 在主机完成握手且相框空闲后，独占并卸载 FAT，再把原始卡交给 MSC。
  */
@@ -217,25 +232,10 @@ bool try_takeover()
     }
     s_maintenance_held = true;
 
-    esp_err_t err = board_sd_unmount();
-    if (err == ESP_ERR_INVALID_STATE) {
-        app_storage_maintenance_end();
-        s_maintenance_held = false;
-        app_wake_storage();
-        set_error("sd_not_mounted");
-        return false;
-    }
-    if (err != ESP_OK) {
-        app_storage_maintenance_end();
-        s_maintenance_held = false;
-        app_wake_storage();
-        set_error("sd_unmount");
-        return false;
-    }
-    if (!init_raw_sd()) {
-        app_storage_maintenance_end();
-        s_maintenance_held = false;
-        app_wake_storage();
+    const esp_err_t err = board_sd_unmount();
+    if (err != ESP_OK || !init_raw_sd()) {
+        if (err != ESP_OK) set_error("sd_unmount");
+        release_storage();
         return false;
     }
 
@@ -247,29 +247,30 @@ bool try_takeover()
     return true;
 }
 
-/**
- * @brief 释放原始 SD 与存储维护锁，让热插拔任务重新挂载 FAT。
- */
+/** @brief 先关闭原始扇区访问，再在维护锁内恢复 FAT 和播放列表。 */
 void release_storage()
 {
-    const bool was_ready = s_media_ready.exchange(false);
+    s_media_ready.store(false);
     clear_disk_led();
     deinit_raw_sd();
     if (s_maintenance_held) {
+        if (!app_restore_usb_storage()) set_error("sd_remount");
         s_maintenance_held = false;
         app_storage_maintenance_end();
     }
-    if (was_ready) {
-        app_wake_storage();
-        app_wake_guard();
-        app_wake_display();
-        ESP_LOGI(kTag, "USB 主机已释放 SD 卡，等待恢复挂载");
-    }
 }
 
-/**
- * @brief 停止 OTG 栈并恢复 USB-SERIAL-JTAG 控制台，不改变用户保存的模式。
- */
+/** @brief ESP32-S3 的 OTG 与 Serial/JTAG 共用内部 PHY，卸载后显式切回串口。 */
+void restore_serial_phy()
+{
+    if (s_phy) {
+        (void)usb_del_phy(s_phy);
+        s_phy = nullptr;
+    }
+    usb_serial_jtag_hal_phy_set_external(nullptr, false);
+    app_serial_console_resume();
+}
+
 void stop_session()
 {
     s_stopping.store(true);
@@ -278,10 +279,7 @@ void stop_session()
         (void)tusb_deinit(0);
         s_tusb_started = false;
     }
-    if (s_phy != nullptr) {
-        (void)usb_del_phy(s_phy);
-        s_phy = nullptr;
-    }
+
     s_host_seen.store(false);
     s_eject_requested.store(false);
     s_disconnect_requested.store(false);
@@ -289,7 +287,7 @@ void stop_session()
     s_ever_mounted.store(false);
     if (s_serial_suspended) {
         s_serial_suspended = false;
-        app_serial_console_resume();
+        restore_serial_phy();
     }
     s_session_active.store(false);
     if (s_error.load() != nullptr) {
@@ -320,9 +318,8 @@ bool start_session()
     phy_config.otg_speed = USB_PHY_SPEED_FULL;
     esp_err_t err = usb_new_phy(&phy_config, &s_phy);
     if (err != ESP_OK || s_phy == nullptr) {
-        s_phy = nullptr;
         s_serial_suspended = false;
-        app_serial_console_resume();
+        restore_serial_phy();
         set_error("usb_phy");
         set_state(usb_disk_state::error);
         return false;
@@ -332,10 +329,8 @@ bool start_session()
     rhport.role = TUSB_ROLE_DEVICE;
     rhport.speed = TUSB_SPEED_FULL;
     if (!tusb_rhport_init(0, &rhport)) {
-        (void)usb_del_phy(s_phy);
-        s_phy = nullptr;
         s_serial_suspended = false;
-        app_serial_console_resume();
+        restore_serial_phy();
         set_error("usb_init");
         set_state(usb_disk_state::error);
         return false;
@@ -343,6 +338,7 @@ bool start_session()
 
     s_tusb_started = true;
     s_session_active.store(true);
+    s_unpowered_since_us = 0;
     s_session_start_us = esp_timer_get_time();
     s_last_takeover_attempt_us = 0;
     s_host_seen.store(false);
@@ -363,57 +359,39 @@ void release_and_stop()
 {
     const bool host_still_connected =
         !s_disconnect_requested.load() && (tud_mounted() || s_eject_requested.load());
-    release_storage();
     stop_session();
     s_session_done = host_still_connected;
     s_session_done_at_us = host_still_connected ? esp_timer_get_time() : 0;
 }
 
-/** @brief 按 MSC 的 LBA/扇区内偏移读取，支持跨扇区和不足一扇区的请求。 */
-esp_err_t disk_read(uint32_t lba, uint32_t offset, uint8_t *dst, uint32_t size)
+/** @brief 先校验完整请求。连续整扇区批量传输，只有部分扇区写入需要读改写。 */
+esp_err_t transfer_sectors(uint32_t lba, uint32_t offset, uint8_t *buffer, uint32_t remaining, bool write)
 {
-    if (s_card == nullptr || dst == nullptr || size == 0) return ESP_ERR_INVALID_ARG;
-    const uint32_t sector_size = s_card->csd.sector_size;
-    const uint32_t capacity = static_cast<uint32_t>(s_card->csd.capacity);
-    if (sector_size == 0 || offset >= sector_size) return ESP_ERR_INVALID_ARG;
-
-    uint32_t remaining = size;
-    while (remaining > 0) {
-        if (lba >= capacity) return ESP_ERR_INVALID_SIZE;
-        const uint32_t take = std::min(remaining, sector_size - offset);
-        const esp_err_t err = sdmmc_read_sectors(s_card, s_sector_scratch, lba, 1);
-        if (err != ESP_OK) return err;
-        memcpy(dst, s_sector_scratch + offset, take);
-        dst += take;
-        remaining -= take;
-        ++lba;
-        offset = 0;
+    if (!s_card || !board_sd_present()) return ESP_ERR_INVALID_STATE;
+    const uint32_t sector = s_card->csd.sector_size;
+    const uint32_t capacity = s_card->csd.capacity;
+    if (offset >= sector || lba >= capacity ||
+        uint64_t(offset) + remaining > uint64_t(capacity - lba) * sector) {
+        return ESP_ERR_INVALID_SIZE;
     }
-    return ESP_OK;
-}
-
-/** @brief 按 MSC 的 LBA/扇区内偏移写入；部分扇区先读改写，不改变相邻字节。 */
-esp_err_t disk_write(uint32_t lba, uint32_t offset, const uint8_t *src, uint32_t size)
-{
-    if (s_card == nullptr || src == nullptr || size == 0) return ESP_ERR_INVALID_ARG;
-    const uint32_t sector_size = s_card->csd.sector_size;
-    const uint32_t capacity = static_cast<uint32_t>(s_card->csd.capacity);
-    if (sector_size == 0 || offset >= sector_size) return ESP_ERR_INVALID_ARG;
-
-    uint32_t remaining = size;
-    while (remaining > 0) {
-        if (lba >= capacity) return ESP_ERR_INVALID_SIZE;
-        const uint32_t take = std::min(remaining, sector_size - offset);
-        if (offset != 0 || take != sector_size) {
-            const esp_err_t read_err = sdmmc_read_sectors(s_card, s_sector_scratch, lba, 1);
-            if (read_err != ESP_OK) return read_err;
+    while (remaining) {
+        const bool partial = offset != 0 || remaining < sector;
+        const uint32_t count = partial ? 1 : std::min<uint32_t>(remaining, sizeof(s_sector_scratch)) / sector;
+        const uint32_t bytes = std::min(remaining, count * sector - offset);
+        if (!write || partial) {
+            const esp_err_t err = sdmmc_read_sectors(s_card, s_sector_scratch, lba, count);
+            if (err != ESP_OK) return err;
         }
-        memcpy(s_sector_scratch + offset, src, take);
-        const esp_err_t write_err = sdmmc_write_sectors(s_card, s_sector_scratch, lba, 1);
-        if (write_err != ESP_OK) return write_err;
-        src += take;
-        remaining -= take;
-        ++lba;
+        if (write) {
+            memcpy(s_sector_scratch + offset, buffer, bytes);
+            const esp_err_t err = sdmmc_write_sectors(s_card, s_sector_scratch, lba, count);
+            if (err != ESP_OK) return err;
+        } else {
+            memcpy(buffer, s_sector_scratch + offset, bytes);
+        }
+        buffer += bytes;
+        remaining -= bytes;
+        lba += count;
         offset = 0;
     }
     return ESP_OK;
@@ -479,7 +457,8 @@ void service_session()
     service_activity_led();
     poll_cdc_console();
 
-    if (s_disconnect_requested.load() || s_io_error.load() || !cable_present()) {
+    if (s_eject_requested.load() || s_disconnect_requested.load() || s_io_error.load() || !cable_present() ||
+        (s_media_ready.load() && !board_sd_present())) {
         if (s_io_error.load()) set_error("io_error");
         release_and_stop();
         return;
@@ -494,11 +473,11 @@ void service_session()
 
     switch (state) {
     case usb_disk_state::waiting_host:
-        if (s_host_seen.load()) set_state(usb_disk_state::waiting_idle);
+        if (tud_mounted() && !tud_suspended() && s_host_seen.load()) set_state(usb_disk_state::waiting_idle);
         break;
     case usb_disk_state::waiting_idle: {
         const int64_t now = esp_timer_get_time();
-        if (now - s_last_takeover_attempt_us >= kTakeoverRetryUs) {
+        if (tud_mounted() && !tud_suspended() && now - s_last_takeover_attempt_us >= kTakeoverRetryUs) {
             s_last_takeover_attempt_us = now;
             (void)try_takeover();
         }
@@ -508,20 +487,10 @@ void service_session()
         if (!desired) {
             set_state(usb_disk_state::ejecting);
             ESP_LOGI(kTag, "已关闭移动磁盘设置，等待电脑安全弹出");
-        } else if (s_eject_requested.load()) {
-            release_and_stop();
-        } else if (!board_sd_present()) {
-            s_io_error.store(true);
-            set_error("io_error");
-            release_and_stop();
         }
         break;
     case usb_disk_state::ejecting:
-        if (desired && !s_eject_requested.load()) {
-            set_state(usb_disk_state::connected);
-        } else if (s_eject_requested.load()) {
-            release_and_stop();
-        }
+        if (desired) set_state(usb_disk_state::connected);
         break;
     default:
         break;
@@ -584,7 +553,10 @@ void usb_disk_task(void *)
             }
         }
 
-        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(kPollMs));
+        // 关闭磁盘或电池待机时只等配置和供电通知。供电期间允许主机延迟枚举。
+        const bool poll = desired && (s_session_done || board_power_charge() != BOARD_CHARGE_IDLE ||
+                                     usb_serial_jtag_is_connected());
+        (void)ulTaskNotifyTake(pdTRUE, poll ? pdMS_TO_TICKS(kPollMs) : portMAX_DELAY);
     }
 }
 
@@ -648,10 +620,17 @@ extern "C" bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power_condition,
     (void)lun;
     (void)power_condition;
     s_host_seen.store(true);
-    if (load_eject && !start) {
+    (void)start;
+    (void)load_eject;
+    return true;
+}
+
+/** @brief 等弹出命令的状态包送达主机再切回串口，避免 Windows 将安全弹出判为异常拔出。 */
+extern "C" void tud_msc_scsi_complete_cb(uint8_t lun, uint8_t const cmd[16])
+{
+    if (lun == 0 && cmd[0] == SCSI_CMD_START_STOP_UNIT && (cmd[4] & 3) == 2) {
         s_eject_requested.store(true);
     }
-    return true;
 }
 
 extern "C" bool tud_msc_prevent_allow_medium_removal_cb(uint8_t lun,
@@ -678,7 +657,7 @@ extern "C" int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset,
         tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, kAscMediumNotPresent, 0);
         return -1;
     }
-    const esp_err_t err = disk_read(lba, offset, static_cast<uint8_t *>(buffer), bufsize);
+    const esp_err_t err = transfer_sectors(lba, offset, static_cast<uint8_t *>(buffer), bufsize, false);
     if (err != ESP_OK) {
         s_io_error.store(true);
         tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, kAscReadError, 0);
@@ -696,7 +675,7 @@ extern "C" int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset
         tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, kAscMediumNotPresent, 0);
         return -1;
     }
-    const esp_err_t err = disk_write(lba, offset, buffer, bufsize);
+    const esp_err_t err = transfer_sectors(lba, offset, buffer, bufsize, true);
     if (err != ESP_OK) {
         s_io_error.store(true);
         tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, kAscWriteError, 0);
@@ -720,7 +699,7 @@ extern "C" int32_t tud_msc_scsi_cb(uint8_t lun, uint8_t const scsi_cmd[16],
 esp_err_t usb_disk_init()
 {
     if (s_task != nullptr) return ESP_OK;
-    if (xTaskCreate(usb_disk_task, "usb_disk", 8192, nullptr, 4, &s_task) != pdPASS) {
+    if (xTaskCreatePinnedToCore(usb_disk_task, "usb_disk", 12288, nullptr, 4, &s_task, 0) != pdPASS) {
         s_task = nullptr;
         return ESP_ERR_NO_MEM;
     }
@@ -739,7 +718,7 @@ bool usb_disk_active()
 
 bool usb_disk_busy()
 {
-    return s_session_active.load() || s_maintenance_held;
+    return s_session_active.load();
 }
 
 bool usb_disk_media_ready()

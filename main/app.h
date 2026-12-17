@@ -110,6 +110,9 @@ bool app_storage_maintenance_active();
 /** @brief 唤醒 SD 热插拔任务，重新检查挂载与播放列表恢复。 */
 void app_wake_storage();
 
+/** @brief USB 释放原始卡后，持有维护锁的任务同步重挂并恢复播放列表。 */
+bool app_restore_usb_storage();
+
 /** @brief 当前 SD 挂载代次；每次重新挂载成功后递增，供客户端失效图库缓存。 */
 uint32_t app_storage_generation();
 

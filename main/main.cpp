@@ -533,6 +533,7 @@ void publish_power(const board_power_sample_t &sample, bool valid)
     const bool level_changed = s_level.exchange(level) != level;
     deviceStatusSetWifiIdleMs(ext ? 0 : (level == power::Level::protect ? 3000 : 10000));
     const bool changed = s_plugged.exchange(plugged) != plugged;
+    if (changed) usb_disk_notify_config_changed();
     if ((level_changed || changed) && level != power::Level::shutdown) board_ble_refresh_advertising();
     if (changed && plugged && s_display_state == display_state::idle && s_visible_screen != Normal &&
         s_visible_screen != StorageNotice) {
@@ -957,6 +958,8 @@ void power_guard_task(void *)
         if (online != was_online && s_env_task) xTaskNotifyGive(s_env_task);
         was_online = online;
         if (powered != was_powered) {
+            usb_disk_notify_config_changed();
+            if (s_serial_task) xTaskNotifyGive(s_serial_task);
             if (powered) board_wifi_start_sta();
             if (power::current() != power::Level::shutdown) board_ble_refresh_advertising();
         }
@@ -1058,6 +1061,11 @@ void serial_cmd_task(void *)
             if (s_serial_console_stopped != nullptr) {
                 xSemaphoreGive(s_serial_console_stopped);
             }
+            (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            continue;
+        }
+        // 电池待机时由供电边沿唤醒，无需定时轮询串口。
+        if (!s_plugged && !usb_serial_jtag_is_connected()) {
             (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
         }
@@ -1706,12 +1714,64 @@ bool same_card_id(const board_sd_card_id &left, const board_sd_card_id &right)
     return memcmp(&left, &right, sizeof(left)) == 0;
 }
 
+// 两条重挂路径在同一存储锁下共享上次成功挂载的卡身份。
+board_sd_card_id mounted_card = {};
+bool has_mounted_card = false;
+
+/** @brief 在释放存储所有权之前恢复播放列表和图库代次。调用方持有 s_storage_mutex。 */
+bool finish_remount(const board_sd_card_id &card)
+{
+    const bool same_card = has_mounted_card && same_card_id(card, mounted_card);
+    const esp_err_t recovered = playlist_recover_rename();
+    const esp_err_t reloaded = recovered == ESP_OK ? playlist_reload_after_remount(same_card) : recovered;
+    if (reloaded != ESP_OK) {
+        // 当前持有存储锁，直接冻结后续写入，重启后沿用启动恢复路径。
+        s_boot_reset_pending.store(true);
+        ESP_LOGE(kTag, "SD 重挂恢复失败，冻结写入，请重启：%s", esp_err_to_name(reloaded));
+        (void)led_event_post(LED_EV_ANOMALY, 0);
+        return false;
+    }
+    if (!same_card) {
+        std::lock_guard frame_lock(s_frame_mutex);
+        s_last_frame = {};
+        s_frame_index = 0;
+    }
+    if (s_visible_screen.load() == StorageNotice && playlist_frame_count() > 0) {
+        s_restore_requested.store(true);
+    }
+    mounted_card = card;
+    has_mounted_card = true;
+    s_storage_generation.fetch_add(1);
+    s_idle_since_us = esp_timer_get_time();
+    app_wake_guard();
+    app_wake_display();
+    (void)led_event_post(LED_EV_DONE, 0);
+    ESP_LOGI(kTag, "SD 卡自动重挂完成（%s）", same_card ? "同一张卡" : "检测到换卡");
+    return true;
+}
+
+}  // namespace
+
+bool app_restore_usb_storage()
+{
+    board_sd_card_id card = {};
+    if (board_sd_mount() != ESP_OK || board_sd_card_identity(card) != ESP_OK) {
+        app_wake_storage();
+        return false;
+    }
+    return finish_remount(card);
+}
+
+namespace {
+
 void storage_hotplug_task(void *)
 {
     uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
     board_sd_hotplug_init(now_ms);
-    board_sd_card_id mounted_card = {};
-    bool has_mounted_card = board_sd_card_identity(mounted_card) == ESP_OK;
+    {
+        std::lock_guard lock(s_storage_mutex);
+        has_mounted_card = board_sd_card_identity(mounted_card) == ESP_OK;
+    }
     s_hotplug_task = xTaskGetCurrentTaskHandle();
     const esp_err_t irq = install_sd_card_edge_watch(s_hotplug_task);
     if (irq != ESP_OK) {
@@ -1741,32 +1801,7 @@ void storage_hotplug_task(void *)
             ESP_LOGW(kTag, "SD 卡已意外拔出：%s", esp_err_to_name(result.error));
             (void)led_event_post(LED_EV_ANOMALY, 0);
         } else if (result.event == board_sd_hotplug_event::mounted) {
-            const bool same_card = has_mounted_card && same_card_id(result.card, mounted_card);
-            const esp_err_t recovered = playlist_recover_rename();
-            const esp_err_t reloaded = recovered == ESP_OK ? playlist_reload_after_remount(same_card) : recovered;
-            if (reloaded != ESP_OK) {
-                // 当前持有存储锁，直接冻结后续写入，重启后沿用启动恢复路径。
-                s_boot_reset_pending.store(true);
-                ESP_LOGE(kTag, "SD 重挂恢复失败，冻结写入，请重启：%s", esp_err_to_name(reloaded));
-                (void)led_event_post(LED_EV_ANOMALY, 0);
-                continue;
-            }
-            if (!same_card) {
-                std::lock_guard frame_lock(s_frame_mutex);
-                s_last_frame = {};
-                s_frame_index = 0;
-            }
-            if (s_visible_screen.load() == StorageNotice && playlist_frame_count() > 0) {
-                s_restore_requested.store(true);
-            }
-            mounted_card = result.card;
-            has_mounted_card = true;
-            s_storage_generation.fetch_add(1);
-            s_idle_since_us = esp_timer_get_time();
-            app_wake_guard();
-            app_wake_display();
-            (void)led_event_post(LED_EV_DONE, 0);
-            ESP_LOGI(kTag, "SD 卡自动重挂完成（%s）", same_card ? "同一张卡" : "检测到换卡");
+            (void)finish_remount(result.card);
         } else if (result.event == board_sd_hotplug_event::mount_failed) {
             ESP_LOGW(kTag, "SD 卡重挂失败：%s", esp_err_to_name(result.error));
         }

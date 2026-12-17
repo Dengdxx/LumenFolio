@@ -123,6 +123,7 @@ function usbDiskError(code) {
     case "sd_card_init":
     case "sd_geometry":
       return "SD 卡初始化失败，请检查卡是否插好。"
+    case "sd_remount": return "SD 卡恢复失败，请检查卡片并重启相框。"
     case "io_error": return "USB 读写中断，请重新连接电脑。"
     case "usb_phy":
     case "usb_init":
