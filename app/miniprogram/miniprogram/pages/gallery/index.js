@@ -50,6 +50,7 @@ Page({
     orderBusy: false,
     renameOpen: false,
     renameValue: "",
+    canRename: false,
     renameBusy: false,
     dragPressedIndex: -1,
     draggingIndex: -1,
@@ -716,14 +717,14 @@ Page({
   },
 
   editRename(event) {
-    this.setData({ renameValue: event.detail.value, error: "" })
+    this.setData({ renameValue: event.detail.value, canRename: !!normalizeFrameName(event.detail.value.trim()), error: "" })
   },
 
   openRename() {
     const picture = this.data.pictures.find((item) => item.id === this.data.selected)
     if (!picture || picture.isWidget || this.data.busy || this.data.orderBusy || this.data.renameBusy) return
     this.renameTarget = picture
-    this.setData({ renameOpen: true, renameValue: picture.name, error: "" })
+    this.setData({ renameOpen: true, renameValue: picture.name, canRename: !!normalizeFrameName(picture.name), error: "" })
   },
 
   closeRename() {

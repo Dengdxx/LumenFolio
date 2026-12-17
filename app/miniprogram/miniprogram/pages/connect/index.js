@@ -46,14 +46,24 @@ Page({
   onShow() {
     this.hidden = false
     if (!this.unsubscribe) {
-      this.unsubscribe = workspace.subscribe(() => {
-        if (workspace.current() || this.hidden) return
-        this.attempted = false
-        this.setData({ connected: false, currentKind: "", currentLabel: "", wifi: null })
+      this.unsubscribe = workspace.subscribe((session) => {
+        if (this.owner === session) return
+        this.owner = session
+        this.wifiToken = (this.wifiToken || 0) + 1
+        if (!session) this.attempted = false
+        const address = rememberedAddress()
+        this.setData({
+          connected: !!session, currentKind: session ? session.link.kind : "",
+          currentLabel: session ? session.label() : "", address, targetLabel: targetLabel(address),
+          wifi: null, wifiLoading: false, wifiBusy: false, wifiMessage: "", wifiError: "",
+          wifiSummary: "", wifiBrief: "", wifiSsid: "", wifiPassword: "", homeWifiMessage: "",
+          step: "", devices: [], keyboardBottom: 0,
+        })
       })
     }
     const current = workspace.current()
-    const currentKind = current && current.link.kind === "bluetooth" ? "bluetooth" : ""
+    this.owner = current
+    const currentKind = current ? current.link.kind : ""
     this.setData({
       connected: Boolean(current),
       currentLabel: current ? current.label() : "",
@@ -61,13 +71,14 @@ Page({
     })
     // 回到连接页视为一次新的尝试：蓝牙关掉再打开后要能重新连上。
     this.connectFailures = 0
-    if (currentKind) this.loadDeviceWifi()
+    if (currentKind === "bluetooth") this.loadDeviceWifi()
     if (!current && !this.attempted && wx.getStorageSync("lastFrame")) this.quickConnect()
   },
 
   /** 同一台相框先尝试已绑定的系统设备，失败后再验证上次的局域网地址。 */
   async quickConnect() {
     if (this.data.busy) return
+    const attempt = this.attempt = {}
     this.attempted = true
     this.stopWatch()
     this.setData({ busy: true, error: "", message: "正在连接…" })
@@ -87,7 +98,7 @@ Page({
           const status = await next.status(next.link.kind === "bluetooth" ? 8000 : 3500)
           if (saved.identity && status.identity !== saved.identity) throw new Error("设备不匹配")
           // 冷启动时用户可能已经切到图库，允许同一台相框完成后台重连。
-          if (workspace.current() !== current) {
+          if (attempt !== this.attempt || workspace.current() !== current) {
             if (next !== current) await next.close()
             return
           }
@@ -103,16 +114,18 @@ Page({
           if (next && next !== current) await next.close().catch(() => {})
         }
       }
-      if (this.hidden) return
+      if (this.hidden || attempt !== this.attempt || workspace.current() !== current) return
       workspace.close()
       this.setData({ connected: false, currentKind: "", step: "bluetooth", message: "" })
     } finally {
-      this.setData({ busy: false })
+      if (attempt === this.attempt) this.setData({ busy: false })
     }
     this.refresh()
   },
 
   openConnect() {
+    if (this.data.busy) return
+    this.attempt = null
     this.stopWatch()
     // 用户主动打开连接面板视为重试意图，清掉上一次的失败计数。
     this.connectFailures = 0
@@ -156,30 +169,42 @@ Page({
 
   async connectWifi() {
     const address = this.data.address.trim()
-    if (!address) return
+    if (!address || this.data.busy) return
+    const request = this.addressRequest = {}
+    const previous = workspace.current()
+    let session
     this.setData({ busy: true, error: "" })
     try {
-      const session = FrameSession.wifi(address)
-      await session.status()
+      session = FrameSession.wifi(address)
+      await session.status(3500)
+      if (request !== this.addressRequest || previous !== workspace.current()) return
       rememberAddress(address)
       workspace.open(session)
       this.setData({ step: "", keyboardBottom: 0 })
       wx.switchTab({ url: "/pages/compose/index" })
     } catch (error) {
-      this.setData({ error: userMessage(error, "没有连上相框，请检查网络后重试。") })
+      if (request === this.addressRequest && previous === workspace.current()) {
+        this.setData({ error: userMessage(error, "没有连上相框，请检查网络后重试。") })
+      }
     } finally {
-      // 旧的一轮结束时不能把新一轮的 busy 清掉。
-      if (!this.hidden && pick === this.pick) this.setData({ busy: false })
+      if (request === this.addressRequest) {
+        this.addressRequest = null
+        this.setData({ busy: false })
+      }
+      if (session && session !== workspace.current()) await session.close().catch(() => {})
     }
   },
 
   onUnload() {
+    this.onHide()
     if (this.unsubscribe) this.unsubscribe()
-    this.stopWatch()
   },
 
   onHide() {
     this.hidden = true
+    this.pick = (this.pick || 0) + 1
+    this.addressRequest = null
+    this.setData({ busy: false, wifiBusy: false, step: "", wifiPassword: "", homeWifiMessage: "" })
     this.wifiToken = (this.wifiToken || 0) + 1
     this.stopWatch()
     if (this.data.keyboardBottom) this.setData({ keyboardBottom: 0 })
@@ -306,6 +331,7 @@ Page({
       this.setData({ devices: found })
       if (found.length > 1) {
         this.pick += 1
+        this.setData({ busy: false })
         this.setData({ message: "找到多台相框，请选择一台。" })
         return
       }
@@ -324,6 +350,7 @@ Page({
     this.watch = watch
     try {
       await watch.ready
+      if (this.watch !== watch) return
       await new Promise((resolve) => {
         this.finishWatch = resolve
         // 保护档每 5 秒广播一次，至少留出两个完整广播周期。
@@ -333,7 +360,7 @@ Page({
         this.setData({ message: "唤醒相框后重新查找。首次配对请长按重刷键两秒。" })
       }
     } catch (error) {
-      this.setData({ error: bluetoothError(error) })
+      if (this.watch === watch) this.setData({ error: bluetoothError(error) })
     } finally {
       if (this.watch === watch) this.stopWatch()
     }
@@ -395,6 +422,7 @@ Page({
   },
 
   enterOffline() {
+    this.attempt = null
     this.stopWatch()
     workspace.open(null)
     wx.switchTab({ url: "/pages/compose/index" })

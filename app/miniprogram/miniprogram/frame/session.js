@@ -741,6 +741,13 @@ class FrameSession {
   }
 
   async submitFrame(frame, source, name, progress, widget, options) {
+    // 请求一旦发出，客户端中断无法证明设备没有写卡。
+    const signal = options.signal
+    const beginSend = () => {
+      if (!signal) return
+      if (signal.aborted) throw Object.assign(new Error("已取消上传"), { cancelled: true })
+      signal.sent = true
+    }
     const endpoint = widget ? "/widget" : "/frame/transfer"
     const query = { source }
     if (source === "sd") query.id = (widget || options.exactName) ? name : frameFileName(name)
@@ -749,6 +756,7 @@ class FrameSession {
       const path = `${wx.env.USER_DATA_PATH}/lumen-upload-${Date.now()}-${Math.floor(Math.random() * 100000)}.bin`
       try {
         await writeUploadFile(path, frame)
+        beginSend()
         response = await this.link.upload(endpoint, path, {
           query,
           headers: { "X-Lumen-Frame-Bytes": String(frame.byteLength) },
@@ -762,6 +770,7 @@ class FrameSession {
       }
     } else {
       const payload = widget ? frame : stripThumbTrailer(frame)
+      beginSend()
       response = await this.link.request("POST", endpoint, {
         query,
         body: payload,
@@ -771,6 +780,7 @@ class FrameSession {
       })
     }
     if (response.status !== 202) throw fail(response.status, response.body, "相框没有接收这张图片")
+    if (signal && signal.accepted) signal.accepted()
     const receipt = json(response.body)
     if (widget && receipt.queued === false && receipt.id === 0) return { queued: false }
     if (!receipt.id) throw new Error("相框已接收画面，但没有返回写屏回执")

@@ -41,8 +41,9 @@ function describeDate(dateText) {
   return `还有 ${delta} 天`
 }
 
-Page({
-  data: {
+/** 设备编辑数据随会话销毁，避免旧画面被提交到另一台相框。 */
+function initialData() {
+  return {
     types, heading: "组件", kind: "", items: [], busy: false, connected: false,
     title: "", body: "", date: "", dateRelation: "", editing: "", editingRule: null, error: "", progress: "",
     playlist: null, playlistBusy: false, playlistError: "", weatherBusy: false,
@@ -51,11 +52,31 @@ Page({
     locatedPlace: "", weatherPlaceLabel: "",
     weatherPreview: "", weatherPreviewLoading: false, weatherPreviewError: "",
     weatherNotice: "", weatherReady: false, weatherVisible: false,
-  },
+  }
+}
+
+Page({
+  data: initialData(),
 
   onShow() {
     this.pageHidden = false
-    const session = workspace.current()
+    if (!this.unsubscribe) {
+      this.unsubscribe = workspace.subscribe((session) => {
+        if (this.owner !== session) this.bindSession(session)
+      })
+    }
+    this.bindSession(workspace.current())
+  },
+
+  bindSession(session) {
+    if (this.owner && this.owner !== session) {
+      this.cancelPending()
+      removeFile(this.weatherThumbPath)
+      this.weatherThumbPath = ""
+      this.setData(initialData())
+    }
+    this.owner = session
+    if (this.pageHidden) return
     this.pageSession = session
     this.setData({ connected: !!session })
     if (!session) return
@@ -65,6 +86,11 @@ Page({
 
   onHide() {
     this.pageHidden = true
+    this.cancelPending()
+  },
+
+  cancelPending() {
+    this.listTicket = (this.listTicket || 0) + 1
     this.pageSession = null
     this.playlistTicket = (this.playlistTicket || 0) + 1
     this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
@@ -78,6 +104,7 @@ Page({
   },
 
   onUnload() {
+    if (this.unsubscribe) this.unsubscribe()
     this.onHide()
     removeFile(this.weatherThumbPath)
     this.weatherThumbPath = ""
@@ -237,6 +264,7 @@ Page({
     this.setData({ busy: true, progress: "正在生成六色画面…", error: "" })
     try {
       await new Promise((resolve) => wx.nextTick(resolve))
+      if (session !== this.pageSession) return
       const frame = widget.encode(model)
       this.setData({ editing: id, progress: "准备传输…" })
       const result = await session.saveWidget(frame, id, (sent, total) => {
@@ -253,12 +281,13 @@ Page({
         progress: "已更新相框，可在图库调整顺序与停留时间。",
       })
     } catch (error) {
+      if (session !== this.pageSession) return
       this.setData({
         error: userMessage(error, "保存组件失败，请检查相框连接后重试。"),
         progress: "",
       })
     } finally {
-      this.setData({ busy: false })
+      if (session === this.owner) this.setData({ busy: false })
     }
   },
 
@@ -661,7 +690,7 @@ Page({
         })
       }
     } finally {
-      this.setData({ playlistBusy: false })
+      if (session === workspace.current()) this.setData({ playlistBusy: false })
     }
   },
 
@@ -683,12 +712,13 @@ Page({
     this.setData({ busy: true, error: "", progress: "" })
     try {
       await session.remove("sd", id)
+      if (session !== workspace.current()) return
       wx.showToast({ title: "已从相框移除", icon: "none" })
       this.back()
     } catch (error) {
-      this.setData({ error: userMessage(error, "移除组件失败，请检查相框连接。") })
+      if (session === workspace.current()) this.setData({ error: userMessage(error, "移除组件失败，请检查相框连接。") })
     } finally {
-      this.setData({ busy: false })
+      if (session === this.owner) this.setData({ busy: false })
     }
   },
 

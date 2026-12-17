@@ -63,6 +63,8 @@ Page({
     percent: -1,
     error: "",
     busy: false,
+    canCancel: false,
+    checkGallery: false,
   },
 
   onLoad() {
@@ -92,7 +94,14 @@ Page({
     }
   },
 
+  clearResult() {
+    if (this.data.progress || this.data.error || this.data.checkGallery) {
+      this.setData({ progress: "", percent: -1, error: "", checkGallery: false })
+    }
+  },
+
   choosePicture() {
+    if (this.data.busy) return
     wx.chooseMedia({
       count: 1,
       mediaType: ["image"],
@@ -103,6 +112,8 @@ Page({
         wx.getImageInfo({
           src: file.tempFilePath,
           success: (info) => {
+            if (this.data.busy) return
+            this.clearResult()
             this.token += 1
             this.crop = {
               width: info.width,
@@ -128,6 +139,7 @@ Page({
   },
 
   setMode(event) {
+    if (this.data.busy) return
     const previewMode = event.currentTarget.dataset.mode === "preview"
     this.setData({ previewMode, error: "" })
     if (previewMode) this.makePreview()
@@ -135,6 +147,7 @@ Page({
   },
 
   toggleMode() {
+    if (this.data.busy) return
     if (!this.data.picture) {
       this.choosePicture()
       return
@@ -146,6 +159,8 @@ Page({
   },
 
   selectAlgorithm(event) {
+    if (this.data.busy) return
+    this.clearResult()
     this.setData({ algorithm: Number(event.detail.value) })
     if (this.data.previewMode) this.makePreview()
   },
@@ -180,12 +195,14 @@ Page({
   },
 
   touchStart(event) {
+    if (this.data.busy) return
     this.measureViewport()
     this.gesture = this.touchPoints(event.touches)
   },
 
   touchMove(event) {
-    if (this.data.previewMode || !this.gesture) return
+    if (this.data.busy || this.data.previewMode || !this.gesture) return
+    this.clearResult()
     const next = this.touchPoints(event.touches)
     if (!next) {
       this.pendingGesture = (event.touches || []).map((touch) => ({ clientX: touch.clientX, clientY: touch.clientY }))
@@ -213,6 +230,7 @@ Page({
   },
 
   afterCropChange() {
+    this.clearResult()
     if (this.data.previewMode) this.makePreview()
     else this.paint()
   },
@@ -269,19 +287,22 @@ Page({
   },
 
   cancelUpload() {
-    if (!this.data.busy || !this.uploadSignal) return
+    if (!this.data.canCancel || !this.uploadSignal) return
     this.uploadSignal.aborted = true
     if (this.uploadSignal.cancel) this.uploadSignal.cancel()
-    this.setData({ progress: "正在取消上传…" })
+    this.setData({ canCancel: false, progress: "正在取消上传…" })
   },
 
   async upload() {
     const session = workspace.current()
     if (!session || !this.data.picture || this.data.busy) return
     const token = this.token
-    const signal = { aborted: false, cancel: null }
+    const signal = {
+      aborted: false, cancel: null, sent: false,
+      accepted: () => this.setData({ canCancel: false, progress: "相框已接收，正在准备刷新…" }),
+    }
     this.uploadSignal = signal
-    this.setData({ busy: true, error: "", progress: "正在采样 1200×1600…", percent: 0 })
+    this.setData({ busy: true, error: "", canCancel: true, checkGallery: false, progress: "正在采样 1200×1600…", percent: 0 })
     try {
       const pixels = await this.sampleFor(PANEL_WIDTH, PANEL_HEIGHT)
       if (signal.aborted || token !== this.token) {
@@ -319,20 +340,27 @@ Page({
           progress: `正在上传 ${uploaded}%${remaining}`,
         })
       }, { signal, film: true, exactName: true })
-      this.setData({ percent: 100, progress: message || "已保存，屏幕还需要约 35 秒完成刷新" })
+      const progress = !message || message === "画面已送达面板"
+        ? "照片已保存，屏幕刷新约需 35 秒。期间闪烁属于正常现象。"
+        : message
+      this.setData({ percent: 100, progress, checkGallery: true })
     } catch (error) {
       if ((error && error.cancelled) || signal.aborted) {
-        this.setData({ error: "", progress: "已取消上传", percent: -1 })
+        this.setData({
+          error: "", percent: -1, checkGallery: signal.sent,
+          progress: signal.sent ? "已停止等待，照片可能已保存。请先查看图库再决定是否重传。" : "已取消上传",
+        })
       } else {
         this.setData({
-          error: userMessage(error, "图片没有传到相框，请检查连接后重试。"),
+          checkGallery: signal.sent,
+          error: userMessage(error, "上传结果暂时无法确认，请检查相框图库。"),
           progress: "",
           percent: -1,
         })
       }
     } finally {
       if (this.uploadSignal === signal) this.uploadSignal = null
-      this.setData({ busy: false })
+      this.setData({ busy: false, canCancel: false })
     }
   },
 

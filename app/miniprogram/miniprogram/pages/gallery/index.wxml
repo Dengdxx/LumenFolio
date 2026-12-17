@@ -159,7 +159,7 @@
         disabled="{{busy || orderBusy}}"
       />
       <view class="error-banner" wx:if="{{error}}">{{error}}</view>
-      <button class="sheet-primary tone-mint" bindtap="confirmRename" disabled="{{busy || orderBusy || !renameValue.trim()}}">
+      <button class="sheet-primary tone-mint" bindtap="confirmRename" disabled="{{busy || orderBusy || !canRename}}">
         <view class="line-icon sm icon-check"></view>
         <text>{{busy || orderBusy ? '正在保存…' : '保存名称'}}</text>
       </button>
