@@ -241,9 +241,15 @@ Page({
       await new Promise((resolve) => wx.nextTick(resolve))
       const frame = widget.encode(model)
       this.setData({ editing: id, progress: "准备传输…" })
-      await session.saveWidget(frame, id, (sent, total) => {
+      const result = await session.saveWidget(frame, id, (sent, total) => {
+        if (session !== workspace.current() || session !== this.pageSession) return
         this.setData({ progress: sent >= total ? "等待相框上屏…" : `正在传输 ${Math.floor(sent * 100 / total)}%` })
       })
+      if (session !== workspace.current() || session !== this.pageSession) return
+      if (result && result.queued === false) {
+        this.setData({ editingRule: null, progress: "组件已保存，未安排上屏。" })
+        return
+      }
       this.setData({
         editingRule: this.data.editingRule || { id, enabled: true, minutes: 0, label: durationLabel(0) },
         progress: "已更新相框，可在图库调整顺序与停留时间。",

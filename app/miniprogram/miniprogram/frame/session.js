@@ -772,7 +772,7 @@ class FrameSession {
     }
     if (response.status !== 202) throw fail(response.status, response.body, "相框没有接收这张图片")
     const receipt = json(response.body)
-    if (widget && receipt.queued === false && receipt.id === 0) return "组件已保存，未安排上屏"
+    if (widget && receipt.queued === false && receipt.id === 0) return { queued: false }
     if (!receipt.id) throw new Error("相框已接收画面，但没有返回写屏回执")
     return this.waitTransfer(receipt.id)
   }

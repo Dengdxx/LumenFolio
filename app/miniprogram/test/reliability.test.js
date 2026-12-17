@@ -76,6 +76,6 @@ test("刷新使后页失效，上传完成再次淘汰并行读，空模板免�
   await session.pictures("sd")
   generation++
   finish({ status: 202, body: Buffer.from(JSON.stringify({ id: 0, queued: false })) })
-  assert.match(await sending, /已保存/)
+  assert.deepEqual(await sending, { queued: false })
   assert.deepEqual((await session.pictures("sd")).pictures, [3])
 })

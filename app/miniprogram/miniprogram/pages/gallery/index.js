@@ -545,11 +545,12 @@ Page({
   },
 
   async refreshWifi(session, owner = session, force = false) {
+    const key = this.refreshPending
     const [storage, page] = await Promise.all([
       force ? session.refreshStorage() : session.storage(),
       force ? session.refreshPictures(this.data.source) : session.pictures(this.data.source),
     ])
-    if (owner !== workspace.current()) return
+    if (owner !== workspace.current() || key !== this.refreshPending) return
     const pictures = page.pictures.map((picture) => present(picture, this.data.source))
     if (!page.next) this.pruneThumbCache(owner, pictures)
     this.setData({
@@ -565,10 +566,12 @@ Page({
    * 先拿到列表，再补容量；失败只提示，不清掉已经显示的列表。
    */
   async refreshBluetooth(session, force = false) {
+    const key = this.refreshPending
+    const active = () => session === workspace.current() && key === this.refreshPending
     const page = force
       ? await session.refreshPictures(this.data.source)
       : await session.pictures(this.data.source)
-    if (session !== workspace.current()) return
+    if (!active()) return
     const pictures = page.pictures.map((picture) => present(picture, this.data.source))
     if (!page.next) this.pruneThumbCache(session, pictures)
     this.setData({
@@ -578,9 +581,9 @@ Page({
     })
     try {
       const storage = force ? await session.refreshStorage() : await session.storage()
-      if (session === workspace.current()) this.setData({ sd: storage.sd })
+      if (active()) this.setData({ sd: storage.sd })
     } catch (error) {
-      if (session === workspace.current()) this.setData({ error: userMessage(error, "读取相框容量失败，请检查连接后重试。") })
+      if (active()) this.setData({ error: userMessage(error, "读取相框容量失败，请检查连接后重试。") })
     }
   },
 
