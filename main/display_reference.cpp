@@ -36,7 +36,7 @@ esp_err_t rename_power_frame_reference(const char *old_name, const char *new_nam
         return err;
     }
     if (size != sizeof(persisted) || persisted.name[sizeof(persisted.name) - 1] != '\0' ||
-        persisted.name[0] == '\0' || persisted.index > 127 ||
+        persisted.name[0] == '\0' || persisted.index > INT32_MAX ||
         strpbrk(persisted.name, "/\\:") != nullptr) {
         nvs_close(handle);
         return ESP_OK;

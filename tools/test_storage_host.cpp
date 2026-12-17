@@ -1593,6 +1593,20 @@ void test_factory_reset_screen_marker_and_power_boundary()
     }
 }
 
+void test_large_playlist()
+{
+    Fixture fixture;
+    for (int i = 0; i < 129; ++i) {
+        write_bytes(test_path("photo" + std::to_string(i) + ".bin"), photo_frame());
+    }
+    write_playlist(R"({"enabled":true,"minutes":5,"order":["photo128.bin"],"photos":{}})");
+    load_playlist();
+    check(playlist_frame_count() == 129, "count includes the 129th frame");
+    check(playlist_frame_index("photo128.bin") == 0, "custom order includes newest file");
+    char path[256] = {};
+    check(playlist_frame_at(128, path, sizeof(path)) == ESP_OK, "last index is accessible");
+}
+
 void test_failed_rotation()
 {
     Fixture fixture;
@@ -1770,6 +1784,7 @@ int main(int argc, char **argv)
         {"http_reset_response_and_ble_cleanup", test_http_reset_response_and_ble_cleanup},
         {"factory_reset_screen_marker_and_power_boundary",
          test_factory_reset_screen_marker_and_power_boundary},
+        {"large_playlist", test_large_playlist},
         {"failed_rotation", test_failed_rotation},
         {"sd_hotplug_state_machine", test_sd_hotplug_state_machine},
     };

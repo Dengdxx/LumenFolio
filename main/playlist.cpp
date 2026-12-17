@@ -32,7 +32,19 @@ namespace {
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 constexpr size_t kLimit = 32768;
 constexpr size_t kMaxPostBytes = 16384;
-constexpr int kMaxOrderedFrames = 128;
+using FrameName = char[BOARD_SD_FRAME_NAME_BYTES];
+
+/** @brief 按根目录规模在 PSRAM 分配，额外一项用于判断扫描期间目录是否增长。 */
+int scan_capacity()
+{
+    return board_sd_frame_count() + 1;
+}
+
+FrameName *allocate_names(int capacity)
+{
+    return static_cast<FrameName *>(heap_caps_calloc(capacity, sizeof(FrameName),
+                                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+}
 constexpr uint64_t kSecond = 1000000ULL;
 std::mutex config_lock;
 Json config(nullptr, cJSON_Delete);
@@ -203,9 +215,8 @@ int build_ordered_frames(char (*out_names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_
                          int max_count, uint32_t *mfg, uint32_t *serial, bool validate_header)
 {
     if (!out_names || max_count <= 0) return -1;
-    const int cap = std::min(max_count, kMaxOrderedFrames);
-    auto *scanned = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
-        heap_caps_malloc(sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    const int cap = max_count == BOARD_SD_MAX_FRAMES ? std::max(max_count, scan_capacity()) : max_count;
+    auto *scanned = allocate_names(cap);
     auto *scanned_revs = out_revs
         ? static_cast<board_sd_frame_revision *>(
               heap_caps_malloc(sizeof(board_sd_frame_revision) * cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT))
@@ -266,11 +277,10 @@ bool any_playable_locked()
 {
     const bool photos_on = cJSON_IsTrue(field(config.get(), "enabled"));
     if (!photos_on) return weather_visible_locked();
-    auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(heap_caps_malloc(
-        sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * kMaxOrderedFrames,
-        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    const int capacity = scan_capacity();
+    auto *names = allocate_names(capacity);
     if (!names) return false;
-    const int count = build_ordered_frames(names, nullptr, kMaxOrderedFrames, nullptr, nullptr, false);
+    const int count = build_ordered_frames(names, nullptr, capacity, nullptr, nullptr, false);
     bool found = false;
     for (int index = 0; index < count; ++index) {
         if (rule_for_locked(names[index]).enabled) {
@@ -988,14 +998,13 @@ bool migrate_widget_registry(cJSON *root, bool had_saved_config, bool &registere
         if (photos == nullptr) return false;
     }
 
-    auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(heap_caps_malloc(
-        sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * kMaxOrderedFrames,
-        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    const int capacity = scan_capacity();
+    auto *names = allocate_names(capacity);
     auto *data = static_cast<uint8_t *>(heap_caps_malloc(kWidgetLimit + 1, MALLOC_CAP_SPIRAM));
-    const int count = names ? board_sd_scan_frames(names, nullptr, kMaxOrderedFrames,
+    const int count = names ? board_sd_scan_frames(names, nullptr, capacity,
                                                    nullptr, nullptr, false)
                             : -1;
-    bool complete = data && count >= 0 && count < kMaxOrderedFrames;
+    bool complete = data && count >= 0 && count < capacity;
     for (int index = 0; data && index < count; ++index) {
         const char *name = names[index];
         if (widget_filename_kind(name) == WidgetKind::none || find_key_ci(photos, name) != nullptr) {
@@ -1220,10 +1229,10 @@ void playlist_current(char *name, size_t size)
 bool playlist_replacement(int start, const char *skip, char *name, size_t size)
 {
     std::lock_guard lock(config_lock);
-    auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
-        heap_caps_malloc(sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * kMaxOrderedFrames, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    const int capacity = scan_capacity();
+    auto *names = allocate_names(capacity);
     if (!names) return false;
-    const int count = build_ordered_frames(names, nullptr, kMaxOrderedFrames, nullptr, nullptr, true);
+    const int count = build_ordered_frames(names, nullptr, capacity, nullptr, nullptr, true);
     bool found = false;
     if (count > 0) {
         const int first = ((start % count) + count) % count;
@@ -1509,10 +1518,10 @@ int playlist_frame_count()
 {
     std::lock_guard lock(config_lock);
     if (!board_sd_mounted()) return 0;
-    auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
-        heap_caps_malloc(sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * kMaxOrderedFrames, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    const int capacity = scan_capacity();
+    auto *names = allocate_names(capacity);
     if (!names) return 0;
-    const int n = build_ordered_frames(names, nullptr, kMaxOrderedFrames, nullptr, nullptr, false);
+    const int n = build_ordered_frames(names, nullptr, capacity, nullptr, nullptr, false);
     free(names);
     return n < 0 ? 0 : n;
 }
@@ -1522,10 +1531,10 @@ esp_err_t playlist_frame_at(int index, char *path, size_t size)
     if (path == nullptr || size < 64) return ESP_ERR_INVALID_ARG;
     std::lock_guard lock(config_lock);
     if (!board_sd_mounted()) return ESP_ERR_INVALID_STATE;
-    auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
-        heap_caps_malloc(sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * kMaxOrderedFrames, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    const int capacity = scan_capacity();
+    auto *names = allocate_names(capacity);
     if (!names) return ESP_ERR_NO_MEM;
-    const int n = build_ordered_frames(names, nullptr, kMaxOrderedFrames, nullptr, nullptr, false);
+    const int n = build_ordered_frames(names, nullptr, capacity, nullptr, nullptr, false);
     esp_err_t err = ESP_ERR_NOT_FOUND;
     if (index >= 0 && index < n) {
         const int written = snprintf(path, size, "%s/%s", BOARD_SD_MOUNT_POINT, names[index]);
@@ -1540,10 +1549,10 @@ int playlist_frame_index(const char *name)
     if (name == nullptr) return -1;
     std::lock_guard lock(config_lock);
     if (!board_sd_mounted()) return -1;
-    auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
-        heap_caps_malloc(sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * kMaxOrderedFrames, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    const int capacity = scan_capacity();
+    auto *names = allocate_names(capacity);
     if (!names) return -1;
-    const int n = build_ordered_frames(names, nullptr, kMaxOrderedFrames, nullptr, nullptr, false);
+    const int n = build_ordered_frames(names, nullptr, capacity, nullptr, nullptr, false);
     int found = -1;
     for (int i = 0; i < n; ++i) {
         if (strcasecmp(names[i], name) == 0) {
@@ -1575,16 +1584,16 @@ esp_err_t playlist_browse_page(const char *after, int limit, board_sd_frame_page
     }
     std::lock_guard lock(config_lock);
     if (!board_sd_mounted()) return ESP_ERR_INVALID_STATE;
-    auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
-        heap_caps_malloc(sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * kMaxOrderedFrames, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    const int capacity = scan_capacity();
+    auto *names = allocate_names(capacity);
     auto *revs = static_cast<board_sd_frame_revision *>(
-        heap_caps_malloc(sizeof(board_sd_frame_revision) * kMaxOrderedFrames, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        heap_caps_calloc(capacity, sizeof(board_sd_frame_revision), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!names || !revs) {
         free(names);
         free(revs);
         return ESP_ERR_NO_MEM;
     }
-    const int n = build_ordered_frames(names, revs, kMaxOrderedFrames,
+    const int n = build_ordered_frames(names, revs, capacity,
                                        &page.card_manufacturer, &page.card_serial, true);
     if (n < 0) {
         free(names);
@@ -1687,13 +1696,13 @@ bool playlist_next(char *name, size_t size)
         return false;
     }
 
-    auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
-        heap_caps_malloc(sizeof(char[BOARD_SD_FRAME_NAME_BYTES]) * kMaxOrderedFrames, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    const int capacity = scan_capacity();
+    auto *names = allocate_names(capacity);
     if (!names) {
         schedule(true);
         return false;
     }
-    const int total = build_ordered_frames(names, nullptr, kMaxOrderedFrames, nullptr, nullptr, false);
+    const int total = build_ordered_frames(names, nullptr, capacity, nullptr, nullptr, false);
     if (total <= 0) {
         free(names);
         schedule(true);

@@ -285,7 +285,7 @@ void resume_frame()
         const auto err = nvs_get_blob(handle, "frame_v1", &loaded, &size);
         nvs_close(handle);
         if (err != ESP_OK || size != sizeof(loaded) || loaded.name[sizeof(loaded.name) - 1] ||
-            loaded.index > 127 || strpbrk(loaded.name, "/\\:")) loaded = {};
+            loaded.index > INT32_MAX || strpbrk(loaded.name, "/\\:")) loaded = {};
     }
     {
         std::lock_guard lock(s_frame_mutex);
