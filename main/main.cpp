@@ -142,7 +142,6 @@ enum class display_state { starting, idle, busy, dead };
 std::atomic<display_state> s_display_state = display_state::starting;
 const char *s_last_result = "-";   // 最近一次刷屏的结果，指向字符串常量
 lumenfolio::board_sleep::wake_info s_wake;  // 本次启动的唤醒来源，开机时填一次
-int s_frame_count;                 // 卡上帧文件数量，显示任务每次扫描后更新
 int64_t s_idle_since_us;           // 上一次有命令的时刻
 volatile bool s_sleep_requested;   // 控制台要求立刻睡
 volatile bool s_sleep_hold;        // 本次开机不自动睡（台面调试用）
@@ -296,7 +295,7 @@ void resume_frame()
         std::lock_guard lock(s_frame_mutex);
         s_last_frame = loaded;
     }
-    s_frame_count = playlist_frame_count();
+    const int frame_count = playlist_frame_count();
     const bool same_card = loaded.card == board_sd_serial();
     const int index = same_card && loaded.name[0] ? playlist_frame_index(loaded.name) : -1;
     if (index >= 0) {
@@ -304,11 +303,11 @@ void resume_frame()
         playlist_resume(loaded.name, loaded.day);
         ESP_LOGI(kTag, "恢复游标 %s idx=%d screen=%d", loaded.name, index, int(s_screen));
     } else if (loaded.name[0]) {
-        s_frame_index = same_card && s_frame_count ? loaded.index % s_frame_count : 0;
+        s_frame_index = same_card && frame_count ? loaded.index % frame_count : 0;
         playlist_resume("", 0);
     }
-    const bool missing = loaded.name[0] && index < 0 && s_frame_count > 0;
-    const bool notice = s_screen == StorageNotice && !s_frame_count;
+    const bool missing = loaded.name[0] && index < 0 && frame_count > 0;
+    const bool notice = s_screen == StorageNotice && !frame_count;
     s_restore_requested.store(!notice && (s_screen != Normal || missing));
 }
 
@@ -1373,7 +1372,6 @@ void display_task(void *)
         s_idle_since_us = esp_timer_get_time();
 
         const int count = playlist_frame_count();
-        s_frame_count = count;
         s_display_state = display_state::busy;
         const DisplayKeyLock key_lock;
         // 丢弃从本轮取键到锁定之间到达的边沿，防止刷新结束后再补翻一张。
@@ -1529,7 +1527,6 @@ void clear_user_restore_state(bool preserve_power_screen)
     std::lock_guard frame_lock(s_frame_mutex);
     s_last_frame = {};
     s_frame_index = 0;
-    s_frame_count = 0;
     s_restore_requested.store(false);
     if (!preserve_power_screen) {
         s_screen = Normal;
@@ -1644,7 +1641,6 @@ void storage_hotplug_task(void *)
                 std::lock_guard frame_lock(s_frame_mutex);
                 s_last_frame = {};
                 s_frame_index = 0;
-                s_frame_count = playlist_frame_count();
             }
             if (s_visible_screen.load() == StorageNotice && playlist_frame_count() > 0) {
                 s_restore_requested.store(true);
@@ -1841,7 +1837,7 @@ void app_describe(char *buf, size_t size)
     append(buf, size, &used,
            "wake=%s rst=%d causes=0x%lx display=%s last=%s frames=%d idx=%d plugged=%d usb=%d idle=%lldms sleep=%s\n",
            wake, static_cast<int>(esp_reset_reason()), static_cast<unsigned long>(esp_sleep_get_wakeup_causes()),
-           display_state_name(), s_last_result, s_frame_count, s_frame_index,
+           display_state_name(), s_last_result, playlist_frame_count(), s_frame_index,
            s_plugged ? 1 : 0, usb ? 1 : 0, static_cast<long long>(idle_ms), sleep_state);
 
     board_power_sample_t power = {};
