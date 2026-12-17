@@ -12,6 +12,7 @@
 #include "template_payload.h"
 #include "weather_policy.h"
 #include "power_policy.h"
+#include "environment_filter.h"
 #include "widget.h"
 
 namespace {
@@ -23,6 +24,34 @@ void check(bool condition, const char *label)
     if (condition) return;
     std::fprintf(stderr, "FAIL: %s\n", label);
     ++failures;
+}
+
+void test_environment_filter()
+{
+    using namespace lumenfolio::environment;
+    ThermalState state{};
+    state.advance(1000000, true);
+    check(state.heat == 0, "cold start has no accumulated heat");
+    state.advance(181000000, false);
+    check(std::abs(state.heat - 0.63212f) < 0.001f, "one thermal time constant");
+    state.advance(361000000, false);
+    check(std::abs(state.heat - 0.23254f) < 0.001f, "deep sleep cools retained state");
+    check(ambient_humidity(25, 24, 99) == 100, "relative humidity saturates");
+    Filter uncalibrated;
+    uncalibrated.sample(1000000, 23, 50, 1, 0);
+    check(uncalibrated.temperature == 23 && uncalibrated.humidity == 50, "no speculative heating correction");
+    uncalibrated.sample(6000000, 24, 51, 1, 0);
+    check(std::abs(uncalibrated.temperature - 23.341f) < 0.001f, "smooth a five-second step");
+    Filter filter;
+    check(filter.sample(1000000, 23, 50, 0), "accept cold sample");
+    check(!filter.sample(2000000, NAN, 40, 0), "ignore invalid reading");
+    filter.sample(1000000, 40, 75, 0);
+    check(filter.temperature == 23 && filter.humidity == 50, "duplicate sample has zero weight");
+    filter.sample(61000000, 24, 47.08f, 1, 1.0f);
+    check(std::abs(filter.temperature - 23) < 0.01f &&
+          std::abs(filter.humidity - 50) < 0.1f, "correct simulated 1C heating at constant vapor pressure");
+    filter.sample(361000000, 27, 55, 0);
+    check(std::abs(filter.temperature - 27) < 0.01f, "long sample interval follows room changes");
 }
 
 void test_frame_names()
@@ -450,6 +479,7 @@ int main()
         return low.strikes == 0;
     };
     static_assert(check_low());
+    test_environment_filter();
     test_frame_names();
     test_reset_classification();
     test_nvs_policy();

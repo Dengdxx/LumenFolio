@@ -20,6 +20,8 @@
 #include "board_pins.h"
 #include "board_power.h"
 #include "power_policy.h"
+#include "environment_filter.h"
+#include "esp_rtc_time.h"
 #include "board_sd.h"
 #include "playlist.h"
 #include "widget.h"
@@ -155,6 +157,9 @@ std::mutex s_storage_mutex;
 std::mutex s_frame_mutex;
 bool s_factory_reset_wifi_active = false;
 std::mutex s_sensor_mutex;
+// 热惯性跨深睡保留，平滑器只在本次启动有效。两者由 s_sensor_mutex 串行保护。
+RTC_DATA_ATTR lumenfolio::environment::ThermalState s_thermal;
+lumenfolio::environment::Filter s_environment;
 TaskHandle_t s_env_task = nullptr;
 TaskHandle_t s_power_task = nullptr;
 TaskHandle_t s_guard_task = nullptr;
@@ -570,11 +575,20 @@ void sample_environment()
     std::lock_guard lock(s_sensor_mutex);
     if (s_going_to_sleep) return;
     shtc3_sample_t sample = {};
-    if (shtc3_read(&sample) == ESP_OK) {
-        deviceStatusSetEnv(sample);
-    } else {
+    if (shtc3_read(&sample) != ESP_OK) {
         ESP_LOGW(kTag, "温湿度读取失败");
+        return;
     }
+    const auto now = esp_rtc_get_time_us();
+    s_thermal.advance(now, s_thermal.active);
+    if (!s_environment.sample(now, sample.temperature_c, sample.humidity_percent, s_thermal.heat)) {
+        ESP_LOGW(kTag, "温湿度样本无效");
+        return;
+    }
+    deviceStatusSetEnv({s_environment.temperature, s_environment.humidity});
+    ESP_LOGI(kTag, "env_raw=%.2f,%.2f heat=%.3f env=%.2f,%.2f",
+             sample.temperature_c, sample.humidity_percent, s_thermal.heat,
+             s_environment.temperature, s_environment.humidity);
 }
 
 void env_task(void *)
@@ -825,6 +839,7 @@ bool present_factory_reset_screen()
         if (s_power_task != nullptr) {
             vTaskSuspend(s_power_task);
         }
+        s_thermal.advance(esp_rtc_get_time_us(), false);
         (void)shtc3_sleep();
     }
     board_keys_prepare_sleep();
@@ -945,6 +960,8 @@ void power_guard_task(void *)
             if (release) esp_pm_lock_release(awake);
             else esp_pm_lock_acquire(awake);
             speed_released = release;
+            std::lock_guard lock(s_sensor_mutex);
+            s_thermal.advance(esp_rtc_get_time_us(), !release);
         }
         if (!panel && panel_locked) esp_pm_lock_release(panel_lock);
         panel_locked = panel;
@@ -2001,6 +2018,7 @@ extern "C" void app_main(void)
         ESP_LOGE(kTag, "按键不可用");
     }
 
+    s_thermal.advance(esp_rtc_get_time_us(), true);
     // 温湿度挂在 3V3_MCU 常电上，不依赖 3V3_EXT，可以先于屏幕起来。
     if (board_i2c_init() == ESP_OK && shtc3_init(board_i2c_bus()) == ESP_OK) {
         if (xTaskCreate(env_task, "env", 4096, nullptr, 3, &s_env_task) != pdPASS) {
