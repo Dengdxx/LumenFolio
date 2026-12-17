@@ -114,6 +114,9 @@ struct board_sd_hotplug_result {
  */
 void board_sd_hotplug_init(uint32_t now_ms);
 
+/** @brief 返回下次消抖、重挂或保底检查前可等待的毫秒数，卡槽中断可提前结束等待。 */
+uint32_t board_sd_hotplug_wait_ms(uint32_t now_ms);
+
 /**
  * @brief 消抖并处理一次卡拔插；调用方持存储事务锁时才卸载或重挂，不格式化。
  * @param now_ms       调用方单调毫秒计数，允许 32 位回绕。

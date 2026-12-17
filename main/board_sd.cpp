@@ -96,6 +96,7 @@ std::mutex s_hotplug_mutex;
 bool s_hotplug_ready;
 bool s_hotplug_candidate;
 bool s_hotplug_stable;
+bool s_removal_pending;
 uint32_t s_hotplug_changed_at_ms;
 uint32_t s_hotplug_retry_at_ms;
 uint32_t s_hotplug_retry_ms = kHotplugRetryMinMs;
@@ -310,6 +311,7 @@ void board_sd_hotplug_init(uint32_t now_ms)
 {
     std::lock_guard lock(s_hotplug_mutex);
     s_hotplug_ready = true;
+    s_removal_pending = false;
     s_hotplug_candidate = board_sd_present();
     s_hotplug_stable = s_hotplug_candidate;
     s_hotplug_changed_at_ms = now_ms;
@@ -350,8 +352,10 @@ board_sd_hotplug_result board_sd_hotplug_tick(uint32_t now_ms, bool allow_storag
         s_hotplug_retry_ms = kHotplugRetryMinMs;
     }
 
-    if (!s_hotplug_stable) {
-        if (s_card.load() == nullptr || !allow_storage) return result;
+    // 忙期即使又插入了卡，也必须先释放旧 FAT 句柄。
+    if (!s_hotplug_stable && s_card.load()) s_removal_pending = true;
+    if (s_removal_pending && allow_storage) {
+        s_removal_pending = false;
         if (board_sd_card_identity(result.card) != ESP_OK) result.card = {};
         result.error = board_sd_unmount();
         if (result.error == ESP_ERR_INVALID_STATE) result.error = ESP_OK;
@@ -360,7 +364,7 @@ board_sd_hotplug_result board_sd_hotplug_tick(uint32_t now_ms, bool allow_storag
         return result;
     }
 
-    if (s_card.load() != nullptr || !allow_storage ||
+    if (!s_hotplug_stable || !s_hotplug_candidate || s_card.load() != nullptr || !allow_storage ||
         !time_reached(now_ms, s_hotplug_retry_at_ms)) {
         return result;
     }
@@ -380,6 +384,22 @@ board_sd_hotplug_result board_sd_hotplug_tick(uint32_t now_ms, bool allow_storag
                  esp_err_to_name(result.error), static_cast<unsigned>(s_hotplug_retry_at_ms - now_ms));
     }
     return result;
+}
+
+uint32_t board_sd_hotplug_wait_ms(uint32_t now_ms)
+{
+    std::lock_guard lock(s_hotplug_mutex);
+    if (s_hotplug_candidate != s_hotplug_stable) {
+        const uint32_t debounce = s_hotplug_candidate ? kHotplugInsertDebounceMs : kHotplugRemoveDebounceMs;
+        const uint32_t elapsed = now_ms - s_hotplug_changed_at_ms;
+        return elapsed < debounce ? debounce - elapsed : 1;
+    }
+    if (s_removal_pending) return 50;
+    if (s_hotplug_stable && !s_card.load()) {
+        return time_reached(now_ms, s_hotplug_retry_at_ms) ? 50 : s_hotplug_retry_at_ms - now_ms;
+    }
+    // 浅睡时错过 GPIO 边沿仍有低频兜底。
+    return 5000;
 }
 
 int board_sd_list(const char *path, int max_entries)

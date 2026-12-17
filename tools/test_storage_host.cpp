@@ -1600,6 +1600,28 @@ void test_sd_hotplug_state_machine()
         hostSetSdSlotPresent(true);
         hostSetSdMountResult(ESP_OK);
         hostSetSdCardSerial(kCards.first.serial);
+        check(board_sd_mount() == ESP_OK, "mount before busy card swap");
+        board_sd_hotplug_init(1000);
+        check(board_sd_hotplug_wait_ms(1000) == 5000, "stable slot avoids fast polling");
+        hostSetSdSlotPresent(false);
+        board_sd_hotplug_tick(1400, false);
+        check(board_sd_hotplug_wait_ms(1400) == 80, "removal debounce deadline");
+        board_sd_hotplug_tick(1500, false);
+        hostSetSdCardSerial(kCards.second.serial);
+        hostSetSdSlotPresent(true);
+        board_sd_hotplug_tick(1600, false);
+        board_sd_hotplug_tick(1900, false);
+        check(board_sd_hotplug_tick(2000, true).event == board_sd_hotplug_event::removed,
+              "confirmed removal survives insertion while busy");
+        check(board_sd_hotplug_tick(2050, true).event == board_sd_hotplug_event::mounted &&
+              board_sd_serial() == kCards.second.serial, "new card gets fresh mount");
+        board_sd_unmount();
+    }
+    {
+        Fixture fixture;
+        hostSetSdSlotPresent(true);
+        hostSetSdMountResult(ESP_OK);
+        hostSetSdCardSerial(kCards.first.serial);
         check(board_sd_mount() == ESP_OK, "hotplug fixture mounts first card");
         check(board_sd_mounted(), "hotplug fixture card is mounted");
 

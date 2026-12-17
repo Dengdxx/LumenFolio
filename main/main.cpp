@@ -1585,8 +1585,9 @@ void storage_hotplug_task(void *)
         ESP_LOGW(kTag, "SD 卡检测中断不可用，回退 50 ms 轮询：%s", esp_err_to_name(irq));
     }
 
+    TickType_t wait = 0;
     for (;;) {
-        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
+        (void)ulTaskNotifyTake(pdTRUE, wait);
         now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
         std::unique_lock<std::mutex> storage_lock(s_storage_mutex, std::defer_lock);
         bool allow_storage = false;
@@ -1599,6 +1600,8 @@ void storage_hotplug_task(void *)
         }
 
         const board_sd_hotplug_result result = board_sd_hotplug_tick(now_ms, allow_storage);
+        const uint32_t delay_ms = irq == ESP_OK ? board_sd_hotplug_wait_ms(now_ms) : 50;
+        wait = pdMS_TO_TICKS(delay_ms + portTICK_PERIOD_MS - 1);
         if (result.event == board_sd_hotplug_event::removed) {
             mounted_card = result.card;
             has_mounted_card = true;
@@ -1607,19 +1610,22 @@ void storage_hotplug_task(void *)
         } else if (result.event == board_sd_hotplug_event::mounted) {
             const bool same_card = has_mounted_card && same_card_id(result.card, mounted_card);
             const esp_err_t recovered = playlist_recover_rename();
-            if (recovered != ESP_OK) {
-                ESP_LOGE(kTag, "SD 卡重挂后重命名恢复未完成：%s", esp_err_to_name(recovered));
-            }
-            const esp_err_t reloaded = playlist_reload_after_remount(same_card);
+            const esp_err_t reloaded = recovered == ESP_OK ? playlist_reload_after_remount(same_card) : recovered;
             if (reloaded != ESP_OK) {
-                ESP_LOGE(kTag, "SD 卡重挂后重载播放列表失败：%s", esp_err_to_name(reloaded));
+                // 当前持有存储锁，直接冻结后续写入，重启后沿用启动恢复路径。
+                s_boot_reset_pending.store(true);
+                ESP_LOGE(kTag, "SD 重挂恢复失败，冻结写入，请重启：%s", esp_err_to_name(reloaded));
+                (void)led_event_post(LED_EV_ANOMALY, 0);
+                continue;
             }
             if (!same_card) {
                 std::lock_guard frame_lock(s_frame_mutex);
                 s_last_frame = {};
                 s_frame_index = 0;
                 s_frame_count = playlist_frame_count();
-                s_restore_requested.store(false);
+            }
+            if (s_visible_screen.load() == StorageNotice && playlist_frame_count() > 0) {
+                s_restore_requested.store(true);
             }
             mounted_card = result.card;
             has_mounted_card = true;
