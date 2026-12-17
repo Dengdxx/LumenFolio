@@ -1,6 +1,8 @@
 const DEFAULT_FALLBACK = "操作失败，请稍后重试。"
 
 const RULES = [
+  [/storage limit|quota|ENOSPC|no space left/i,
+    "微信本地文件空间不足，请清理缓存后重试。"],
   [/requirePrivacyAuthorize:fail|privacy.*(?:deny|denied|fail)/i,
     "需要同意隐私保护指引才能获取当前位置；也可以直接输入城市名称。"],
   [/-80424|getFuzzyLocation.*not authorized/i,

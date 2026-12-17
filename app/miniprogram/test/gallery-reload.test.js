@@ -169,8 +169,46 @@ async function testStorageGenerationRefreshesAfterShow() {
   console.log("gallery storage generation refresh ok")
 }
 
+async function testPreviewQuotaRecovery() {
+  installRuntime()
+  const session = makeSession()
+  const page = makePage(loadGalleryPage(session))
+  const item = { id: "new.bin" }
+  page.data.pictures = [item]
+  page.data.preview = "wxfile://usr/frame-thumb-1-1.bmp"
+  page.thumbCache = new Map([
+    ["active", page.data.preview],
+    ["other", "wxfile://usr/other.bmp"],
+    ["old", "wxfile://usr/frame-thumb-2-2.bmp"],
+  ])
+  const removed = []
+  let writes = 0
+  let downloads = 0
+  session.thumbnail = async () => {
+    downloads++
+    return { data: new ArrayBuffer(2), width: 1, height: 1 }
+  }
+  wx.env = { USER_DATA_PATH: "wxfile://usr" }
+  wx.getFileSystemManager = () => ({
+    writeFile({ success, fail }) {
+      writes++
+      if (removed.length) success()
+      else fail({ errMsg: "writeFile:fail the maximum size of the file storage limit is exceeded" })
+    },
+    unlinkSync(path) { removed.push(path) },
+  })
+  await assert.rejects(page.loadThumb(session, item, {}), /storage limit/)
+  assert.deepEqual(removed, [])
+  assert.equal(page.prefetchFull, true)
+  assert.match(await page.loadThumb(session, item), /frame-thumb-/)
+  assert.deepEqual(removed, ["wxfile://usr/frame-thumb-2-2.bmp"])
+  assert.equal(writes, 3)
+  assert.equal(downloads, 2)
+}
+
 Promise.resolve()
   .then(testReloadReadsTheListAgain)
   .then(testReloadKeepsUnchangedThumbnails)
   .then(testStorageGenerationRefreshesAfterShow)
+  .then(testPreviewQuotaRecovery)
   .then(() => console.log("gallery-reload ok"))

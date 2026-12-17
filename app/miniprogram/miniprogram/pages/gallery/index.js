@@ -104,6 +104,7 @@ Page({
       this.refreshPending = false
       this.storageRefreshPending = false
       this.setData({ pictures: [], sd: "", next: "", busy: false, orderBusy: false })
+      this.prefetchFull = false
       this.thumbCache = loadThumbIndex()
       this.cachedSession = session
     }
@@ -215,7 +216,17 @@ Page({
     const received = Date.now()
     const bmp = bmpFromThumb(thumb.data, thumb.width, thumb.height)
     const decoded = Date.now()
-    const path = await writeThumbnail(bmp)
+    let path
+    try {
+      path = await writeThumbnail(bmp)
+    } catch (error) {
+      if (!/storage limit|quota|ENOSPC|no space left/i.test(error.message)) throw error
+      // 预取遇到空间限制就停止。点击时只回收本程序生成的旧预览，复用已解码的数据。
+      this.prefetchFull = true
+      if (!current() || (signal && this.data.selected !== item.id)) throw error
+      this.evictOldThumbs()
+      path = await writeThumbnail(bmp)
+    }
     if (!current()) {
       removeFile(path)
       return
@@ -265,6 +276,7 @@ Page({
         }
         const key = thumbCacheKey(session, item)
         if (this.thumbCache && this.thumbCache.has(key)) continue
+        if (this.prefetchFull || this.thumbCache?.size >= MAX_THUMB_CACHE) continue
         const signal = { id: item.id, aborted: false }
         this.prefetchSignal = signal
         try {
@@ -350,6 +362,26 @@ Page({
       }
     }
     if (changed) saveThumbIndex(this.thumbCache)
+  },
+
+  /** 先等待空间释放再重试写入，保留正在显示的文件。 */
+  evictOldThumbs() {
+    if (!this.thumbCache) return
+    const root = wx.env.USER_DATA_PATH + "/"
+    const fs = wx.getFileSystemManager()
+    let removed = 0
+    for (const [key, path] of this.thumbCache) {
+      if (path === this.data.preview || !path.startsWith(root) ||
+          !/^frame-thumb-\d+-\d+\.bmp$/.test(path.slice(root.length))) continue
+      try {
+        fs.unlinkSync(path)
+      } catch {
+        continue
+      }
+      this.thumbCache.delete(key)
+      if (++removed >= 3) break
+    }
+    if (removed) saveThumbIndex(this.thumbCache)
   },
 
   saveThumbCache(key, path) {
@@ -670,6 +702,9 @@ Page({
     this.previewRetried = false
     this.setData({ selected: id, rule: picture.rule, preview: hitPath || "", previewLoading: !hitPath, previewError: "", error: "" })
     if (hitPath) {
+      this.thumbCache.delete(key)
+      this.thumbCache.set(key, hitPath)
+      this.thumbPath = hitPath
       console.log("[thumb] cache-hit", id)
       this.prefetchThumbs()
       return
