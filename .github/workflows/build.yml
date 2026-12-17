@@ -40,6 +40,36 @@ jobs:
           path: build/release/LumenFolio.bin
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: storage-test-cjson
+          path: |
+            managed_components/espressif__cjson/cJSON/cJSON.c
+            managed_components/espressif__cjson/cJSON/cJSON.h
+          if-no-files-found: error
+
+  regression:
+    needs: firmware
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: storage-test-cjson
+          path: managed_components/espressif__cjson/cJSON
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 小程序回归
+        shell: bash
+        run: node --test app/miniprogram/test/*.test.js
+      - name: 帧格式
+        run: |
+          python -m pip install Pillow
+          python -I -m unittest discover -s tools -p test_frame_format.py -v
+      - name: 存储故障注入、电源策略和面板旋转
+        run: ./tools/run_storage_host_tests.ps1
+
   app-version:
     if: ${{ !startsWith(github.ref, 'refs/tags/firmware-v') }}
     runs-on: ubuntu-latest
@@ -152,7 +182,7 @@ jobs:
 
   release-firmware:
     if: startsWith(github.ref, 'refs/tags/firmware-v')
-    needs: firmware
+    needs: [firmware, regression]
     runs-on: ubuntu-latest
     permissions:
       contents: write
