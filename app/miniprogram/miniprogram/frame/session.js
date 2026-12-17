@@ -525,6 +525,14 @@ class FrameSession {
    * @returns {Promise<{pictures: any[], next: string}>}
    */
   async refreshPictures(source, after = "") {
+    if (!after) {
+      // 即使第一页末尾游标相同，后续页面的文件也可能已经改变。
+      const prefix = `pictures:${source}:`
+      const keys = new Set([...this.readState.cache.keys(), ...this.readState.inflight.keys()])
+      for (const key of keys) {
+        if (key.startsWith(prefix) && key !== prefix) this.invalidateReads(key)
+      }
+    }
     const key = `pictures:${source}:${after}`
     const inflight = this.readState.inflight.get(key)
     // 已经在路上的一次读取就是最近的一次，直接复用：
@@ -724,6 +732,15 @@ class FrameSession {
   async sendFrame(frame, source, name, progress, widget = false, options = {}) {
     // 写屏前先失效：旧的在途列表会在上传完成后晚到并污染界面。
     this.invalidateReads()
+    try {
+      return await this.submitFrame(frame, source, name, progress, widget, options)
+    } finally {
+      // 上传期间可能有并行读，断线时也无法断言 SD 尚未落盘。
+      this.invalidateReads()
+    }
+  }
+
+  async submitFrame(frame, source, name, progress, widget, options) {
     const endpoint = widget ? "/widget" : "/frame/transfer"
     const query = { source }
     if (source === "sd") query.id = (widget || options.exactName) ? name : frameFileName(name)
@@ -755,6 +772,7 @@ class FrameSession {
     }
     if (response.status !== 202) throw fail(response.status, response.body, "相框没有接收这张图片")
     const receipt = json(response.body)
+    if (widget && receipt.queued === false && receipt.id === 0) return "组件已保存，未安排上屏"
     if (!receipt.id) throw new Error("相框已接收画面，但没有返回写屏回执")
     return this.waitTransfer(receipt.id)
   }
@@ -799,10 +817,13 @@ class FrameSession {
     while (Date.now() < deadline) {
       const status = await this.status().catch(() => null)
       if (status && status.phase === "rollback_failed") throw new Error("相框回退失败，请改用 USB 重新烧录")
-      const matches = status && status.version === firmware.version && status.image_id
-        && status.running_partition === (uploaded.update_partition || before.update_partition)
+      const matches = status && status.version === firmware.version &&
+        status.running_partition === (uploaded.update_partition || before.update_partition)
+      if (matches && status.ready && (status.project !== firmware.project || status.image_id !== firmware.imageId)) {
+        throw new Error("运行中的固件与所选文件不一致，已停止确认，请等待相框回退")
+      }
       if (matches && status.ready && status.pending_verify) {
-        await this.confirm(status.running_partition, firmware.version, status.image_id).catch(() => {})
+        await this.confirm(status.running_partition, firmware.version, firmware.imageId).catch(() => {})
       } else if (matches && status.ready && !status.pending_verify && status.phase === "idle") {
         return firmware.version
       }

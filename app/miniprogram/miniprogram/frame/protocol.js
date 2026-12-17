@@ -86,7 +86,9 @@ function inspectFirmware(buffer) {
   if (project !== "LumenFolio" || !version || /[\u0000-\u001f\u007f]/.test(version)) {
     throw new Error("镜像必须属于 LumenFolio，且包含可显示的版本")
   }
-  return { version, project, bytes: buffer.byteLength }
+  // ESP-IDF app 描述中的 app_elf_sha256，和固件、桌面客户端使用相同的构建标识。
+  const imageId = Array.from(bytes.subarray(176, 208), byte => byte.toString(16).padStart(2, "0")).join("")
+  return { version, project, imageId, bytes: buffer.byteLength }
 }
 
 /** SD 文件名按固件的字节上限截断，不能按字符数截。 */

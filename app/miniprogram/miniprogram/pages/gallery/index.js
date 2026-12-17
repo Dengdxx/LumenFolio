@@ -74,8 +74,10 @@ Page({
     if (this.cachedSession !== session) {
       this.cancelPrefetch()
       this.previewRequest += 1
-      this.setData({ pictures: [], sd: "", next: "" })
-      this.hydrateThumbCache()
+      this.loadingSession = null
+      this.refreshPending = false
+      this.setData({ pictures: [], sd: "", next: "", busy: false, orderBusy: false })
+      this.thumbCache = loadThumbIndex()
       this.cachedSession = session
     }
     if (!session) {
@@ -489,7 +491,7 @@ Page({
   async refresh(retrying = false, force = false) {
     const session = workspace.current()
     this.loadingSession = session
-    const refreshKey = `refresh:${++this.refreshSequence}`
+    const refreshKey = {}
     this.refreshPending = refreshKey
     this.listFailed = false
     this.setData({ busy: true, error: "" })
@@ -503,9 +505,11 @@ Page({
         if (lan) {
           try {
             await this.refreshWifi(lan, session, force)
+            if (this.refreshPending !== refreshKey) return
             session.setWifiWarmState("ready", lan.link.host)
             return
           } catch {
+            if (this.refreshPending !== refreshKey) return
             session.lanSession = null
             session.lastLanOkAt = 0
             session.setWifiWarmState("idle")
@@ -529,6 +533,17 @@ Page({
     }
   },
 
+  // 文件名相同也可能已换卡或被覆盖，预览必须匹配完整版本。
+  selectionFor(session, pictures) {
+    const previous = this.data.pictures.find(item => item.id === this.data.selected)
+    const current = pictures.find(item => item.id === this.data.selected)
+    if (previous && current && thumbCacheKey(session, previous) === thumbCacheKey(session, current)) {
+      return { selected: current.id, rule: current.rule }
+    }
+    this.previewRequest = (this.previewRequest || 0) + 1
+    return { selected: "", rule: null, preview: "", previewLoading: false, previewError: "" }
+  },
+
   async refreshWifi(session, owner = session, force = false) {
     const [storage, page] = await Promise.all([
       force ? session.refreshStorage() : session.storage(),
@@ -537,14 +552,11 @@ Page({
     if (owner !== workspace.current()) return
     const pictures = page.pictures.map((picture) => present(picture, this.data.source))
     if (!page.next) this.pruneThumbCache(owner, pictures)
-    const current = pictures.find((item) => item.id === this.data.selected)
     this.setData({
       sd: storage.sd,
       pictures,
       next: page.next,
-      selected: current ? current.id : "",
-      rule: current ? current.rule : null,
-      ...(current ? {} : { preview: "", previewLoading: false, previewError: "" }),
+      ...this.selectionFor(owner, pictures),
     })
   },
 
@@ -559,34 +571,37 @@ Page({
     if (session !== workspace.current()) return
     const pictures = page.pictures.map((picture) => present(picture, this.data.source))
     if (!page.next) this.pruneThumbCache(session, pictures)
-    const current = pictures.find((item) => item.id === this.data.selected)
     this.setData({
       pictures,
       next: page.next,
-      selected: current ? current.id : "",
-      rule: current ? current.rule : null,
+      ...this.selectionFor(session, pictures),
     })
     try {
       const storage = force ? await session.refreshStorage() : await session.storage()
       if (session === workspace.current()) this.setData({ sd: storage.sd })
     } catch (error) {
-      this.setData({ error: userMessage(error, "读取相框容量失败，请检查连接后重试。") })
+      if (session === workspace.current()) this.setData({ error: userMessage(error, "读取相框容量失败，请检查连接后重试。") })
     }
   },
 
   async more() {
     const session = workspace.current()
     if (!session || !this.data.next || this.data.busy || this.data.orderBusy) return
+    const { source, next } = this.data
+    const original = this.data.pictures
+    const active = () => session === workspace.current() && this.data.source === source && this.data.pictures === original
     this.setData({ busy: true })
     try {
-      const page = await session.pictures(this.data.source, this.data.next)
-      const source = this.data.source
+      const page = await session.pictures(source, next)
+      if (!active() || this.data.next !== next) return
       this.setData({ pictures: this.data.pictures.concat(page.pictures.map((picture) => present(picture, source))), next: page.next })
     } catch (error) {
-      this.setData({ error: userMessage(error, "加载更多图片失败，请检查相框连接后重试。") })
+      if (active()) this.setData({ error: userMessage(error, "加载更多图片失败，请检查相框连接后重试。") })
     } finally {
-      this.setData({ busy: false })
-      this.prefetchThumbs()
+      if (session === workspace.current() && !this.refreshPending) {
+        this.setData({ busy: false })
+        this.prefetchThumbs()
+      }
     }
   },
 
@@ -704,6 +719,7 @@ Page({
   openRename() {
     const picture = this.data.pictures.find((item) => item.id === this.data.selected)
     if (!picture || picture.isWidget || this.data.busy || this.data.orderBusy || this.data.renameBusy) return
+    this.renameTarget = picture
     this.setData({ renameOpen: true, renameValue: picture.name, error: "" })
   },
 
@@ -720,7 +736,10 @@ Page({
   confirmRename() {
     const picture = this.data.pictures.find((item) => item.id === this.data.selected)
     const name = normalizeFrameName(this.data.renameValue.trim())
-    if (!picture || picture.isWidget) return
+    if (!picture || picture.isWidget || picture !== this.renameTarget || this.cachedSession !== workspace.current()) {
+      this.cancelRename()
+      return
+    }
     if (!name) {
       this.setData({ error: "请输入有效名称，不能包含路径或非法字符" })
       return
@@ -816,13 +835,15 @@ Page({
   },
 
   remove() {
+    const session = workspace.current()
     const picture = this.data.pictures.find((item) => item.id === this.data.selected)
     if (!picture || !picture.removable) return
     wx.showModal({
       title: "删除图片",
       content: `删除 SD 卡中的「${picture.name}」？`,
       confirmText: "确认删除",
-      success: (result) => { if (result.confirm) this.confirmRemove() },
+      success: (result) => { if (result.confirm && session && session === workspace.current() &&
+          this.data.selected === picture.id && this.data.pictures.includes(picture)) this.confirmRemove() },
     })
   },
 
@@ -833,6 +854,7 @@ Page({
     try {
       const removedId = this.data.selected
       await session.remove(this.data.source, removedId)
+      if (session !== workspace.current()) return
       if (this.thumbCache && session) {
         const prefix = `${sessionScope(session)}::${removedId}::`
         let changed = false

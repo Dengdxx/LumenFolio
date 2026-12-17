@@ -165,4 +165,16 @@ function removeFile(path) {
   } catch {}
 }
 
-module.exports = { bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex }
+/** 设备已确认重置时，仅清理该设备的持久预览。 */
+function forgetDeviceThumbs(identity) {
+  if (!identity) return
+  const index = loadThumbIndex()
+  for (const [key, path] of index) {
+    if (!key.startsWith(`${identity}::`)) continue
+    index.delete(key)
+    removeFile(path)
+  }
+  saveThumbIndex(index)
+}
+
+module.exports = { forgetDeviceThumbs, bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex }

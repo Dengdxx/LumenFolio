@@ -57,8 +57,7 @@
   },
   "permission": {
     "scope.userLocation": {
-      "desc": "用于发现附近蓝牙设备，以及经你确认后设置天气地点。"
+      "desc": "用于发现附近蓝牙设备。"
     }
-  },
-  "requiredPrivateInfos": ["getLocation"]
+  }
 }

@@ -74,7 +74,7 @@ async function testAppJsonDoesNotDeclareFuzzyLocationWhileDisabled() {
     path.resolve(__dirname, "../miniprogram/app.json"),
     "utf8",
   ))
-  assert.ok(!appJson.requiredPrivateInfos.includes("getFuzzyLocation"))
+  assert.deepEqual(appJson.requiredPrivateInfos || [], [])
   assert.equal(appJson.permission["scope.userFuzzyLocation"], undefined)
   assert.ok(appJson.permission["scope.userLocation"], "保留原有蓝牙发现权限配置")
 }

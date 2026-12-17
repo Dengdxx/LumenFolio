@@ -1,4 +1,5 @@
 const { durationLabel, chooseDuration } = require("../../frame/duration")
+const { forgetDeviceThumbs } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
 const { formatBytes, inspectFirmware } = require("../../frame/protocol")
 const firmwareCloud = require("../../frame/firmware")
@@ -363,12 +364,14 @@ Page({
   },
 
   confirmUpgrade() {
-    if (!this.image || this.data.wifiBusy) return
+    const session = workspace.current()
+    const image = this.image
+    if (!session || !image || this.data.wifiBusy) return
     wx.showModal({
       title: "确认升级",
       content: `升级到 ${this.data.version}。升级期间保持相框供电和小程序打开。`,
       confirmText: "开始升级",
-      success: (result) => { if (result.confirm) this.upgrade() },
+      success: (result) => { if (result.confirm && session === workspace.current() && image === this.image) this.upgrade() },
     })
   },
 
@@ -381,7 +384,7 @@ Page({
     }
     wx.showModal({
       title: "恢复出厂",
-      content: "将恢复全部设备设置默认值，删除普通照片，清空小组件内容并保留空白模板与和风天气凭据，清除天气位置确认。请先备份照片，完成后需重新配网。",
+      content: `目标相框 ${session.identity || this.data.connectionLabel}。将恢复全部设备设置默认值，删除普通照片，清空小组件内容并保留空白模板与和风天气凭据，清除天气位置确认。请先备份照片，完成后需重新配网。`,
       confirmText: "继续",
       success: (first) => {
         if (!first.confirm) return
@@ -390,26 +393,30 @@ Page({
           content: "警告：普通照片和全部设备设置将被永久删除且无法恢复；小组件内容清空后只保留空白模板与和风天气凭据。确定立即执行吗？",
           confirmText: "确认清除",
           confirmColor: "#D94F3D",
-          success: (second) => { if (second.confirm) this.factoryReset() },
+          success: (second) => { if (second.confirm) this.factoryReset(session) },
         })
       },
     })
   },
 
-  async factoryReset() {
-    const session = workspace.current()
+  async factoryReset(session) {
+    if (session !== workspace.current()) {
+      wx.showToast({ title: "连接已变化，请重新确认", icon: "none" })
+      return
+    }
     if (!session || session.link.kind !== "bluetooth" || this.data.resetBusy || this.data.busy || this.data.wifiBusy) return
     const token = (this.resetToken = (this.resetToken || 0) + 1)
     this.setData({ resetBusy: true, resetError: "", resetMessage: "正在恢复出厂，相框即将重启…" })
     try {
       await session.factoryReset()
+      forgetDeviceThumbs(session.identity)
       // 只有设备明确回复 rebooting 才清理记忆；页面离开不应阻止清理。
-      if (session !== workspace.current() && workspace.current()) return
       const saved = wx.getStorageSync("lastFrame")
       if (saved && saved.identity === session.identity) {
         wx.removeStorageSync("lastFrame")
         wx.removeStorageSync("lumenfolio-frame")
       }
+      if (session !== workspace.current() && workspace.current()) return
       if (session === workspace.current()) workspace.close()
       if (token !== this.resetToken) return
       this.setData({

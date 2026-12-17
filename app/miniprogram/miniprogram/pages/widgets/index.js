@@ -664,13 +664,14 @@ Page({
   },
 
   closeWidget() {
+    const session = workspace.current()
     const id = this.data.editing
     if (!id || this.data.busy || this.data.playlistBusy) return
     wx.showModal({
       title: "关闭组件",
       content: `从相框关闭并移除「${this.data.title || this.data.heading}」？移除后可随时重新创建。`,
       confirmText: "确认关闭",
-      success: (res) => { if (res.confirm) this.confirmCloseWidget(id) },
+      success: (res) => { if (res.confirm && session === workspace.current() && id === this.data.editing) this.confirmCloseWidget(id) },
     })
   },
 
