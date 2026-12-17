@@ -293,7 +293,7 @@ bool any_playable_locked()
     return found;
 }
 
-void schedule(bool success)
+void schedule(bool success, bool weather_attempt = false)
 {
     deadline = 0;
     const bool photos = cJSON_IsTrue(field(config.get(), "enabled"));
@@ -305,11 +305,11 @@ void schedule(bool success)
     const int global_minutes = field(config.get(), "minutes")->valueint;
     const int minutes = rule_for_locked(current).minutes;
     int duration = minutes ? minutes : global_minutes;
-    if (weather.enabled && (!photos || !strcasecmp(current, kWeatherFile) || !strcmp(current, kWeatherId))) {
+    if (weather.enabled && (weather_attempt || !photos || !strcasecmp(current, kWeatherFile) || !strcmp(current, kWeatherId))) {
         duration = weather.minutes ? weather.minutes : global_minutes;
     }
-    // 渐进退避，连续失败时最多每 30 分钟尝试一次，成功后恢复正常间隔。
-    if (!success) {
+    // 只有普通帧读取或送屏失败才退避。天气始终使用用户设置的展示间隔。
+    if (!success && !weather_attempt) {
         duration = std::min(30, 5 << failures);
         if (failures < 3) ++failures;
     }
@@ -1755,7 +1755,7 @@ void playlist_shown(const char *name, bool success)
             strlcpy(cursor, name, sizeof(cursor));
         }
     }
-    schedule(success);
+    schedule(success, name && !strcasecmp(name, kWeatherFile));
 }
 
 esp_err_t playlist_register_widget(const char *name)

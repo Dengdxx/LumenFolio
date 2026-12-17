@@ -38,7 +38,7 @@ constexpr size_t kPayload = 49152;
 constexpr size_t kJson = 98304;
 constexpr time_t kValidClock = 1735689600;
 constexpr uint32_t kCacheVersion = 3;
-constexpr char kStaleSuffix[] = "（非最新！）";
+constexpr char kStaleSuffix[] = "（天气已过期！）";
 std::atomic<bool> updating;
 std::atomic<const char *> status{"尚未更新"};
 std::atomic<unsigned> network_users{0};
@@ -480,7 +480,7 @@ bool weather_prepare(const WeatherOptions &w, bool force)
             cache.crc = cache_checksum(cache);
             board_sd_save_system("weather.cache", &cache, sizeof(cache));
         } else {
-            // 联网或接口超时：如果有旧缓存则短暂亮一下红灯后回退渲染（非最新！），无缓存则按异常红闪报错。
+            // 联网或接口超时：如果有旧缓存则短暂亮一下红灯后回退渲染（天气已过期！），无缓存则按异常红闪报错。
             const char *err_reason = status.load();
             WeatherCache prev = {};
             if (!load_cache(prev) ||
@@ -495,9 +495,9 @@ bool weather_prepare(const WeatherOptions &w, bool force)
             cache = prev;
             append_stale_mark(b);
             stale_fallback = true;
-            if (err_reason && strstr(err_reason, "Wi-Fi")) status = "Wi-Fi 未连接，显示上次预报";
-            else if (err_reason && strstr(err_reason, "校时")) status = "校时失败，显示上次预报";
-            else status = "更新失败，显示上次预报";
+            if (err_reason && strstr(err_reason, "Wi-Fi")) status = "Wi-Fi 未连接，天气已过期！";
+            else if (err_reason && strstr(err_reason, "校时")) status = "校时失败，天气已过期！";
+            else status = "更新失败，天气已过期！";
         }
     }
     const char *final_status = stale_fallback ? status.load()

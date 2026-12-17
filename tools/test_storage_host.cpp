@@ -1624,6 +1624,23 @@ void test_large_playlist()
     check(playlist_frame_at(128, path, sizeof(path)) == ESP_OK, "last index is accessible");
 }
 
+void test_weather_interval()
+{
+    Fixture fixture;
+    hostNvsPutBlob("qweather", "jwt", "test", 4);
+    write_bytes(test_path("weather.bin"), photo_frame());
+    write_playlist(R"({"enabled":false,"minutes":30,"photos":{"weather.bin":{"enabled":true,"minutes":15}},"weather":{"enabled":true,"minutes":15,"hours":12,"latitude":31.23,"longitude":121.47,"location_configured":true}})");
+    load_playlist();
+    for (int i = 0; i < 4; ++i) {
+        playlist_shown("weather.bin", false);
+        check(playlist_sleep_seconds() == 600, "weather uses normal maintenance wake");
+        hostAdvanceSeconds(899);
+        check(!playlist_due(), "weather must not retry before configured interval");
+        hostAdvanceSeconds(2);
+        check(playlist_due(), "weather must not back off after repeated failures");
+    }
+}
+
 void test_failed_rotation()
 {
     Fixture fixture;
@@ -1803,6 +1820,7 @@ int main(int argc, char **argv)
          test_factory_reset_screen_marker_and_power_boundary},
         {"city_slots", test_city_slots},
         {"large_playlist", test_large_playlist},
+        {"weather_interval", test_weather_interval},
         {"failed_rotation", test_failed_rotation},
         {"sd_hotplug_state_machine", test_sd_hotplug_state_machine},
     };
