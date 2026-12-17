@@ -187,3 +187,7 @@
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23F4EEE2' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2'/%3E%3C/svg%3E");
   }
 }
+
+.live-photo { width: 108rpx; height: 144rpx; border-radius: 12rpx; flex-shrink: 0; }
+.live-detail { font-size: 27rpx; line-height: 1.45; margin-top: 6rpx; }
+.live-card .task-title { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }

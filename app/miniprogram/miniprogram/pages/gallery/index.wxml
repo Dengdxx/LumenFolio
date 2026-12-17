@@ -1,5 +1,7 @@
 <view class="page stack">
   <status-info />
+  <view class="notice-banner disk-notice" wx:if="{{diskBusy}}">{{liveActivity}}</view>
+  <view class="notice-banner" wx:elif="{{liveBusy}}">{{liveActivity}}</view>
 
   <view class="hero-header">
     <view class="grow">
@@ -16,7 +18,7 @@
   </view>
 
   <block wx:if="{{connected || snapshot}}">
-  <view wx:if="{{snapshot}}" class="notice-banner" bindtap="goConnect">{{connected ? '正在同步相框，暂时仅供浏览' : '上次同步 · ' + snapshotTime + ' · 点击连接'}}</view>
+  <view wx:if="{{snapshot && !diskBusy}}" class="notice-banner" bindtap="goConnect">{{connected ? '正在同步相框，暂时仅供浏览' : '上次同步 · ' + snapshotTime + ' · 点击连接'}}</view>
   <view class="task-bar tone-yellow">
     <view class="check-circle solid"><view class="line-icon sm icon-sd"></view></view>
     <view class="task-content">
@@ -36,6 +38,7 @@
 
   <view class="task-list">
     <view
+      id="pic-{{index}}"
       class="gallery-item {{draggingIndex === index ? 'dragging' : ''}}"
       style="{{item.dragStyle || ''}}"
       wx:for="{{pictures}}"
@@ -52,7 +55,7 @@
           <view class="line-icon sm {{selected === item.id ? 'icon-check' : (item.isWeather || item.label ? 'icon-sparkles' : 'icon-crop')}}"></view>
         </view>
         <view class="task-content">
-          <view class="task-meta">#{{index + 1}} · {{item.isWeather ? '天气 · ' : (item.label ? item.label + ' · ' : '')}}{{item.rule ? (item.rule.enabled ? item.rule.label : '跳过轮播') : 'SD 卡照片'}}</view>
+          <view class="task-meta">{{connected && livePending === item.id ? '刷新中 · ' : (connected && liveCurrent === item.id ? '正在显示 · ' : (connected && liveNext === item.id ? '下一张 · ' : ''))}}#{{index + 1}} · {{item.isWeather ? '天气 · ' : (item.label ? item.label + ' · ' : '')}}{{item.rule ? (item.rule.enabled ? item.rule.label : '跳过轮播') : 'SD 卡照片'}}</view>
           <view class="task-title">{{item.title || item.name}}</view>
         </view>
         <view
@@ -109,7 +112,7 @@
           <view class="badge">{{item.name || item.id}} ›</view>
         </view>
         <view class="action-grid" wx:if="{{!snapshot}}">
-          <button class="primary" bindtap="display" disabled="{{busy}}">在相框上显示</button>
+          <button class="primary" bindtap="display" disabled="{{busy || liveBusy || diskBusy}}">在相框上显示</button>
           <button class="{{item.removable ? 'danger-btn' : 'quiet'}}" bindtap="{{item.removable ? 'remove' : 'goWidgets'}}" disabled="{{busy}}">{{item.removable ? '删除' : '去组件管理'}}</button>
         </view>
       </view>

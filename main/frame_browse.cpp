@@ -616,6 +616,7 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = 
                              "组件已保存，但轮播登记失败，请重试\n");
         }
     }
+    app_gallery_changed();
     const bool visible = playlist_frame_visible(sd_name);
     const uint32_t id = visible ? app_post_transfer_display(display_cmd::pick_sd, sd_name) : 0;
     char body[64];
@@ -1152,6 +1153,7 @@ esp_err_t handle_frame_delete(httpd_req_t *request)
 
     switch (err) {
     case ESP_OK:
+        app_gallery_changed();
         httpd_resp_set_status(request, "204 No Content");
         return httpd_resp_send(request, nullptr, 0);
     case ESP_ERR_INVALID_ARG:
@@ -1246,6 +1248,7 @@ esp_err_t handle_frame_rename(httpd_req_t *request)
 
     PlaylistRenameResult result = {};
     const esp_err_t err = playlist_rename_frame(old_name, new_name, result);
+    if (err == ESP_OK && result.renamed) app_gallery_changed();
     switch (err) {
     case ESP_OK:
         break;

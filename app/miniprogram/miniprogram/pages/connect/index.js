@@ -1,3 +1,4 @@
+const live = require("../../frame/live")
 const { FrameSession, rememberAddress, rememberedAddress } = require("../../frame/session")
 const { watchFrames } = require("../../frame/link")
 const workspace = require("../../frame/workspace")
@@ -46,6 +47,7 @@ Page({
   },
 
   onShow() {
+    live.observe(this, workspace, true)
     this.hidden = false
     if (!this.unsubscribe) {
       this.unsubscribe = workspace.subscribe((session) => {
@@ -204,6 +206,7 @@ Page({
   },
 
   onHide() {
+    live.detach(this)
     this.hidden = true
     this.pick = (this.pick || 0) + 1
     this.addressRequest = null
@@ -456,6 +459,12 @@ Page({
     wx.switchTab({ url: "/pages/compose/index" })
   },
 
+  locateCurrent() {
+    const session = workspace.current()
+    if (session) session.focusFrame = this.data.livePending || this.data.liveCurrent
+    this.openQuickGallery()
+  },
+
   openQuickGallery() {
     this.stopWatch()
     wx.switchTab({ url: "/pages/gallery/index" })
@@ -470,5 +479,8 @@ function bluetoothError(error) {
   if (message.includes("auth deny") || message.includes("authorize")) return "请允许使用蓝牙后再查找相框"
   if (message.includes("location")) return "请打开定位后再查找相框"
   if (error.errCode === 10001 || message.includes("not available")) return "请先打开手机蓝牙"
-  return userMessage(error, "没有找到相框，请确认蓝牙已开启后重试。")
+  if (error.errCode === 10002 || /timeout|超时|未发现/.test(message)) {
+    return "请靠近相框，短按按键唤醒后重试。首次配对请长按重刷键 2 秒。"
+  }
+  return userMessage(error, "未找到相框，请确认供电和手机蓝牙后重试。")
 }

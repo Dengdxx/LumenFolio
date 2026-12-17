@@ -28,6 +28,7 @@ Component({
     },
     hide() {
       this.visible = false
+      this.detachHints()
       if (this.unsubscribe) {
         this.unsubscribe()
         this.unsubscribe = null
@@ -39,6 +40,7 @@ Component({
   lifetimes: {
     detached() {
       this.visible = false
+      this.detachHints()
       if (this.unsubscribe) {
         this.unsubscribe()
         this.unsubscribe = null
@@ -50,6 +52,8 @@ Component({
   methods: {
     pollIntervalMs() {
       const session = workspace.current()
+      if (session?.lastStatus?.display_state === "busy" || session?.lastStatus?.weather_busy) return 3000
+      if (session?.link?.statusNotify) return 45000
       return session && session.activeKind() === "bluetooth" ? 10000 : 5000
     },
 
@@ -90,8 +94,32 @@ Component({
       this.timer = null
     },
 
+    detachHints() {
+      clearTimeout(this.hintTimer)
+      if (this.observed && this.observed.onStatusHint === this.hint) this.observed.onStatusHint = null
+      this.observed = null
+    },
+
     syncFromSession() {
       const session = workspace.current()
+      if (this.observed !== session) {
+        this.detachHints()
+        if (session) {
+          this.observed = session
+          this.hint = () => {
+            clearTimeout(this.hintTimer)
+            this.hintTimer = setTimeout(() => {
+              if (!this.visible || workspace.current() !== session) return
+              if (this.polling || session.statusPending || session.borrowingWifi || session.link?.queue?.pending) {
+                this.hint()
+                return
+              }
+              this.scheduleNext(500)
+            }, 250)
+          }
+          session.onStatusHint = this.hint
+        }
+      }
       if (!session) {
         this.setData({
           connected: false,

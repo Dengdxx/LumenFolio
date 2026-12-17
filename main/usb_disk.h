@@ -18,6 +18,7 @@
 enum class usb_disk_state : uint8_t {
     disabled,      ///< 用户选择仅供电与正常运行
     idle,          ///< 已启用但当前没有外部供电
+    ejected,       ///< 已弹出，重新插线或切换开关后可再次连接
     waiting_host,  ///< OTG 已启动，等待电脑完成 SCSI 握手
     waiting_idle,  ///< 已识别电脑，等待相框空闲并交接 SD 卡
     connected,     ///< SD 卡已交给电脑，可读写

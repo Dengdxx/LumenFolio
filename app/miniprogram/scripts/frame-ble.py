@@ -19,6 +19,7 @@ except ImportError:
 SERVICE = '9fa16700-7e6b-4d75-89c4-5c79b25eac01'
 WRITE = '9fa16701-7e6b-4d75-89c4-5c79b25eac01'
 READ = '9fa16702-7e6b-4d75-89c4-5c79b25eac01'
+STATUS = '9fa16703-7e6b-4d75-89c4-5c79b25eac01'
 HOST = '127.0.0.1'
 PORT = 17863
 
@@ -62,6 +63,8 @@ class FrameBridge:
         self.lock = asyncio.Lock()
         self.client = None
         self.session = ''
+        self.changed = asyncio.Event()
+        self.subscribed = False
         self.last_use = 0
         self.devices = {}
         self.reset_response = None
@@ -114,6 +117,8 @@ class FrameBridge:
     async def close(self):
         self.reset_response = None
         self.session = ''
+        self.changed.set()
+        self.subscribed = False
         client, self.client = self.client, None
         if client:
             try:
@@ -149,6 +154,28 @@ class FrameBridge:
                         raise ValueError('相框 GATT 服务不完整')
                     # Windows 可在加密完成前报告连接成功。新连接尚未 OPEN，此时读状态不消费业务报文。
                     await asyncio.wait_for(self.client.read_gatt_char(READ), timeout=2)
+                    status = service.get_characteristic(STATUS)
+                    if not status and BluetoothLEDevice:
+                        # 旧配对可能只缓存两条特征。完成加密后仅重新发现相框服务中的状态特征。
+                        try:
+                            from uuid import UUID
+                            from winrt.windows.devices.bluetooth import BluetoothCacheMode
+                            from bleak.backends.characteristic import BleakGATTCharacteristic
+                            found = await asyncio.wait_for(
+                                service.obj.get_characteristics_for_uuid_with_cache_mode_async(
+                                    UUID(STATUS), BluetoothCacheMode.UNCACHED), timeout=2)
+                            if found.characteristics:
+                                char = found.characteristics[0]
+                                status = BleakGATTCharacteristic(char, char.attribute_handle, STATUS,
+                                                                 ['notify'], lambda: 20, service)
+                        except Exception as exc:
+                            print('Status discovery unavailable', type(exc).__name__, flush=True)
+                    if status:
+                        try:
+                            await asyncio.wait_for(self.client.start_notify(status, self.status_changed), timeout=2)
+                            self.subscribed = True
+                        except Exception as exc:
+                            print("Status notification unavailable", type(exc).__name__, flush=True)
                     break
                 except BaseException as exc:
                     await self.close()
@@ -161,8 +188,16 @@ class FrameBridge:
         if not self.client.is_connected:
             raise ValueError('蓝牙已断开。恢复出厂后请在系统蓝牙中忽略旧设备，再长按重刷键 2 秒重新配对')
         self.reset_response = None
+        print('BLE status notifications:', self.subscribed, flush=True)
         self.session = secrets.token_hex(16)
-        return {'session': self.session, 'mtu': self.client.mtu_size, 'canCheckConnection': True}
+        self.changed.set()
+        self.changed = asyncio.Event()
+        return {'session': self.session, 'mtu': self.client.mtu_size, 'canCheckConnection': True,
+                'statusNotify': self.subscribed}
+
+    def status_changed(self, sender, data):
+        if data == b'\x01':
+            self.changed.set()
 
     async def forget_reset_device(self, client):
         # 先让客户端取回成功回执并发出 CLOSE，再释放本机配对。
@@ -200,6 +235,16 @@ class FrameBridge:
 
     async def request(self, action, session, data):
         # 只读取当前桥会话，不排队等待 GATT，也不延长空闲期限。
+        if action == '/events':
+            if not self.session or session != self.session or not self.subscribed:
+                raise ValueError('状态订阅已结束')
+            event = self.changed
+            try:
+                await asyncio.wait_for(event.wait(), timeout=20)
+            except asyncio.TimeoutError:
+                return {'changed': False}
+            event.clear()
+            return {'changed': session == self.session}
         if action == '/connected':
             connected = bool(self.client and self.session and session == self.session and self.client.is_connected)
             return {'connected': connected}

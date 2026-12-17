@@ -115,6 +115,7 @@ bool render_and_save_weather(Bulletin &b)
         status = "天气文件写入失败";
         return false;
     }
+    app_gallery_changed();
     ESP_LOGI(kTag, "EPD1 %s, stack free %u", b.stamp, unsigned(uxTaskGetStackHighWaterMark(nullptr)));
     return true;
 }
@@ -384,6 +385,7 @@ bool weather_begin()
 {
     if (app_factory_reset_in_progress() || updating.exchange(true)) return false;
     status = "等待显示任务";
+    app_status_changed();
     return true;
 }
 
@@ -393,6 +395,7 @@ void weather_finish(const char *message)
 {
     if (message) status = message;
     updating = false;
+    app_status_changed();
 }
 
 bool weather_ensure_file(const WeatherOptions &w)

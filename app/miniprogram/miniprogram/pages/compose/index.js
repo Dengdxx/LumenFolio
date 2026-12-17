@@ -1,3 +1,4 @@
+const live = require("../../frame/live")
 const workspace = require("../../frame/workspace")
 const dither = require("../../frame/dither")
 const gesture = require("../../frame/gesture")
@@ -77,11 +78,25 @@ Page({
   },
 
   onShow() {
+    live.observe(this, workspace)
     const session = workspace.current()
     this.setData({ connected: Boolean(session), label: session ? session.label() : "离线" })
     this.setData({ sdMounted: false })
-    if (session) this.detectStorage()
+    if (session && !this.data.diskBusy) this.detectStorage()
   },
+
+  onFrameStatus(session, status, wasLocked) {
+    if (this.data.diskBusy) this.setData({ sdMounted: false })
+    else if (session && wasLocked) this.detectStorage()
+    if (this.waitingDisplay && status?.display_state === "busy") this.seenBusy = true
+    if (this.waitingDisplay && this.seenBusy && status?.display_state === "idle") {
+      this.waitingDisplay = false
+      this.setData({ progress: status.display_result === "ok" ? "画面已更新" : "照片已保存，请检查相框显示状态。" })
+    }
+  },
+
+  onHide() { live.detach(this) },
+  onUnload() { live.detach(this) },
 
   async detectStorage() {
     try {
@@ -95,6 +110,8 @@ Page({
   },
 
   clearResult() {
+    this.retryFrame = null
+    this.waitingDisplay = false
     if (this.data.progress || this.data.error || this.data.checkGallery) {
       this.setData({ progress: "", percent: -1, error: "", checkGallery: false })
     }
@@ -295,7 +312,7 @@ Page({
 
   async upload() {
     const session = workspace.current()
-    if (!session || !this.data.picture || this.data.busy) return
+    if (!session || this.data.diskBusy || !this.data.picture || this.data.busy) return
     const token = this.token
     const signal = {
       aborted: false, cancel: null, sent: false,
@@ -304,24 +321,29 @@ Page({
     this.uploadSignal = signal
     this.setData({ busy: true, error: "", canCancel: true, checkGallery: false, progress: "正在采样 1200×1600…", percent: 0 })
     try {
-      const pixels = await this.sampleFor(PANEL_WIDTH, PANEL_HEIGHT)
-      if (signal.aborted || token !== this.token) {
-        this.setData({ error: "", progress: "已取消上传", percent: -1 })
-        return
+      const key = [session.identity, session.link.kind, this.previewKey(), this.data.algorithm].join("|")
+      let frame = this.retryFrame?.key === key ? this.retryFrame.frame : null
+      if (!frame) {
+        const pixels = await this.sampleFor(PANEL_WIDTH, PANEL_HEIGHT)
+        if (signal.aborted || token !== this.token) {
+          this.setData({ error: "", progress: "已取消上传", percent: -1 })
+          return
+        }
+        this.setData({ percent: 5, progress: "正在生成六色帧…" })
+        await yieldToPage()
+        const indices = dither.renderSync(pixels, PANEL_WIDTH, PANEL_HEIGHT, this.data.algorithm)
+        if (signal.aborted || token !== this.token) {
+          this.setData({ error: "", progress: "已取消上传", percent: -1 })
+          return
+        }
+        // 局域网足以秒传完整帧，不再为省几百 KiB 在手机上做高开销的 EPD2 压缩。
+        // 蓝牙仍保留压缩，避免慢速链路发送 960 KiB 原始点阵。
+        frame = dither.encode(indices, {
+          compress: session.link.kind !== "wifi",
+          thumb: true,
+        })
+        this.retryFrame = { key, frame }
       }
-      this.setData({ percent: 5, progress: "正在生成六色帧…" })
-      await yieldToPage()
-      const indices = dither.renderSync(pixels, PANEL_WIDTH, PANEL_HEIGHT, this.data.algorithm)
-      if (signal.aborted || token !== this.token) {
-        this.setData({ error: "", progress: "已取消上传", percent: -1 })
-        return
-      }
-      // 局域网足以秒传完整帧，不再为省几百 KiB 在手机上做高开销的 EPD2 压缩。
-      // 蓝牙仍保留压缩，避免慢速链路发送 960 KiB 原始点阵。
-      const frame = dither.encode(indices, {
-        compress: session.link.kind !== "wifi",
-        thumb: true,
-      })
       const started = Date.now()
       this.setData({ percent: 70, progress: "正在上传 0% · 正在估算剩余时间" })
       await yieldToPage()
@@ -343,6 +365,10 @@ Page({
       const progress = !message || message === "画面已送达面板"
         ? "照片已保存，屏幕刷新约需 35 秒。期间闪烁属于正常现象。"
         : message
+      this.retryFrame = null
+      this.waitingDisplay = true
+      this.seenBusy = this.data.liveBusy
+      if (session.onStatusHint) session.onStatusHint()
       this.setData({ percent: 100, progress, checkGallery: true })
     } catch (error) {
       if ((error && error.cancelled) || signal.aborted) {

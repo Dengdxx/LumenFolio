@@ -1,4 +1,8 @@
 /** 每台相框只保留最近一次清单。离线副本仅供浏览，设备回包决定可写状态。 */
+function revisionTag(usb) {
+  return usb ? ":usb" + usb : ""
+}
+
 const prefix = "lf-gallery-v1:"
 
 function readGallery(identity) {
@@ -19,7 +23,7 @@ function saveGallery(session, data) {
   try {
     wx.setStorageSync(prefix + identity, {
       identity, pictures, updated: Date.now(), current: lastStatus && lastStatus.current_frame,
-      card: lastStatus && lastStatus.card_id, next: data.next || "",
+      card: lastStatus && lastStatus.card_id, usb: lastStatus && lastStatus.usb_revision, next: data.next || "",
     })
   } catch {}
 }
@@ -29,4 +33,4 @@ function forgetGallery(identity) {
   try { wx.removeStorageSync(prefix + identity) } catch {}
 }
 
-module.exports = { readGallery, saveGallery, forgetGallery }
+module.exports = { revisionTag, readGallery, saveGallery, forgetGallery }

@@ -1,5 +1,7 @@
 <view class="page stack">
   <status-info />
+  <view class="notice-banner disk-notice" wx:if="{{diskBusy}}">{{liveActivity}}</view>
+  <view class="notice-banner" wx:elif="{{liveBusy}}">{{liveActivity}}</view>
 
   <view class="hero-header">
     <view class="grow">
@@ -96,14 +98,14 @@
     <view class="muted">{{connected ? '照片将保存到相框的 SD 卡并显示。' : '当前为离线模式，可完整体验取景与 14 种抖动预览；连接相框后即可上传。'}}</view>
 
     <block wx:if="{{connected}}">
-      <view class="muted" wx:if="{{!sdMounted}}">请确认相框已装入 SD 卡，再重新连接。</view>
-      <button class="task-bar tone-mint" bindtap="upload" disabled="{{busy || !picture || !sdMounted}}">
+      <view class="muted" wx:if="{{!sdMounted && !diskBusy}}">请确认相框已装入 SD 卡，再重新连接。</view>
+      <button class="task-bar tone-mint" bindtap="upload" disabled="{{busy || diskBusy || liveBusy || !picture || !sdMounted}}">
         <view class="check-circle solid">
           <view class="line-icon sm icon-upload"></view>
         </view>
         <view class="task-content">
           <view class="task-meta">SD 存储卡 · 自动选择传输方式</view>
-          <view class="task-title">{{busy ? '正在处理…' : '上传到相框'}}</view>
+          <view class="task-title">{{busy ? '正在处理…' : (error && picture ? '重新发送' : '上传到相框')}}</view>
         </view>
         <view class="task-pill">发送</view>
       </button>

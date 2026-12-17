@@ -1,3 +1,4 @@
+const live = require("../../frame/live")
 const { durationLabel, chooseDuration } = require("../../frame/duration")
 const { bmpFromThumb, writeThumbnail, removeFile } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
@@ -60,6 +61,7 @@ Page({
   data: initialData(),
 
   onShow() {
+    live.observe(this, workspace)
     this.pageHidden = false
     if (!this.unsubscribe) {
       this.unsubscribe = workspace.subscribe((session) => {
@@ -67,6 +69,13 @@ Page({
       })
     }
     this.bindSession(workspace.current())
+  },
+
+  onFrameStatus(session, status, wasLocked) {
+    if (session && wasLocked && !this.data.diskBusy && this.pageSession === session) {
+      if (!this.data.kind) this.loadItems()
+      else if (this.data.kind === "weather" && !this.data.editingPlace) this.syncPlaylist()
+    }
   },
 
   bindSession(session) {
@@ -82,12 +91,13 @@ Page({
     this.pageSession = session
     this.setData({ connected: !!session })
     if (this.data.kind && this.data.kind !== "weather") this.preview()
-    if (!session) return
+    if (!session || this.data.diskBusy) return
     if (this.data.kind === "weather") this.syncPlaylist()
     else if (!this.data.kind) this.loadItems()
   },
 
   onHide() {
+    live.detach(this)
     this.pageHidden = true
     this.cancelPending()
     this.buffer = null
@@ -164,7 +174,6 @@ Page({
       }
       if (session === this.pageSession && ticket === this.listTicket) {
         this.setData({ items })
-        if (!this.pageHidden && session.link.kind === "bluetooth") session.prewarmWifi()
       }
     } catch (error) {
       if (session === this.pageSession && ticket === this.listTicket) {

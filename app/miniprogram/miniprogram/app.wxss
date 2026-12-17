@@ -870,3 +870,10 @@ button[disabled] {
   flex: none;
   font-size: 27rpx;
 }
+
+.disk-notice {
+  background: #e6dcff;
+  color: #442671;
+  font-size: 28rpx;
+  line-height: 1.55;
+}

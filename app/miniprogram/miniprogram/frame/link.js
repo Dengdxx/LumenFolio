@@ -11,6 +11,7 @@ const { binaryHeaders, decodeHttp, decodeText, isComplete, requestPath } = requi
 const SERVICE = "9FA16700-7E6B-4D75-89C4-5C79B25EAC01"
 const WRITE = "9FA16701-7E6B-4D75-89C4-5C79B25EAC01"
 const READ = "9FA16702-7E6B-4D75-89C4-5C79B25EAC01"
+const STATUS = "9FA16703-7E6B-4D75-89C4-5C79B25EAC01"
 const OPEN = 1
 const DATA = 2
 const CLOSE = 3
@@ -200,12 +201,12 @@ async function acquireBridgeSlot(deviceId) {
   const key = String(deviceId || "")
   const existing = bridgeSlots.get(key)
   if (existing && existing.session) {
-    return { session: existing.session, mtu: existing.mtu }
+    return { session: existing.session, mtu: existing.mtu, statusNotify: existing.statusNotify }
   }
   return bridgeSlotLock.run(async () => {
     const again = bridgeSlots.get(key)
     if (again && again.session) {
-      return { session: again.session, mtu: again.mtu }
+      return { session: again.session, mtu: again.mtu, statusNotify: again.statusNotify }
     }
     // 通道只有一条：别的设备还在用时先释放它，避免请求串线。
     for (const [otherKey, slot] of [...bridgeSlots.entries()]) {
@@ -216,10 +217,10 @@ async function acquireBridgeSlot(deviceId) {
       await gattRequest("close", slot.session).catch(() => {})
     }
     const info = await gattRequest("connect", "", textBytes(deviceId))
-    const slot = { session: info.session, mtu: info.mtu, links: new Set(), misses: 0 }
+    const slot = { session: info.session, mtu: info.mtu, statusNotify: info.statusNotify, links: new Set(), misses: 0 }
     bridgeSlots.set(key, slot)
     if (info.canCheckConnection) watchBridgeSlot(key, slot)
-    return { session: info.session, mtu: info.mtu }
+    return { session: info.session, mtu: info.mtu, statusNotify: info.statusNotify }
   })
 }
 
@@ -424,6 +425,20 @@ class FrameLink {
     return wifiUpload(`${this.base()}${path}${query ? `?${query}` : ""}`, filePath, options)
   }
 
+  /** 本地桥长轮询只等通知，不持有 GATT 请求锁。旧桥继续用定时状态读取。 */
+  async watchBridge(session) {
+    this.statusNotify = true
+    while (!this.closed && this.bridgeSession === session) {
+      try {
+        const event = await gattRequest("events", session, undefined, 25000)
+        if (event.changed && this.bridgeSession === session && this.onStatusHint) this.onStatusHint()
+      } catch {
+        if (this.bridgeSession === session) this.statusNotify = false
+        break
+      }
+    }
+  }
+
   async ensureConnected() {
     if (this.closed) throw new Error("蓝牙会话已关闭")
     if (this.connected && (this.writeId || isDevtools())) return
@@ -439,6 +454,7 @@ class FrameLink {
         this.canBurst = true
         this.bridgeSession = info.session
         this.connected = true
+        if (info.statusNotify) this.watchBridge(info.session)
         if (this.onConnectionChange) this.onConnectionChange(true)
         return
       }
@@ -530,6 +546,15 @@ class FrameLink {
         const mtu = info && info.mtu
         if (mtu > 23) this.maxWrite = Math.min(512, mtu - 3)
         console.log("[ble] ios mtu", mtu || 23)
+      }
+      if (this.closed || generation !== this.connectionGeneration) throw new Error("蓝牙会话已关闭")
+      const status = characteristic(STATUS)
+      this.statusNotify = false
+      if (status && status.properties?.notify && wx.notifyBLECharacteristicValueChange) {
+        this.startReader()
+        this.statusNotify = await withTimeout(promisify("notifyBLECharacteristicValueChange", {
+          deviceId: this.deviceId, serviceId: this.serviceId, characteristicId: status.uuid, state: true,
+        }), 1800, "订阅状态超时").then(() => true, () => false)
       }
       if (this.closed || generation !== this.connectionGeneration) throw new Error("蓝牙会话已关闭")
       this.attachConnectionListener(generation)
@@ -784,6 +809,11 @@ class FrameLink {
   startReader() {
     if (this.onValue) return
     this.onValue = (result) => {
+      if (result.deviceId && !sameId(result.deviceId, this.deviceId)) return
+      if (sameId(result.characteristicId, STATUS)) {
+        if (this.onStatusHint) this.onStatusHint()
+        return
+      }
       if (!sameId(result.characteristicId, this.readId) || !result.value || !result.value.byteLength) return
       const value = new Uint8Array(result.value)
       const waiter = this.waiter

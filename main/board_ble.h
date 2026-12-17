@@ -27,5 +27,8 @@ bool board_ble_has_bonds();
 /** @brief 按当前待机策略刷新广播间隔，安全可重入。 */
 void board_ble_refresh_advertising();
 
+/** @brief 向已订阅并加密的连接发送一字节状态变化提示，支持跨任务合并。 */
+void board_ble_status_changed();
+
 /** @brief BLE 数据突发后的短满频窗口，独立于 60 秒交互保活。 */
 bool board_ble_needs_full_speed();

@@ -58,6 +58,9 @@ bool weather_snapshot_ready = true;
 
 RTC_DATA_ATTR char current[BOARD_SD_FRAME_NAME_BYTES];
 RTC_DATA_ATTR char cursor[BOARD_SD_FRAME_NAME_BYTES];
+// 持有配置锁时更新最近一次可见顺序，状态查询不打开文件或推进轮播。
+std::unique_ptr<FrameName, decltype(&free)> visible_order(nullptr, free);
+int visible_count = 0;
 
 /** @brief 当前组件跨日才触发补刷，轮播到期时优先下一张。 */
 bool date_changed()
@@ -268,7 +271,10 @@ int build_ordered_frames(char (*out_names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_
         ++out_count;
     }
 
-    free(scanned);
+    // 复用扫描缓冲，避免为状态栏再分配整份目录。
+    memcpy(scanned, out_names, out_count * sizeof(FrameName));
+    visible_order.reset(scanned);
+    visible_count = out_count;
     free(scanned_revs);
     free(used);
     return out_count;
@@ -625,6 +631,8 @@ esp_err_t save_rule(cJSON *body)
         deadline = 0;
     }
     if (!order) schedule(true);
+    else visible_count = 0;
+    app_gallery_changed();
     app_wake_display();
     if (!cleanup_ok || ((is_weather_id || is_weather_file) && !weather_snapshot_ready)) {
         return ESP_ERR_INVALID_STATE;
@@ -1183,7 +1191,11 @@ esp_err_t playlist_reload_after_remount(bool same_card)
 {
     if (!same_card) playlist_reset_restore_state();
     const esp_err_t err = load_playlist_settings(true);
-    if (err == ESP_OK) app_wake_display();
+    if (err == ESP_OK) {
+        std::lock_guard lock(config_lock);
+        schedule(true);
+        app_wake_display();
+    }
     return err;
 }
 
@@ -1631,6 +1643,36 @@ PhotoRule playlist_rule(const char *name)
 {
     std::lock_guard lock(config_lock);
     return rule_for_locked(name);
+}
+
+int playlist_snapshot(char *shown, char *next, size_t size)
+{
+    std::lock_guard lock(config_lock);
+    strlcpy(shown, current, size);
+    next[0] = 0;
+    if (!deadline || !board_sd_mounted()) return -1;
+    if (!cJSON_IsTrue(field(config.get(), "enabled"))) {
+        if (weather_visible_locked()) strlcpy(next, kWeatherFile, size);
+    } else {
+        int previous = -1;
+        for (int i = 0; i < visible_count; ++i) {
+            if (!strcasecmp(visible_order.get()[i], cursor)) {
+                previous = i;
+                break;
+            }
+        }
+        for (int i = 1; i <= visible_count; ++i) {
+            const char *id = visible_order.get()[(previous + i) % visible_count];
+            PhotoRule rule{};
+            if (explicit_rule_locked(id, rule) && !rule.enabled) continue;
+            if (strcasecmp(id, current) || !strcasecmp(id, kWeatherFile) || date_changed()) {
+                strlcpy(next, id, size);
+            }
+            break;
+        }
+    }
+    const auto now = esp_rtc_get_time_us();
+    return deadline <= now ? 0 : static_cast<int>((deadline - now + kSecond - 1) / kSecond);
 }
 
 bool playlist_due()

@@ -48,6 +48,12 @@ const ble_uuid128_t kWrite = BLE_UUID128_INIT(0x01, 0xac, 0x5e, 0xb2, 0x79, 0x5c
 const ble_uuid128_t kRead = BLE_UUID128_INIT(0x01, 0xac, 0x5e, 0xb2, 0x79, 0x5c, 0xc4, 0x89,
                                             0x75, 0x4d, 0x6b, 0x7e, 0x02, 0x67, 0xa1, 0x9f);
 
+const ble_uuid128_t kStatus = BLE_UUID128_INIT(0x01, 0xac, 0x5e, 0xb2, 0x79, 0x5c, 0xc4, 0x89,
+                                               0x75, 0x4d, 0x6b, 0x7e, 0x03, 0x67, 0xa1, 0x9f);
+uint16_t s_status_handle;
+bool s_subscribed;
+ble_npl_event s_status_event;
+
 enum : uint8_t { kOpen = 1, kData = 2, kClose = 3, kBurstData = 4, kBurstCommit = 5 };
 enum : uint8_t { kWait = 0, kBytes = 1, kEnd = 2, kSocketError = 3 };
 constexpr size_t kBurstCap = 16384;
@@ -294,6 +300,15 @@ int read_response(uint16_t conn, uint16_t, ble_gatt_access_ctxt *context, void *
     return 0;
 }
 
+/** @brief 由 NimBLE 宿主发送，独立于 HTTP 读特征的分包序列。 */
+void notify_status(ble_npl_event *)
+{
+    if (!s_subscribed || !s_encrypted || s_stopping || s_conn == BLE_HS_CONN_HANDLE_NONE) return;
+    const uint8_t changed = 1;
+    auto *packet = ble_hs_mbuf_from_flat(&changed, sizeof(changed));
+    if (packet) (void)ble_gatts_notify_custom(s_conn, s_status_handle, packet);
+}
+
 const ble_gatt_chr_def kCharacteristics[] = {
     {.uuid = &kWrite.u, .access_cb = write_request, .arg = nullptr, .descriptors = nullptr,
      .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE_ENC,
@@ -301,6 +316,11 @@ const ble_gatt_chr_def kCharacteristics[] = {
     {.uuid = &kRead.u, .access_cb = read_response, .arg = nullptr, .descriptors = nullptr,
      .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC, .min_key_size = 0,
      .val_handle = nullptr, .cpfd = nullptr},
+    {.uuid = &kStatus.u, .access_cb = [](uint16_t, uint16_t, ble_gatt_access_ctxt *, void *) -> int {
+         return BLE_ATT_ERR_READ_NOT_PERMITTED;
+     }, .arg = nullptr, .descriptors = nullptr,
+     .flags = BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_NOTIFY_INDICATE_ENC, .min_key_size = 0,
+     .val_handle = &s_status_handle, .cpfd = nullptr},
     {},
 };
 const ble_gatt_svc_def kServices[] = {
@@ -381,6 +401,7 @@ int on_gap_event(ble_gap_event *event, void *)
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
+            s_subscribed = false;
             s_announced = false;
             s_encrypted.store(false);
             s_conn = event->connect.conn_handle;
@@ -392,6 +413,11 @@ int on_gap_event(ble_gap_event *event, void *)
             if (result != 0) ESP_LOGW(kTag, "发起 BLE 加密失败：%d", result);
         }
         update_advertising();
+        break;
+    case BLE_GAP_EVENT_SUBSCRIBE:
+        if (event->subscribe.conn_handle == s_conn && event->subscribe.attr_handle == s_status_handle) {
+            s_subscribed = event->subscribe.cur_notify;
+        }
         break;
     case BLE_GAP_EVENT_ENC_CHANGE:
         if (event->enc_change.conn_handle != s_conn) break;
@@ -509,6 +535,7 @@ bool start_host()
     }
     ble_store_config_init();
     ble_npl_event_init(&s_open_event, open_window, nullptr);
+    ble_npl_event_init(&s_status_event, notify_status, nullptr);
     ble_npl_event_init(&s_refresh_event, refresh_advertising, nullptr);
     ble_npl_callout_init(&s_adv_timer, nimble_port_get_dflt_eventq(), refresh_advertising, nullptr);
     ble_npl_callout_init(&s_window_timer, nimble_port_get_dflt_eventq(), expire_window, nullptr);
@@ -574,6 +601,15 @@ void board_ble_suspend()
 bool board_ble_has_bonds()
 {
     return s_bonded.load();
+}
+
+void board_ble_status_changed()
+{
+    if (!s_encrypted) return;
+    std::unique_lock lock(s_init_mutex, std::try_to_lock);
+    if (!lock || !s_started || s_stopping) return;
+    auto *queue = nimble_port_get_dflt_eventq();
+    if (queue) ble_npl_eventq_put(queue, &s_status_event);
 }
 
 void board_ble_refresh_advertising()

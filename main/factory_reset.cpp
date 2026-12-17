@@ -329,6 +329,7 @@ esp_err_t erase_power_restore_state(bool preserve_power_screen)
     if (err != ESP_OK) return err;
     err = erase_key_if_present(handle, "frame_v1");
     if (err == ESP_OK) err = erase_key_if_present(handle, "pending_frame");
+    if (err == ESP_OK) err = erase_key_if_present(handle, "charge_hint");
     if (err == ESP_OK && !preserve_power_screen) err = erase_key_if_present(handle, "shut_scr");
     if (err == ESP_OK) err = nvs_commit(handle);
     nvs_close(handle);

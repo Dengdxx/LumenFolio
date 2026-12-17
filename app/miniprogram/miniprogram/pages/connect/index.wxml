@@ -8,16 +8,16 @@
     </view>
   </view>
 
-  <button class="task-bar tone-mint" wx:if="{{connected}}" bindtap="resumeCurrent" disabled="{{busy}}">
-    <view class="check-circle solid">
-      <view class="line-icon sm icon-check"></view>
-    </view>
+  <view wx:if="{{connected || hasLast}}" class="task-bar live-card {{diskBusy ? 'disk-notice' : 'tone-mint'}}" bindtap="locateCurrent">
+    <image wx:if="{{liveImage}}" class="live-photo" src="{{liveImage}}" mode="aspectFit" />
+    <view wx:else class="check-circle solid"><view class="line-icon sm icon-sparkles"></view></view>
     <view class="task-content">
-      <view class="task-meta">当前相框 · {{currentLabel}}</view>
-      <view class="task-title">发送照片</view>
+      <view class="task-meta">{{diskBusy ? '移动磁盘' : (liveBusy ? '画面更新中' : (connected ? '当前画面' : '上次连接'))}}</view>
+      <view class="task-title">{{liveTitle}}</view>
+      <view class="live-detail">{{liveActivity}}</view>
     </view>
-    <view class="task-pill">继续 ▸</view>
-  </button>
+    <view class="task-pill" wx:if="{{!diskBusy}}">图库 ›</view>
+  </view>
 
   <view class="notice-banner home-wifi-message" wx:if="{{connected && wifi.connected && homeWifiMessage}}">{{homeWifiMessage}}</view>
 
@@ -55,14 +55,14 @@
       </view>
     </navigator>
 
-    <view class="bento-tile tone-yellow" hover-class="tap-pressed" hover-stay-time="110" bindtap="enterOffline">
+    <view class="bento-tile tone-yellow" hover-class="tap-pressed" hover-stay-time="110" bindtap="{{connected ? 'resumeCurrent' : 'enterOffline'}}">
       <view class="bento-top">
         <view class="line-icon icon-crop"></view>
-        <view class="bento-tag">本地</view>
+        <view class="bento-tag">{{connected ? '照片' : '本地'}}</view>
       </view>
       <view class="bento-body">
-        <view class="bento-time">{{connected ? '断开连接后取景' : '无需连接相框'}}</view>
-        <view class="bento-name">离线取景</view>
+        <view class="bento-time">{{connected ? '裁剪与六色预览' : '无需连接相框'}}</view>
+        <view class="bento-name">{{connected ? '发送照片' : '离线取景'}}</view>
       </view>
     </view>
 

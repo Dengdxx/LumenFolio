@@ -9,6 +9,8 @@
 #include <utility>
 
 #include "app.h"
+#include "cJSON.h"
+#include "esp_random.h"
 #include "console.h"
 #include "board_ble.h"
 #ifdef LUMEN_BLE_POWER_TEST
@@ -141,7 +143,7 @@ bool s_nvs_ready = false;
 /** @brief 显示任务发布的状态，供电源守护与命令入口读取。 */
 enum class display_state { starting, idle, busy, dead };
 std::atomic<display_state> s_display_state = display_state::starting;
-const char *s_last_result = "-";   // 最近一次刷屏的结果，指向字符串常量
+std::atomic<const char *> s_last_result{"-"};   // 最近一次刷屏的结果，指向字符串常量
 lumenfolio::board_sleep::wake_info s_wake;  // 本次启动的唤醒来源，开机时填一次
 int64_t s_idle_since_us;           // 上一次有命令的时刻
 volatile bool s_sleep_requested;   // 控制台要求立刻睡
@@ -154,8 +156,29 @@ std::atomic<bool> s_factory_reset_active{false};
 std::atomic<bool> s_storage_maintenance_active{false};
 std::atomic<bool> s_boot_reset_pending{false};
 std::atomic<uint32_t> s_storage_generation{0};
-std::mutex s_storage_mutex;
+std::atomic<uint32_t> s_gallery_version{0};
+std::atomic<uint32_t> s_usb_revision{0};
 std::mutex s_frame_mutex;
+char s_pending_name[BOARD_SD_FRAME_NAME_BYTES]{};
+int64_t s_refresh_start_us = 0;
+int s_refresh_seconds = 35;
+
+/** @brief 用作用域覆盖天气、解码、送屏和失败返回，时间只统计面板刷新阶段。 */
+struct PendingDisplay {
+    explicit PendingDisplay(const char *name)
+    {
+        std::lock_guard lock(s_frame_mutex);
+        strlcpy(s_pending_name, name, sizeof(s_pending_name));
+        app_status_changed();
+    }
+    ~PendingDisplay()
+    {
+        std::lock_guard lock(s_frame_mutex);
+        s_pending_name[0] = 0;
+        s_refresh_start_us = 0;
+    }
+};
+std::mutex s_storage_mutex;
 bool s_factory_reset_wifi_active = false;
 std::mutex s_sensor_mutex;
 // 热惯性跨深睡保留，平滑器只在本次启动有效。两者由 s_sensor_mutex 串行保护。
@@ -516,6 +539,11 @@ void publish_power(const board_power_sample_t &sample, bool valid)
                               s_last_charge != BOARD_CHARGE_FULL;
     const bool moved = plugged && s_last_percent >= 0 &&
                        std::abs(static_cast<int>(sample.percent) - s_last_percent) >= 5;
+    if (s_nvs_ready && plugged && (moved || just_plugged || sample.charge != s_last_charge)) {
+        power_nvs_write("charge_hint", (sample.millivolts << 8) | sample.percent);
+    } else if (s_nvs_ready && !plugged && s_last_charge != BOARD_CHARGE_IDLE) {
+        power_nvs_write("charge_hint", 0);
+    }
     if (s_last_percent < 0 || just_plugged || moved) {
         led_event_post(LED_EV_BATTERY, sample.percent);
         s_last_percent = sample.percent;
@@ -534,6 +562,7 @@ void publish_power(const board_power_sample_t &sample, bool valid)
     deviceStatusSetWifiIdleMs(ext ? 0 : (level == power::Level::protect ? 3000 : 10000));
     const bool changed = s_plugged.exchange(plugged) != plugged;
     if (changed) usb_disk_notify_config_changed();
+    if (changed || level_changed || moved) app_status_changed();
     if ((level_changed || changed) && level != power::Level::shutdown) board_ble_refresh_advertising();
     if (changed && plugged && s_display_state == display_state::idle && s_visible_screen != Normal &&
         s_visible_screen != StorageNotice) {
@@ -679,6 +708,7 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_onl
         playlist_shown(sd_name, false);
         return ESP_ERR_NOT_FOUND;
     }
+    const PendingDisplay pending(sd_name);
     const bool is_weather = !local_only && strcasecmp(sd_name, kWeatherFile) == 0;
     if (is_weather) {
         if (!weather_busy() && !weather_begin()) {
@@ -702,6 +732,9 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_onl
     const esp_err_t err = board_sd_load_frame(path);
     if (err == ESP_OK) {
         begin_frame_refresh(sd_name);
+        std::lock_guard lock(s_frame_mutex);
+        s_refresh_start_us = esp_timer_get_time();
+        app_status_changed();
         if (sent) *sent = true;
     }
     const bool shown = err == ESP_OK && present_back(is_weather ? "天气" : path, transfer_id);
@@ -710,6 +743,11 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_onl
     }
     playlist_shown(sd_name, shown);
     if (shown) {
+        {
+            std::lock_guard lock(s_frame_mutex);
+            const int elapsed = (esp_timer_get_time() - s_refresh_start_us) / 1000000;
+            if (elapsed >= 5 && elapsed <= 90) s_refresh_seconds = (3 * s_refresh_seconds + elapsed + 2) / 4;
+        }
         const int index = playlist_frame_index(sd_name);
         if (index >= 0) s_frame_index = index;
         remember_frame(sd_name, index);
@@ -1325,6 +1363,7 @@ void display_task(void *)
                 const restore_outcome restored = restore_display();
                 s_last_result = restored.status;
                 s_display_state = display_state::idle;
+                app_status_changed();
                 restoring = !restored.complete && ++retries < 3;
                 retry_at = esp_timer_get_time() + 10000000;
                 if (restoring) continue;
@@ -1467,6 +1506,7 @@ void display_task(void *)
         }
         if (s_screen == Normal) restoring = false;
         s_display_state = display_state::idle;
+        app_status_changed();
     }
 }
 
@@ -1742,6 +1782,7 @@ bool finish_remount(const board_sd_card_id &card)
     mounted_card = card;
     has_mounted_card = true;
     s_storage_generation.fetch_add(1);
+    app_gallery_changed();
     s_idle_since_us = esp_timer_get_time();
     app_wake_guard();
     app_wake_display();
@@ -1798,6 +1839,7 @@ void storage_hotplug_task(void *)
         if (result.event == board_sd_hotplug_event::removed) {
             mounted_card = result.card;
             has_mounted_card = true;
+            app_gallery_changed();
             ESP_LOGW(kTag, "SD 卡已意外拔出：%s", esp_err_to_name(result.error));
             (void)led_event_post(LED_EV_ANOMALY, 0);
         } else if (result.event == board_sd_hotplug_event::mounted) {
@@ -1963,6 +2005,74 @@ void app_frame_transfer_end()
     app_wake_guard();
 }
 
+void app_status_changed()
+{
+    board_ble_status_changed();
+}
+
+void app_gallery_changed()
+{
+    ++s_gallery_version;
+    app_status_changed();
+}
+
+void app_usb_written()
+{
+    const uint32_t version = ++s_usb_revision;
+    power_nvs_write("usb_rev", static_cast<int32_t>(version));
+}
+
+uint32_t app_usb_revision()
+{
+    return s_usb_revision.load();
+}
+
+int app_append_status(char *buf, size_t size, int used)
+{
+    char shown[BOARD_SD_FRAME_NAME_BYTES]{};
+    char next[BOARD_SD_FRAME_NAME_BYTES]{};
+    const int remaining = playlist_snapshot(shown, next, sizeof(shown));
+    const bool mounted = board_sd_mounted() && !usb_disk_media_ready();
+    cJSON *live = cJSON_CreateObject();
+    if (!live) return used;
+    cJSON_AddNumberToObject(live, "gallery_version", s_gallery_version.load());
+    cJSON_AddNumberToObject(live, "usb_revision", app_usb_revision());
+    cJSON_AddNumberToObject(live, "card_id", mounted ? board_sd_serial() : 0);
+    cJSON_AddBoolToObject(live, "mounted", mounted);
+    cJSON_AddStringToObject(live, "display_state", display_state_name());
+    cJSON_AddStringToObject(live, "display_result", s_last_result.load());
+    const auto level = power::current();
+    cJSON_AddStringToObject(live, "power_mode", level == power::Level::normal ? "normal" :
+                            level == power::Level::protect ? "protect" : "shutdown");
+    cJSON_AddBoolToObject(live, "weather_busy", weather_busy());
+    cJSON_AddNumberToObject(live, "rtc", widget_day() ? time(nullptr) : 0);
+    cJSON_AddNumberToObject(live, "reset_reason", esp_reset_reason());
+    cJSON_AddNumberToObject(live, "remaining", remaining);
+    cJSON_AddStringToObject(live, "current_frame", shown);
+    {
+        std::lock_guard lock(s_frame_mutex);
+        const int elapsed = s_refresh_start_us ? (esp_timer_get_time() - s_refresh_start_us) / 1000000 : 0;
+        cJSON_AddNumberToObject(live, "refresh_left", s_refresh_start_us ? std::max(0, s_refresh_seconds - elapsed) : -1);
+        cJSON_AddStringToObject(live, "pending_frame", s_pending_name);
+    }
+    cJSON_AddStringToObject(live, "next_frame", next);
+    // 超长转义文件名优先保留当前画面及基本状态，旧客户端忽略扩展字段。
+    for (const char *drop : {"next_frame", "pending_frame", "current_frame", ""}) {
+        if (cJSON_PrintPreallocated(live, buf + used, size - used, false)) {
+            const int bytes = strlen(buf + used);
+            if (bytes > 2) {
+                buf[used] = ',';
+                used += bytes - 1;
+            }
+            break;
+        }
+        cJSON_DeleteItemFromObject(live, drop);
+    }
+    cJSON_Delete(live);
+    buf[used] = 0;
+    return used;
+}
+
 void app_describe(char *buf, size_t size)
 {
     if (buf == nullptr || size == 0) {
@@ -1988,7 +2098,7 @@ void app_describe(char *buf, size_t size)
     append(buf, size, &used,
            "wake=%s rst=%d causes=0x%lx display=%s last=%s frames=%d idx=%d plugged=%d usb=%d idle=%lldms sleep=%s\n",
            wake, static_cast<int>(esp_reset_reason()), static_cast<unsigned long>(esp_sleep_get_wakeup_causes()),
-           display_state_name(), s_last_result, playlist_frame_count(), s_frame_index,
+           display_state_name(), s_last_result.load(), playlist_frame_count(), s_frame_index,
            s_plugged ? 1 : 0, usb ? 1 : 0, static_cast<long long>(idle_ms), sleep_state);
 
     board_power_sample_t power = {};
@@ -2141,6 +2251,8 @@ extern "C" void app_main(void)
     }
     ESP_ERROR_CHECK(ret);
     s_nvs_ready = true;
+    s_gallery_version.store(esp_random());
+    s_usb_revision.store(static_cast<uint32_t>(power_nvs_read("usb_rev", 0)));
     const Screen runtime_screen = s_screen;
     const auto saved_screen = static_cast<Screen>(power_nvs_read("shut_scr", s_screen));
     preserve_power_screen = low_power_screen(runtime_screen) || low_power_screen(saved_screen) ||
@@ -2157,6 +2269,14 @@ extern "C" void app_main(void)
         lumenfolio::board_sleep::enter(power::kChargeCheckSeconds);
     }
     if (sampled) {
+        // 仅 USB/软件复位且仍在充电、端电压连续时继承显示下限。冷上电换电池重新估算。
+        const auto reason = esp_reset_reason();
+        if (initial.charge == BOARD_CHARGE_CHARGING && (reason == ESP_RST_USB || reason == ESP_RST_SW)) {
+            const int hint = power_nvs_read("charge_hint", 0);
+            if (hint > 0 && (hint & 255) <= 100 && std::abs(initial.millivolts - (hint >> 8)) <= 65) {
+                s_charging_floor_percent = hint & 255;
+            }
+        }
         apply_charge_compensation(initial, true);
         publish_power(initial, true);
         s_quiet_sample_us = esp_timer_get_time();

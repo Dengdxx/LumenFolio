@@ -1,3 +1,4 @@
+const live = require("../../frame/live")
 const { durationLabel, chooseDuration } = require("../../frame/duration")
 const { bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
@@ -22,10 +23,11 @@ function thumbCacheKey(session, picture) {
   const id = picture && picture.id ? picture.id : ""
   const rev = picture && picture.revision ? picture.revision : ""
   const day = picture && picture.isWidget ? `:${localDateTag()}` : ""
-  return `${sessionScope(session)}::${id}::${rev}${day}`
+  const usb = session?.lastStatus?.usb_revision || session?.usb
+  return `${sessionScope(session)}::${id}::${rev}${day}${revisionTag(usb)}`
 }
 
-const { readGallery, saveGallery } = require("../../frame/gallery-cache")
+const { readGallery, saveGallery, revisionTag } = require("../../frame/gallery-cache")
 
 Page({
   data: {
@@ -55,6 +57,7 @@ Page({
 
   onShow() {
     this.pageHidden = false
+    live.observe(this, workspace)
     this.previewRequest = (this.previewRequest || 0) + 1
     this.resetDragState()
     if (!this.unsubscribe) {
@@ -70,6 +73,26 @@ Page({
       typeof session.checkStorageGeneration === "function")
     this.showSession(session, checkGeneration)
     if (checkGeneration) this.checkStorageGeneration(session)
+  },
+
+  onFrameStatus(session, status, wasLocked) {
+    if (!status || !session) return
+    const version = status.gallery_version
+    const changed = this.version != null && version !== this.version
+    this.version = version
+    if (this.data.diskBusy || status.mounted === false) {
+      this.cancelPrefetch()
+      this.resetDragState()
+      this.setData({ snapshot: true, renameOpen: false, sd: "", sdMounted: false })
+      return
+    }
+    if (!wasLocked && !changed) return
+    if (session !== this.cachedSession || this.pageHidden) return
+    this.setData({ selected: "", preview: "", previewLoading: false, snapshot: true })
+    this.previewRequest++
+    if (this.refreshPending) this.storageRefreshPending = true
+    else if (!this.data.orderBusy && !this.data.busy) this.refresh(false, true)
+    else this.storageRefreshPending = true
   },
 
   async checkStorageGeneration(session = workspace.current()) {
@@ -109,8 +132,9 @@ Page({
     }
     const saved = readGallery(session && session.identity)
     const card = session && session.lastStatus && session.lastStatus.card_id
-    const usable = saved && (!card || !saved.card || card === saved.card)
-    this.cacheOwner = session || (usable ? { identity: saved.identity } : null)
+    const usable = saved && (!card || !saved.card || card === saved.card) &&
+      (!session || !session.lastStatus || (saved.usb || 0) === (session.lastStatus.usb_revision || 0))
+    this.cacheOwner = session || (usable ? { identity: saved.identity, usb: saved.usb } : null)
     const pictures = usable ? saved.pictures.map(item => present(item, "sd")) : []
     const showSaved = !session || !this.data.pictures.length || this.data.snapshot
     this.setData({
@@ -123,9 +147,25 @@ Page({
       } : {}),
     })
     if (!session) return
+    if (this.data.diskBusy || session.lastStatus?.mounted === false) {
+      this.setData({ snapshot: true })
+      return
+    }
+    this.focusCurrent(session)
     // 同一会话已经在拉列表时不要再发一次：冷启动时旧页面还没回包，
     // 新页面会重复请求 /frames 与 /frames/storage，蓝桥只有一条通道时后一条会挤掉前一条。
     if (!skipRefresh && this.loadingSession !== session && !this.refreshPending) this.refresh()
+  },
+
+  focusCurrent(session) {
+    const id = session.focusFrame
+    if (!id || this.pageHidden) return
+    const index = this.data.pictures.findIndex(item => item.id === id)
+    if (index < 0) return
+    if (this.data.snapshot && !this.thumbCache?.has(thumbCacheKey(session, this.data.pictures[index]))) return
+    session.focusFrame = ""
+    if (id !== this.data.selected) this.openPicture({ currentTarget: { dataset: { id } } })
+    wx.nextTick(() => wx.pageScrollTo({ selector: "#pic-" + index, duration: 200 }))
   },
 
   enlarge() {
@@ -149,7 +189,7 @@ Page({
   /** 只有缺图或蓝牙清单失败时才申请高速通道。 */
   prewarm() {
     const session = workspace.current()
-    if (!session || this.pageHidden || this.prefetchFull) return
+    if (!session || this.data.diskBusy || this.pageHidden || this.prefetchFull) return
     if (!this.listFailed && (this.thumbCache?.size >= MAX_THUMB_CACHE || !this.data.pictures.some(item =>
       !this.thumbCache?.has(thumbCacheKey(session, item))))) return
     if (session.link.kind === "wifi") {
@@ -232,7 +272,7 @@ Page({
   async prefetchThumbs() {
     const session = workspace.current()
     if (this.prefetchRunning || !session || this.pageHidden || this.data.previewLoading || this.data.busy) return
-    if (this.data.snapshot || (session.link.kind !== "wifi" && !session.lanSession)) return
+    if (this.data.diskBusy || this.data.snapshot || (session.link.kind !== "wifi" && !session.lanSession)) return
     this.prefetchRunning = true
     try {
       for (const item of this.data.pictures) {
@@ -275,6 +315,7 @@ Page({
   },
 
   onHide() {
+    live.detach(this)
     this.pageHidden = true
     this.storageRefreshPending = false
     this.cancelPrefetch()
@@ -517,6 +558,7 @@ Page({
     }
     try {
       await session.playlist({ order: next.map((item) => item.id) })
+      if (session === workspace.current()) saveGallery(session, this.data)
       wx.showToast({ title: "播放顺序已更新", icon: "none" })
     } catch (error) {
       this.setData({
@@ -530,6 +572,7 @@ Page({
 
   async refresh(retrying = false, force = false) {
     const session = workspace.current()
+    if (!session || this.data.diskBusy || session.lastStatus?.mounted === false) return
     this.loadingSession = session
     const refreshKey = {}
     this.refreshPending = refreshKey
@@ -602,6 +645,7 @@ Page({
       ...this.selectionFor(owner, pictures),
     })
     saveGallery(owner, this.data)
+    this.focusCurrent(owner)
   },
 
   /**
@@ -623,6 +667,7 @@ Page({
       ...this.selectionFor(session, pictures),
     })
     saveGallery(session, this.data)
+    this.focusCurrent(session)
     try {
       const storage = force ? await session.refreshStorage() : await session.storage()
       if (active()) this.setData({ sd: storage.sd, sdMounted: storage.sdMounted })
@@ -680,7 +725,7 @@ Page({
       this.prefetchThumbs()
       return
     }
-    if (!session || this.data.snapshot) {
+    if (!session || this.data.snapshot || this.data.diskBusy) {
       this.setData({ previewLoading: false, previewError: "这张照片尚未缓存，连接并同步后可查看。" })
       return
     }
@@ -880,7 +925,7 @@ Page({
 
   async display() {
     const session = workspace.current()
-    if (!session || !this.data.selected) return
+    if (!session || this.data.snapshot || this.data.diskBusy || !this.data.selected) return
     this.setData({ busy: true, error: "" })
     try {
       await session.display(this.data.source, this.data.selected)

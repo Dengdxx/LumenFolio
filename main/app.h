@@ -116,6 +116,21 @@ bool app_restore_usb_storage();
 /** @brief 当前 SD 挂载代次；每次重新挂载成功后递增，供客户端失效图库缓存。 */
 uint32_t app_storage_generation();
 
+/** @brief 控制面状态变化只发失效通知，实际内容由加密会话读回。 */
+#ifdef ESP_PLATFORM
+void app_status_changed();
+void app_gallery_changed();
+#else
+inline void app_status_changed() {}
+inline void app_gallery_changed() {}
+#endif
+
+/** @brief 追加完整的运行状态 JSON 字段，缓冲不足时返回原长度。 */
+int app_append_status(char *buf, size_t size, int used);
+/** @brief 首次电脑写入前更新持久化版本，覆盖同名同大小的文件也会使旧预览失效。 */
+void app_usb_written();
+uint32_t app_usb_revision();
+
 /**
  * @brief 暂停 USB-SERIAL-JTAG 控制台并卸载驱动，为 OTG 让出共享 PHY。
  * @return 控制台任务已停止并卸载驱动返回 true；超时返回 false。

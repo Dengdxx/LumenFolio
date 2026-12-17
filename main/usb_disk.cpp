@@ -61,6 +61,7 @@ bool s_serial_suspended = false;
 bool s_maintenance_held = false;
 // 安全弹出或会话级 I/O 错误后保持已结束状态，直到拔线或用户重新切换模式。
 bool s_session_done = false;
+bool s_written = false;
 bool s_last_desired = false;
 int64_t s_session_start_us = 0;
 int64_t s_last_takeover_attempt_us = 0;
@@ -77,7 +78,7 @@ extern "C" void usb_descriptors_init();
 
 void set_state(usb_disk_state state)
 {
-    s_state.store(state);
+    if (s_state.exchange(state) != state) app_status_changed();
 }
 
 void set_error(const char *error)
@@ -239,6 +240,7 @@ bool try_takeover()
         return false;
     }
 
+    s_written = false;
     s_media_ready.store(true);
     s_error.store(nullptr);
     set_state(usb_disk_state::connected);
@@ -361,6 +363,9 @@ void release_and_stop()
         !s_disconnect_requested.load() && (tud_mounted() || s_eject_requested.load());
     stop_session();
     s_session_done = host_still_connected;
+    if (host_still_connected && board_wifi_usb_disk_mode() && !s_error.load()) {
+        set_state(usb_disk_state::ejected);
+    }
     s_session_done_at_us = host_still_connected ? esp_timer_get_time() : 0;
 }
 
@@ -675,6 +680,10 @@ extern "C" int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset
         tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, kAscMediumNotPresent, 0);
         return -1;
     }
+    if (!s_written) {
+        app_usb_written();
+        s_written = true;
+    }
     const esp_err_t err = transfer_sectors(lba, offset, buffer, bufsize, true);
     if (err != ESP_OK) {
         s_io_error.store(true);
@@ -736,6 +745,7 @@ const char *usb_disk_state_name()
     switch (s_state.load()) {
     case usb_disk_state::disabled: return "disabled";
     case usb_disk_state::idle: return "idle";
+    case usb_disk_state::ejected: return "ejected";
     case usb_disk_state::waiting_host: return "waiting_host";
     case usb_disk_state::waiting_idle: return "waiting_idle";
     case usb_disk_state::connected: return "connected";

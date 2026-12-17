@@ -52,6 +52,9 @@ bool playlist_frame_visible(const char *name);
 PhotoRule playlist_rule(const char *name);
 /** @brief RTC 计时，早期唤醒路径可在挂卡和建立网络前调用。 */
 bool playlist_due();
+
+/** @brief 从已扫描的顺序读取下一张及剩余秒数，不推进游标、不扫描 SD。 */
+int playlist_snapshot(char *shown, char *next, size_t size);
 /** @brief 在下一次轮播和电源检查中取最近的唤醒时间。 */
 uint32_t playlist_sleep_seconds();
 /** @brief 在显示任务空闲时选取下一张启用的照片。 */

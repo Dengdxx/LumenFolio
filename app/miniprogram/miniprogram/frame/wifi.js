@@ -99,6 +99,7 @@ const USB_DISK_META = {
 const USB_STATE_META = {
   disabled: { label: "仅供电", message: "" },
   idle: { label: "待连接", message: "已开启移动磁盘模式；接入电脑后先确认 USB 握手，再暂停相框。" },
+  ejected: { label: "已弹出", message: "已安全弹出，相框已恢复运行。重新插线或切换模式可再次连接。" },
   waiting_host: { label: "等待电脑", message: "正在等待电脑完成 USB 握手；充电器接入不会暂停相框。" },
   waiting_idle: { label: "等待空闲", message: "已识别电脑，正在等待相框完成当前任务后交接 SD 卡。" },
   connected: { label: "已连接", message: "电脑已连接，可像 U 盘一样管理 SD 卡。完成后请在电脑上安全弹出。" },

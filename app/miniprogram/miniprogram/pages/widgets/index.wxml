@@ -1,5 +1,7 @@
 <view class="page stack">
   <status-info />
+  <view class="notice-banner disk-notice" wx:if="{{diskBusy}}">{{liveActivity}}</view>
+  <view class="notice-banner" wx:elif="{{liveBusy}}">{{liveActivity}}</view>
   <view class="hero-header">
     <view class="grow"><view class="hero-title">{{heading}}</view></view>
     <button class="pill-action yellow" wx:if="{{kind}}" bindtap="back" disabled="{{busy}}">全部组件</button>
@@ -26,7 +28,7 @@
     <view class="panel-card stack" wx:if="{{playlist.weather}}">
       <view class="row-between">
         <view class="row"><view class="line-icon sm icon-weather"></view><view class="heading">天气</view></view>
-        <switch color="#249970" checked="{{playlist.weather.enabled}}" disabled="{{playlistBusy || busy || !playlist.weather.configured}}" bindchange="toggleWeather" />
+        <switch color="#249970" checked="{{playlist.weather.enabled}}" disabled="{{diskBusy || playlistBusy || busy || !playlist.weather.configured}}" bindchange="toggleWeather" />
       </view>
       <view class="muted">{{playlist.enabled ? '可在图库调整顺序。轮到天气时，相框会联网更新。' : '单独开启时，相框按展示时长更新天气。'}}</view>
       <view class="muted" wx:if="{{!playlist.weather.location_configured}}">可获取当前位置或手动输入城市，确认后才会写入相框。</view>
@@ -77,7 +79,7 @@
         <button class="quiet place-location-btn" bindtap="detectLocation" disabled="{{playlistBusy || busy || locating || searchingCity}}">{{locating ? '正在重新定位…' : (weatherReady ? '重新获取位置' : '获取当前位置')}}</button>
         <view class="place-actions">
           <button class="quiet" bindtap="editPlace" disabled="{{playlistBusy || busy}}">取消</button>
-          <button class="primary" bindtap="savePlace" disabled="{{playlistBusy || busy || !selectedPlace}}">保存位置</button>
+          <button class="primary" bindtap="savePlace" disabled="{{diskBusy || playlistBusy || busy || !selectedPlace}}">保存位置</button>
         </view>
       </block>
       <view wx:if="{{weatherError}}" class="error-banner">{{weatherError}}</view>
@@ -88,7 +90,7 @@
         <view wx:else class="muted">相框尚未生成天气画面</view>
       </view>
       <button class="quiet" wx:if="{{weatherVisible && weatherPreview}}" bindtap="enlarge">放大天气画面</button>
-      <button class="task-bar tone-yellow" wx:if="{{weatherVisible}}" bindtap="refreshWeather" disabled="{{weatherBusy || busy || playlistBusy || editingPlace}}">
+      <button class="task-bar tone-yellow" wx:if="{{weatherVisible}}" bindtap="refreshWeather" disabled="{{diskBusy || weatherBusy || busy || playlistBusy || editingPlace}}">
         <view class="check-circle solid"><view class="line-icon sm icon-weather"></view></view>
         <view class="task-content"><view class="task-meta">{{playlist.weather.status}}</view><view class="task-title">{{weatherBusy ? '相框正在处理' : '立即更新并显示'}}</view></view>
         <view class="task-pill">天气</view>
@@ -138,8 +140,8 @@
       </view>
       <view class="error-banner" wx:if="{{error}}">{{error}}</view>
       <view class="notice-banner" wx:if="{{progress}}">{{progress}}</view>
-      <button class="primary" wx:if="{{connected}}" bindtap="save" disabled="{{busy || !previewReady}}">{{busy ? '正在同步…' : (editing ? '更新并显示' : '保存到相框并显示')}}</button>
-      <button class="danger-btn" wx:if="{{connected && editing}}" bindtap="closeWidget" disabled="{{busy || playlistBusy}}">从相框移除</button>
+      <button class="primary" wx:if="{{connected}}" bindtap="save" disabled="{{diskBusy || busy || !previewReady}}">{{busy ? '正在同步…' : (editing ? '更新并显示' : '保存到相框并显示')}}</button>
+      <button class="danger-btn" wx:if="{{connected && editing}}" bindtap="closeWidget" disabled="{{diskBusy || busy || playlistBusy}}">从相框移除</button>
     </view>
   </block>
   <view class="panel-card empty-card stack" wx:if="{{!connected}}">

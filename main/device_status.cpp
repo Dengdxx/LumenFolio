@@ -201,5 +201,5 @@ int deviceStatusJson(char *buf, size_t size)
         at += static_cast<size_t>(lengths[index]);
     }
     buf[at] = '\0';
-    return static_cast<int>(at);
+    return app_append_status(buf, size, static_cast<int>(at));
 }

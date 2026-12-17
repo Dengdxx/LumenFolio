@@ -1,3 +1,4 @@
+const { diskBusy } = require("./live")
 /** 相框会话上的取景、图库和固件操作。页面不拼 HTTP。 */
 
 const { formatStatus, formatUsage, frameFileName, identityFromBluetooth, inspectFirmware, isProtectedFrameName, nextFilmName, normalizeFrameName, parseMac } = require("./protocol")
@@ -58,6 +59,9 @@ class FrameSession {
     this.lanAddress = link.kind === "wifi" ? link.host : ""
     this.closed = false
     if (this.link && typeof this.link === "object") {
+      this.link.onStatusHint = () => {
+        if (!this.closed && this.onStatusHint) this.onStatusHint()
+      }
       this.link.onConnectionChange = (connected) => {
         if (this.closed) return
         const nextError = !connected
@@ -184,8 +188,10 @@ class FrameSession {
   recordStatus(status) {
     const previousGeneration = this.lastStatus ? Number(this.lastStatus.storage_generation) : NaN
     const nextGeneration = Number(status && status.storage_generation)
-    if (Number.isFinite(previousGeneration) && Number.isFinite(nextGeneration) &&
-        previousGeneration !== nextGeneration) {
+    const changed = this.lastStatus && status && ["gallery_version", "card_id", "usb_revision", "mounted"]
+      .some(key => status[key] != null && status[key] !== this.lastStatus[key])
+    if (changed || (Number.isFinite(previousGeneration) && Number.isFinite(nextGeneration) &&
+        previousGeneration !== nextGeneration)) {
       this.invalidateReads()
     }
     this.lastStatus = status
@@ -198,7 +204,7 @@ class FrameSession {
   /** 读取最新状态；SD 重新挂载导致代次变化时返回 true，并已失效图库缓存。 */
   async checkStorageGeneration(timeout) {
     const before = this.lastStatus ? Number(this.lastStatus.storage_generation) : NaN
-    const status = await this.status(timeout)
+    const status = await this.liveStatus(timeout)
     const after = Number(status && status.storage_generation)
     return Number.isFinite(before) && Number.isFinite(after) && before !== after
   }
@@ -260,6 +266,7 @@ class FrameSession {
 
   close() {
     this.closed = true
+    this.onStatusHint = null
     this.lanSession = null
     this.statusPending = null
     this.wifiWarmState = "idle"
@@ -450,7 +457,12 @@ class FrameSession {
   }
 
   /** GET 读取全局设置，POST 可提交全局规则、单张规则或自定义播放顺序。 */
+  requireStorage() {
+    if (diskBusy(this.lastStatus)) throw new Error("请先在电脑上安全弹出相框磁盘")
+  }
+
   async playlist(rule) {
+    if (rule) this.requireStorage()
     const options = rule ? {
       headers: { "Content-Type": "application/json" },
       body: textBytes(JSON.stringify(rule)),
@@ -465,6 +477,7 @@ class FrameSession {
 
   /** 主动刷新由相框联网完成。202 仅确认排队，稍后通过 playlist 获取状态。 */
   async refreshWeather() {
+    this.requireStorage()
     const response = await this.link.request("POST", "/weather")
     if (response.status !== 202) throw fail(response.status, response.body, "天气更新请求失败")
   }
@@ -575,6 +588,7 @@ class FrameSession {
   }
 
   async thumbnail(source, id, scale = 10, format = "", signal) {
+    this.requireStorage()
     const query = { source, id }
     if (scale !== 10) query.scale = String(scale)
     if (format) query.format = format
@@ -605,11 +619,14 @@ class FrameSession {
   }
 
   async display(source, id) {
+    this.requireStorage()
     const response = await this.link.request("POST", "/frame/display", { query: { source, id } })
     if (response.status !== 202) throw fail(response.status, response.body, "相框没有安排这张图片")
+    if (this.onStatusHint) this.onStatusHint()
   }
 
   async remove(source, id) {
+    this.requireStorage()
     const response = await this.link.request("DELETE", "/frame", { query: { source, id } })
     if (response.status === 405) throw new Error("相框固件暂不支持删除图片，请更新固件")
     if (response.status !== 204) throw fail(response.status, response.body, "没有删除这张图片")
@@ -619,6 +636,7 @@ class FrameSession {
 
   /** 重命名 SD 根目录画面，服务端迁移顺序与单张规则，客户端只更新当前列表。 */
   async renameFrame(source, id, name) {
+    this.requireStorage()
     if (source !== "sd") throw new Error("当前画面不支持重命名")
     if (isProtectedFrameName(id)) throw new Error("天气和小组件不能重命名")
     const nextName = normalizeFrameName(name)
@@ -643,6 +661,7 @@ class FrameSession {
 
   /** 通过蓝牙恢复出厂：删除普通照片并恢复设置默认，保留组件、校准与身份。 */
   async factoryReset() {
+    this.requireStorage()
     if (this.link.kind !== "bluetooth") throw new Error("恢复出厂只能通过蓝牙执行")
     const response = await this.link.request("POST", "/factory-reset", {
       headers: { "Content-Type": "application/json", "X-Lumen-BLE": "1" },
@@ -660,6 +679,7 @@ class FrameSession {
   }
 
   async withTransferChannel(action) {
+    this.requireStorage()
     const channel = await this.transport()
     const viaWifi = this.link.kind === "bluetooth" && channel.link.kind === "wifi"
     if (viaWifi) {
@@ -820,6 +840,7 @@ class FrameSession {
    * @param {(message: string) => void} progress
    */
   async upgrade(image, progress) {
+    this.requireStorage()
     progress("正在选择传输通道…")
     const channel = await this.transport()
     return channel.sendFirmware(image, progress)

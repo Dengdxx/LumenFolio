@@ -1,3 +1,4 @@
+const live = require("../../frame/live")
 const { durationLabel, chooseDuration } = require("../../frame/duration")
 const { forgetDeviceThumbs } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
@@ -52,6 +53,7 @@ Page({
   },
 
   onShow() {
+    live.observe(this, workspace)
     const session = workspace.current()
     this.pageSession = session
     this.setData({ currentVersion: session && session.lastStatus ? session.lastStatus.version || "" : "" })
@@ -132,12 +134,14 @@ Page({
   },
 
   onUnload() {
+    live.detach(this)
     clearTimeout(this.usbTimer)
     this.wifiToken = (this.wifiToken || 0) + 1
     if (this.unsubscribe) this.unsubscribe()
   },
 
   onHide() {
+    live.detach(this)
     clearTimeout(this.usbTimer)
     this.pageSession = null
     this.playlistTicket = (this.playlistTicket || 0) + 1
@@ -173,12 +177,41 @@ Page({
     wx.switchTab({ url: "/pages/connect/index" })
   },
 
+  onFrameStatus(session, status, wasLocked) {
+    if (session && wasLocked && !this.data.diskBusy && session === this.pageSession) this.syncPlaylist()
+    if (!status) {
+      this.setData({ deviceInfo: [] })
+      return
+    }
+    const deviceInfo = [
+      ["设备", status.project || "LumenFolio"],
+      ["固件版本", status.version || "未知"],
+      ["屏幕", "1200 × 1600 · 六色电子纸"],
+      ["连接", session.link.kind === "bluetooth" ? "蓝牙" : "Wi-Fi"],
+      ["相框时间", status.rtc ? new Date(status.rtc * 1000).toLocaleString() : "等待校时"],
+      ["供电", status.charge === "charging" ? "充电中" : status.charge === "full" ? "已充满" : "电池供电"],
+      ["存储", this.data.diskBusy ? "电脑占用" : status.mounted === false ? "未挂载" : status.mounted ? "已挂载" : "未知"],
+    ]
+    this.setData({ deviceInfo })
+  },
+
+  copyDiagnostics() {
+    const status = workspace.current()?.lastStatus
+    if (!status) return
+    // 仅复制诊断白名单，避免带出照片名、设备标识、地址和凭据。
+    const keys = ["version", "reset_reason", "display_state", "display_result", "power_mode",
+      "battery_mv", "battery_percent", "charge", "mounted", "storage_generation", "usb_state", "usb_error", "last_error"]
+    const lines = keys.filter(key => status[key] != null).map(key => key + "=" + status[key])
+    wx.setClipboardData({ data: ["LumenFolio", ...lines].join("\n") })
+  },
+
   toggleSection(event) {
     const section = event.currentTarget.dataset.section
     const next = this.data.openSection === section ? "" : section
     this.setData({ openSection: next })
     clearTimeout(this.usbTimer)
     if (next === "usb" && this.pageSession) this.loadWifi()
+    if (next === "info" && this.pageSession) this.pageSession.liveStatus().catch(() => {})
     if (next === "ota" && this.pageSession) this.loadCloud()
   },
 
@@ -219,7 +252,7 @@ Page({
 
   async syncPlaylist(rule) {
     const session = workspace.current()
-    if (!session) return
+    if (!session || this.data.diskBusy) return
     const ticket = this.playlistTicket = (this.playlistTicket || 0) + 1
     this.setData({ playlistBusy: true, playlistError: "" })
     try {
@@ -243,7 +276,7 @@ Page({
   },
 
   chooseDefault() {
-    if (!this.data.playlistBusy) chooseDuration(false, (minutes) => {
+    if (!this.data.diskBusy && !this.data.playlistBusy) chooseDuration(false, (minutes) => {
       this.syncPlaylist({ enabled: this.data.playlist.enabled, minutes })
     })
   },
