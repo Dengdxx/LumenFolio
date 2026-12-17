@@ -47,8 +47,12 @@ function wrapText(ctx, text, maxWidth, fontSize) {
 }
 
 /** 保留用户换行，按实际绘制粗体测宽，超出一页时阻止上传，避免悄悄截断。 */
+function memoRows(ctx, body) {
+  return body ? wrapText(ctx, body, 952, 52) : []
+}
+
 function lines(ctx, body) {
-  const rows = wrapText(ctx, body, 952, 52)
+  const rows = memoRows(ctx, body)
   if (rows.length > 12) throw new Error("正文超过一页，请缩短到 12 行以内")
   return rows
 }
@@ -117,7 +121,7 @@ function calendar(ctx, day) {
 }
 
 function headerText(title, past) {
-  return past ? `距${title}已经` : `距${title}还有`
+  return past ? `${title}已过` : `距${title}还有`
 }
 
 function headerFontSize(text) {
@@ -131,11 +135,14 @@ function countdown(ctx, target, today, wish = "", title = "") {
   const header = headerText(title, delta < 0)
   label(ctx, header, 600, 186, headerFontSize(header))
 
-  rect(ctx, 318, 296, 580, 72, GOLD)
-  rect(ctx, 310, 288, 580, 72, INK)
-  rect(ctx, 314, 292, 572, 64, PAPER)
+  // 无祝福时把日期移到底栏，给上下留白配平。数字坐标与固件跨日重绘共用。
+  const text = String(wish || "").trim()
+  const dateY = text ? 324 : 1320
+  rect(ctx, 318, dateY - 28, 580, 72, GOLD)
+  rect(ctx, 310, dateY - 36, 580, 72, INK)
+  rect(ctx, 314, dateY - 32, 572, 64, PAPER)
   const date = new Date(target * DAY).toISOString().slice(0, 10).replace(/-/g, "  /  ")
-  label(ctx, date, 600, 324, 44, INK)
+  label(ctx, date, 600, dateY, 44, INK)
 
   rect(ctx, 114, 438, 1000, 670, INK)
   rect(ctx, 100, 424, 1000, 670, INK)
@@ -149,30 +156,15 @@ function countdown(ctx, target, today, wish = "", title = "") {
   label(ctx, "天", 600, 1018, 68, INK)
   rect(ctx, 700, 1015, 90, 6, GOLD)
 
-  rect(ctx, 56, 1170, 1088, 4, INK)
-  const text = String(wish || "").trim()
   if (text) {
-    let wishSize = 44
-    let wishRows = wrapText(ctx, text, 960, wishSize)
-    if (wishRows.length > 2) {
-      wishSize = 34
-      wishRows = wrapText(ctx, text, 960, wishSize)
-    }
-    if (wishRows.length > 3) {
-      wishSize = 28
-      wishRows = wrapText(ctx, text, 960, wishSize)
-    }
-    const maxRows = 4
-    if (wishRows.length > maxRows) {
-      wishSize = Math.max(20, Math.floor(wishSize * 0.8))
-      wishRows = wrapText(ctx, text, 960, wishSize).slice(0, maxRows)
-    }
+    rect(ctx, 56, 1170, 1088, 4, INK)
+    const wishSize = 44
+    const wishRows = wrapText(ctx, text, 960, wishSize)
+    if (wishRows.length > 4) throw new Error("祝福语超过 4 行，请缩短文字")
     const step = Math.round(wishSize * 1.45)
     const startY = 1358 - ((wishRows.length - 1) * step) / 2
     rect(ctx, 520, Math.min(1245, startY - wishSize / 2 - 44), 160, 8, GOLD)
     wishRows.forEach((row, i) => label(ctx, row, 600, startY + i * step, wishSize, INK))
-  } else {
-    rect(ctx, 520, 1345, 160, 8, GOLD)
   }
   rect(ctx, 56, 1528, 1088, 6, INK)
   rect(ctx, 56, 1528, 180, 10, GOLD)
@@ -187,13 +179,15 @@ function paint(ctx, model, today = localDay()) {
     const note = String(model.body || "").trim()
     const monthQuote = almanac.MONTHLY_QUOTES[new Date(today * DAY).getUTCMonth()] || ""
     const footerNote = note || monthQuote
+    if (note && wrapText(ctx, note, 1000, 36).length > 1) {
+      throw new Error("月历寄语过长，请缩短到一行")
+    }
     if (info.valid) {
       label(ctx, info.summary, 600, 1404, 30, INK)
       rect(ctx, 56, 1446, 1088, 2, INK)
       rect(ctx, 56, 1446, 8, 90, BLUE)
       if (footerNote) {
-        const noteSize = Math.min(36, Math.floor(1000 / Array.from(footerNote).length))
-        label(ctx, footerNote, 600, 1492, noteSize, BLUE)
+        label(ctx, footerNote, 600, 1492, 36, BLUE)
       }
       rect(ctx, 56, 1540, 1088, 4, INK)
     } else if (footerNote) {
@@ -347,4 +341,4 @@ function encode(model, today = localDay()) {
   return data.buffer
 }
 
-module.exports = { localDay, paint, encode }
+module.exports = { localDay, paint, encode, memoRows }

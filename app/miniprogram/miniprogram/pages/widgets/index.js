@@ -10,7 +10,7 @@ const types = [
   { kind: "weather", name: "天气", hint: "实时天气与预报", tone: "tone-blue", icon: "icon-weather" },
   { kind: "calendar", name: "日历", hint: "每月自动翻页", tone: "tone-mint", icon: "icon-calendar" },
   { kind: "memo", name: "备忘录", hint: "记录日常与计划", tone: "tone-yellow", icon: "icon-note" },
-  { kind: "countdown", name: "纪念日", hint: "正数已过 · 倒数未来", tone: "tone-coral", icon: "icon-countdown" },
+  { kind: "countdown", name: "纪念日", hint: "记录过去，倒数未来", tone: "tone-coral", icon: "icon-countdown" },
 ]
 
 function weatherItem(playlist) {
@@ -36,7 +36,7 @@ function describeDate(dateText) {
   const target = Math.floor(Date.parse(`${dateText}T00:00:00Z`) / 86400000)
   if (!Number.isFinite(target)) return ""
   const delta = target - widget.localDay()
-  if (delta < 0) return `已经 ${Math.abs(delta)} 天`
+  if (delta < 0) return `已过 ${Math.abs(delta)} 天`
   if (delta === 0) return "就是今天 · 0 天"
   return `还有 ${delta} 天`
 }
@@ -44,6 +44,7 @@ function describeDate(dateText) {
 /** 设备编辑数据随会话销毁，避免旧画面被提交到另一台相框。 */
 function initialData() {
   return {
+    previewError: "", memoLines: 0, previewReady: false,
     types, heading: "组件", kind: "", items: [], busy: false, connected: false,
     title: "", body: "", date: "", dateRelation: "", editing: "", editingRule: null, error: "", progress: "",
     playlist: null, playlistBusy: false, playlistError: "", weatherBusy: false,
@@ -70,6 +71,7 @@ Page({
 
   bindSession(session) {
     if (this.owner && this.owner !== session) {
+      this.buffer = null
       this.cancelPending()
       removeFile(this.weatherThumbPath)
       this.weatherThumbPath = ""
@@ -79,6 +81,7 @@ Page({
     if (this.pageHidden) return
     this.pageSession = session
     this.setData({ connected: !!session })
+    if (this.data.kind && this.data.kind !== "weather") this.preview()
     if (!session) return
     if (this.data.kind === "weather") this.syncPlaylist()
     else if (!this.data.kind) this.loadItems()
@@ -87,6 +90,7 @@ Page({
   onHide() {
     this.pageHidden = true
     this.cancelPending()
+    this.buffer = null
   },
 
   cancelPending() {
@@ -108,6 +112,14 @@ Page({
     this.onHide()
     removeFile(this.weatherThumbPath)
     this.weatherThumbPath = ""
+  },
+
+  weatherHelp() {
+    wx.showModal({
+      title: "启用天气服务",
+      content: "请先让相框连接可上网的 2.4 GHz Wi-Fi。若缺少凭据，请联系设备提供者，或在电脑上通过 USB 写入和风天气项目凭据。配置后重新连接相框，选择城市并开启天气。",
+      showCancel: false,
+    })
   },
 
   goConnect() { wx.switchTab({ url: "/pages/connect/index" }) },
@@ -166,6 +178,8 @@ Page({
     this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
     this.locationTicket = (this.locationTicket || 0) + 1
     this.citySearchTicket = (this.citySearchTicket || 0) + 1
+    clearTimeout(this.paintTimer)
+    this.buffer = null
     this.setData({
       kind: "",
       heading: "组件",
@@ -203,6 +217,7 @@ Page({
     this.locationTicket = (this.locationTicket || 0) + 1
     this.citySearchTicket = (this.citySearchTicket || 0) + 1
     this.setData({
+      previewError: "", memoLines: 0, previewReady: false,
       kind, heading: type.name, title: item ? item.title : (kind === "calendar" ? "月历" : type.name), body: item ? item.body : "",
       editing: item ? item.id : "", editingRule: item && item.rule ? item.rule : null, error: "", progress: "",
       date, dateRelation: kind === "countdown" ? describeDate(date) : "",
@@ -219,7 +234,7 @@ Page({
 
   change(event) {
     const { key } = event.currentTarget.dataset
-    const next = { [key]: event.detail.value, progress: "", error: "" }
+    const next = { [key]: event.detail.value, previewReady: false, progress: "", error: "" }
     if (key === "date" && this.data.kind === "countdown") {
       next.dateRelation = describeDate(event.detail.value)
     }
@@ -242,17 +257,46 @@ Page({
       : { kind, title: safeTitle, body, target: kind === "countdown" ? target : 0 }
   },
 
+  /** 先在离屏画布验证排版，输入超限时保留上次有效预览。 */
   preview() {
+    const kind = this.data.kind
     this.createSelectorQuery().select("#sheet").fields({ node: true }).exec((result) => {
       const canvas = result[0] && result[0].node
-      if (!canvas) return
-      canvas.width = 1200
-      canvas.height = 1600
+      if (!canvas || this.data.kind !== kind || this.pageHidden) return
+      const model = this.model()
+      let memoLines = 0
       try {
-        widget.paint(canvas.getContext("2d"), this.model())
+        if (!this.buffer) this.buffer = wx.createOffscreenCanvas({ type: "2d", width: 1200, height: 1600 })
+        const ctx = this.buffer.getContext("2d")
+        if (kind === "memo") memoLines = widget.memoRows(ctx, model.body).length
+        widget.paint(ctx, model)
+        canvas.width = 1200
+        canvas.height = 1600
+        canvas.getContext("2d").drawImage(this.buffer, 0, 0)
+        this.setData({ memoLines, previewReady: true, previewError: "" })
       } catch (error) {
-        this.setData({ error: userMessage(error, "组件预览生成失败，请重试。") })
+        this.setData({ memoLines, previewReady: false, previewError: error.message || "请检查组件内容" })
       }
+    })
+  },
+
+  enlarge() {
+    const show = (url) => wx.previewImage({ urls: [url], fail: () => wx.showToast({ title: "暂时无法放大预览", icon: "none" }) })
+    if (this.data.kind === "weather") {
+      if (this.data.weatherPreview) show(this.data.weatherPreview)
+      return
+    }
+    if (!this.data.previewReady) return
+    const owner = this.owner
+    this.createSelectorQuery().select("#sheet").fields({ node: true }).exec(([result]) => {
+      if (!result || !result.node || owner !== this.owner || this.pageHidden) return
+      wx.canvasToTempFilePath({
+        canvas: result.node, destWidth: 1200, destHeight: 1600,
+        success: ({ tempFilePath }) => {
+          if (owner === this.owner && !this.pageHidden) show(tempFilePath)
+        },
+        fail: () => wx.showToast({ title: "预览生成失败，请重试", icon: "none" }),
+      })
     })
   },
 
@@ -261,22 +305,24 @@ Page({
     if (!session || session !== workspace.current() || this.data.busy) return
     const model = this.model()
     const id = this.data.editing || (model.kind === "calendar" ? "LF-calendar.bin" : `LF-${model.kind}-${Date.now()}.bin`)
+    this.buffer = null
     this.setData({ busy: true, progress: "正在生成六色画面…", error: "" })
     try {
       await new Promise((resolve) => wx.nextTick(resolve))
       if (session !== this.pageSession) return
       const frame = widget.encode(model)
-      this.setData({ editing: id, progress: "准备传输…" })
+      this.setData({ progress: "准备传输…" })
       const result = await session.saveWidget(frame, id, (sent, total) => {
         if (session !== workspace.current() || session !== this.pageSession) return
         this.setData({ progress: sent >= total ? "等待相框上屏…" : `正在传输 ${Math.floor(sent * 100 / total)}%` })
       })
       if (session !== workspace.current() || session !== this.pageSession) return
       if (result && result.queued === false) {
-        this.setData({ editingRule: null, progress: "组件已保存，未安排上屏。" })
+        this.setData({ editing: id, editingRule: null, progress: "组件已保存，未安排上屏。" })
         return
       }
       this.setData({
+        editing: id,
         editingRule: this.data.editingRule || { id, enabled: true, minutes: 0, label: durationLabel(0) },
         progress: "已更新相框，可在图库调整顺序与停留时间。",
       })

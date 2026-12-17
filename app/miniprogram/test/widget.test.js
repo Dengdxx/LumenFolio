@@ -57,7 +57,7 @@ const widget = require("../miniprogram/frame/widget")
   assert.equal(ctx.texts.some((t) => t.text === almanac.MONTHLY_QUOTES[11]), true)
 }
 
-// 2. 纪念日：双向计时，第一行显示“距xxx已经/还有”，支持自定义祝福语。
+// 2. 纪念日：双向计时，第一行显示“xxx已过或距xxx还有”，支持自定义祝福语。
 {
   const day = Date.parse("2026-12-13T00:00:00Z") / 86400000
   const futureCtx = mockCtx()
@@ -68,7 +68,7 @@ const widget = require("../miniprogram/frame/widget")
 
   const pastCtx = mockCtx()
   widget.paint(pastCtx, { kind: "countdown", title: "相恋", body: "", target: day - 365 }, day)
-  assert.equal(pastCtx.texts.some((t) => t.text === "距相恋已经"), true)
+  assert.equal(pastCtx.texts.some((t) => t.text === "相恋已过"), true)
   assert.equal(pastCtx.texts.some((t) => t.text === "365"), true)
   assert.equal(pastCtx.texts.some((t) => t.text.includes("+")), false)
 
@@ -90,4 +90,7 @@ const widget = require("../miniprogram/frame/widget")
   assert.equal(row.y, 408)
 }
 
+// 超长寄语不能缩成小字或静默截断。
+assert.throws(() => widget.paint(mockCtx(), { kind: "calendar", title: "月历", body: "好".repeat(80) }), /寄语过长/)
+assert.throws(() => widget.paint(mockCtx(), { kind: "countdown", target: 20800, title: "新年", body: "好".repeat(150) }), /祝福语超过/)
 console.log("widget ok")
