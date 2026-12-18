@@ -1,6 +1,7 @@
 #include "app.h"
 #include "request_auth.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cinttypes>
 #include <cstdio>
@@ -30,6 +31,8 @@
 namespace {
 
 enum class frame_source { invalid, sd };
+
+void escape_json(char *out, const char *value);
 
 // 仅同步 HTTP 处理函数访问，异步缩略图任务使用独立缓冲。
 struct BrowseBuffers {
@@ -655,23 +658,41 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = 
 
     if (multipart) drain_request(request, request->content_len - prefix_bytes - frame_bytes - extra_drained);
 
+    app_gallery_changed();
     const bool component = widget || widget_filename_kind(sd_name) != WidgetKind::none;
     if (component) {
         const esp_err_t register_err = playlist_register_widget(sd_name);
         if (register_err != ESP_OK) {
             ESP_LOGE("frame-rx", "组件已保存但登记失败：%s（%s）", sd_name,
                      esp_err_to_name(register_err));
-            return send_text(request, "500 Internal Server Error",
-                             "组件已保存，但轮播登记失败，请重试\n");
+            char escaped[BOARD_SD_FRAME_NAME_BYTES * 6] = {};
+            escape_json(escaped, sd_name);
+            char body[sizeof(escaped) + 160];
+            snprintf(body, sizeof(body),
+                     "{\"saved\":true,\"registered\":false,\"id\":\"%s\","
+                     "\"message\":\"组件已保存，但轮播登记失败，请重试\"}",
+                     escaped);
+            httpd_resp_set_status(request, "500 Internal Server Error");
+            httpd_resp_set_type(request, "application/json");
+            return httpd_resp_sendstr(request, body);
         }
     }
-    app_gallery_changed();
     const bool visible = playlist_frame_visible(sd_name);
     const uint32_t id = visible ? app_post_transfer_display(display_cmd::pick_sd, sd_name) : 0;
-    char body[224];
+    char body[512];
     board_sd_card_id card{};
     board_sd_frame_revision file{};
-    if (!component && visible && board_sd_frame_metadata(sd_name, card, file)) {
+    if (component) {
+        FrameState state = {};
+        playlist_frame_state(sd_name, state);
+        const auto rule = playlist_rule(sd_name);
+        snprintf(body, sizeof(body),
+                 "{\"id\":%" PRIu32 ",\"queued\":%s,\"registered\":%s,\"enabled\":%s,"
+                 "\"minutes\":%d,\"carousel\":%s}",
+                 id, visible ? "true" : "false", state.registered ? "true" : "false",
+                 state.enabled ? "true" : "false", rule.minutes,
+                 state.carousel ? "true" : "false");
+    } else if (visible && board_sd_frame_metadata(sd_name, card, file)) {
         char revision[64];
         format_revision(revision, card.mfg_id, card.serial, file);
         snprintf(body, sizeof(body), "{\"id\":%" PRIu32 ",\"queued\":true,\"revision\":\"%s\","
@@ -697,8 +718,8 @@ esp_err_t handle_widget(httpd_req_t *request)
     }
     const FrameTransfer transfer;
     if (app_storage_maintenance_active()) return send_maintenance_busy(request);
-    if (!playlist_frame_visible(id)) {
-        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "组件不存在或未启用");
+    if (!playlist_widget_readable(id)) {
+        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "组件不存在或仍是空模板");
     }
     auto *data = static_cast<uint8_t *>(heap_caps_malloc(kWidgetLimit + 1, MALLOC_CAP_SPIRAM));
     if (!data) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
@@ -710,6 +731,217 @@ esp_err_t handle_widget(httpd_req_t *request)
                                  : httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "组件不存在");
     free(data);
     return err;
+}
+
+bool widget_kind_from_frame(const char *name, WidgetKind &kind)
+{
+    kind = widget_filename_kind(name);
+    if (kind != WidgetKind::none) return true;
+    auto *tail = static_cast<uint8_t *>(heap_caps_malloc(kWidgetLimit + 1, MALLOC_CAP_SPIRAM));
+    if (!tail) return false;
+    const size_t size = board_sd_widget(name, tail);
+    WidgetPayloadInfo info = {};
+    const bool valid = size && widget_payload_inspect(tail, size, &info);
+    heap_caps_free(tail);
+    if (!valid) return false;
+    kind = info.kind;
+    return kind != WidgetKind::none;
+}
+
+/** @brief GET /widgets 列出组件存在、用户内容、登记与轮播四种状态。 */
+esp_err_t handle_widget_list(httpd_req_t *request)
+{
+    const FrameTransfer transfer;
+    if (app_storage_maintenance_active()) return send_maintenance_busy(request);
+    const bool available = board_sd_mounted();
+    constexpr size_t kListBufCap = 65536;
+    constexpr size_t kEscapedBytes = (BOARD_SD_FRAME_NAME_BYTES - 1) * 6 + 1;
+    auto *buf = static_cast<char *>(heap_caps_malloc(kListBufCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!buf) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
+    int written = snprintf(buf, kListBufCap, "{\"available\":%s,\"widgets\":[",
+                           available ? "true" : "false");
+    if (written < 0 || static_cast<size_t>(written) >= kListBufCap) {
+        heap_caps_free(buf);
+        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "组件列表过长");
+    }
+    size_t used = static_cast<size_t>(written);
+    if (available) {
+        const int capacity = board_sd_frame_count() + 1;
+        auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
+            heap_caps_calloc(capacity, BOARD_SD_FRAME_NAME_BYTES,
+                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!names) {
+            heap_caps_free(buf);
+            return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
+        }
+        const int count = board_sd_scan_frames(names, nullptr, capacity, nullptr, nullptr, false);
+        if (count < 0) {
+            heap_caps_free(names);
+            heap_caps_free(buf);
+            return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "无法读取组件目录");
+        }
+        bool first = true;
+        auto append_widget = [&](const char *name, bool weather, WidgetKind kind,
+                                 const FrameState &state, const char *revision) -> bool {
+            const auto rule = playlist_rule(name);
+            char escaped[kEscapedBytes] = {};
+            escape_json(escaped, name);
+            written = snprintf(buf + used, kListBufCap - used,
+                               "%s{\"id\":\"%s\",\"name\":\"%s\",\"kind\":\"%s\","
+                               "\"exists\":%s,\"has_user_content\":%s,\"registered\":%s,"
+                               "\"enabled\":%s,\"carousel\":%s,\"minutes\":%d,\"revision\":\"%s\"}",
+                               first ? "" : ",", escaped, escaped,
+                               weather ? "weather" : widget_kind_name(kind),
+                               state.exists ? "true" : "false",
+                               state.has_user_content ? "true" : "false",
+                               state.registered ? "true" : "false",
+                               state.enabled ? "true" : "false",
+                               state.carousel ? "true" : "false", rule.minutes, revision);
+            if (written < 0 || static_cast<size_t>(written) >= kListBufCap - used) return false;
+            used += static_cast<size_t>(written);
+            first = false;
+            return true;
+        };
+        for (int index = 0; index < count; ++index) {
+            const char *name = names[index];
+            const bool weather = lumenfolio::storage::same_name(name, kWeatherFile);
+            WidgetKind kind = WidgetKind::none;
+            if (!weather && !widget_kind_from_frame(name, kind)) continue;
+            if (!weather && kind == WidgetKind::none) continue;
+            FrameState state = {};
+            if (!playlist_frame_state(name, state) || !state.exists) continue;
+            board_sd_card_id card = {};
+            board_sd_frame_revision file = {};
+            char revision[64] = {};
+            if (board_sd_frame_metadata(name, card, file)) {
+                format_revision(revision, card.mfg_id, card.serial, file);
+            }
+            if (!append_widget(name, weather, kind, state, revision)) {
+                heap_caps_free(names);
+                heap_caps_free(buf);
+                return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "组件列表过长");
+            }
+        }
+
+        const int registered_capacity = std::max(capacity, 256);
+        auto *registered = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
+            heap_caps_calloc(registered_capacity, BOARD_SD_FRAME_NAME_BYTES,
+                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (registered) {
+            const int registered_count =
+                playlist_registered_widgets(registered, registered_capacity);
+            for (int index = 0; index < registered_count; ++index) {
+                const char *name = registered[index];
+                bool seen = false;
+                for (int scan = 0; scan < count; ++scan) {
+                    if (lumenfolio::storage::same_name(names[scan], name)) {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (seen) continue;
+                const bool weather = lumenfolio::storage::same_name(name, kWeatherFile);
+                const WidgetKind kind = widget_filename_kind(name);
+                if (!weather && kind == WidgetKind::none) continue;
+                FrameState state = {};
+                if (!playlist_frame_state(name, state)) continue;
+                if (!append_widget(name, weather, kind, state, "")) {
+                    heap_caps_free(registered);
+                    heap_caps_free(names);
+                    heap_caps_free(buf);
+                    return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "组件列表过长");
+                }
+            }
+            heap_caps_free(registered);
+        }
+        heap_caps_free(names);
+    }
+    written = snprintf(buf + used, kListBufCap - used, "]}");
+    if (written < 0 || static_cast<size_t>(written) >= kListBufCap - used) {
+        heap_caps_free(buf);
+        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "组件列表过长");
+    }
+    used += static_cast<size_t>(written);
+    httpd_resp_set_type(request, "application/json");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    const esp_err_t err = httpd_resp_send(request, buf, static_cast<ssize_t>(used));
+    heap_caps_free(buf);
+    return err;
+}
+
+/** @brief DELETE /widget 移除用户组件并同步清理 playlist 与显示恢复引用。 */
+esp_err_t handle_widget_delete(httpd_req_t *request)
+{
+    encoded_id id;
+    const frame_source source = parse_query(request, &id);
+    if (source == frame_source::invalid || request->content_len != 0) {
+        return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "需要有效的 source 和 id，且请求体须为空");
+    }
+    const FrameTransfer transfer;
+    if (app_storage_maintenance_active()) return send_maintenance_busy(request);
+    if (app_storage_transfer_pending()) {
+        return send_text(request, "409 Conflict", "SD 卡有上传画面正在等待送屏\n");
+    }
+    const esp_err_t err = playlist_remove_widget(id);
+    switch (err) {
+    case ESP_OK:
+        httpd_resp_set_status(request, "204 No Content");
+        return httpd_resp_send(request, nullptr, 0);
+    case ESP_ERR_INVALID_ARG:
+        return send_text(request, "409 Conflict", "系统模板、天气或非组件不能通过组件接口删除\n");
+    case ESP_ERR_NOT_FOUND:
+        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "组件不存在");
+    case ESP_ERR_NOT_ALLOWED:
+        return send_text(request, "409 Conflict", "相框正在重命名或恢复，请稍后重试\n");
+    case ESP_ERR_INVALID_STATE:
+        httpd_resp_set_status(request, "503 Service Unavailable");
+        return httpd_resp_sendstr(request, "SD 卡未挂载\n");
+    default:
+        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "移除组件失败");
+    }
+}
+
+/** @brief POST /widget/register 重试登记已保存但 playlist 写入失败的组件。 */
+esp_err_t handle_widget_register(httpd_req_t *request)
+{
+    encoded_id id;
+    const frame_source source = parse_query(request, &id);
+    if (source == frame_source::invalid || request->content_len != 0) {
+        return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "需要有效的 source 和 id，且请求体须为空");
+    }
+    const FrameTransfer transfer;
+    if (app_storage_maintenance_active()) return send_maintenance_busy(request);
+    if (app_storage_transfer_pending()) {
+        return send_text(request, "409 Conflict", "SD 卡有上传画面正在等待送屏\n");
+    }
+    const esp_err_t err = playlist_register_widget(id);
+    if (err == ESP_OK) {
+        FrameState state = {};
+        playlist_frame_state(id, state);
+        if (!state.registered) {
+            return send_text(request, "409 Conflict", "空模板无需登记，请先保存组件内容\n");
+        }
+        app_gallery_changed();
+        const auto rule = playlist_rule(id);
+        char body[160];
+        snprintf(body, sizeof(body),
+                 "{\"registered\":true,\"enabled\":%s,\"minutes\":%d,\"carousel\":%s}",
+                 state.enabled ? "true" : "false", rule.minutes,
+                 state.carousel ? "true" : "false");
+        httpd_resp_set_type(request, "application/json");
+        return httpd_resp_sendstr(request, body);
+    }
+    switch (err) {
+    case ESP_ERR_INVALID_ARG:
+        return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "组件名称无效");
+    case ESP_ERR_NOT_FOUND:
+        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "组件不存在或仍是空模板");
+    case ESP_ERR_INVALID_STATE:
+        httpd_resp_set_status(request, "503 Service Unavailable");
+        return httpd_resp_sendstr(request, "SD 卡未挂载\n");
+    default:
+        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "组件登记失败");
+    }
 }
 
 /** @brief 仅在系统时间失效时采用手机时间，避免覆盖已同步的网络时钟。 */
@@ -788,10 +1020,17 @@ int format_list_item(char *out, size_t cap, const char *id, const char *name, bo
     char escaped_id[kEscapedBytes], escaped_name[kEscapedBytes];
     escape_json(escaped_id, id);
     escape_json(escaped_name, name);
+    FrameState state = {};
+    playlist_frame_state(id, state);
     const auto rule = playlist_rule(id);
-    return snprintf(out, cap, "%s{\"id\":\"%s\",\"name\":\"%s\",\"revision\":\"%s\",\"enabled\":%s,\"minutes\":%d}",
+    return snprintf(out, cap,
+                    "%s{\"id\":\"%s\",\"name\":\"%s\",\"revision\":\"%s\",\"enabled\":%s,\"minutes\":%d,"
+                    "\"registered\":%s,\"has_user_content\":%s,\"carousel\":%s}",
                     first ? "" : ",", escaped_id, escaped_name, revision ? revision : "",
-                    rule.enabled ? "true" : "false", rule.minutes);
+                    rule.enabled ? "true" : "false", rule.minutes,
+                    state.registered ? "true" : "false",
+                    state.has_user_content ? "true" : "false",
+                    state.carousel ? "true" : "false");
 }
 
 esp_err_t send_list_item(httpd_req_t *request, const char *id, const char *name, bool first, const char *revision = nullptr)
@@ -944,8 +1183,8 @@ esp_err_t handle_frame_download(httpd_req_t *request)
     }
     const FrameTransfer transfer;
     if (app_storage_maintenance_active()) return send_maintenance_busy(request);
-    if (!playlist_frame_visible(id)) {
-        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "画面不存在或未启用");
+    if (!playlist_frame_manageable(id)) {
+        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "画面不存在或仍是空模板");
     }
     size_t frame_bytes;
     esp_err_t err = board_sd_browse_open(id, frame_bytes);
@@ -994,8 +1233,8 @@ void send_thumbnail(const thumbnail_request &job)
     const FrameTransfer transfer;
     const TransferLight transfer_light(job.light);
     const int64_t t0 = esp_timer_get_time();
-    if (!playlist_frame_visible(job.id)) {
-        httpd_resp_send_err(job.http, HTTPD_404_NOT_FOUND, "画面不存在或未启用");
+    if (!playlist_frame_manageable(job.id)) {
+        httpd_resp_send_err(job.http, HTTPD_404_NOT_FOUND, "画面不存在或仍是空模板");
         return;
     }
 
@@ -1152,8 +1391,8 @@ esp_err_t handle_frame_thumbnail(httpd_req_t *request)
     strcpy(job.id, id);
     const FrameTransfer transfer;
     if (app_storage_maintenance_active()) return send_maintenance_busy(request);
-    if (!playlist_frame_visible(id)) {
-        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "画面不存在或未启用");
+    if (!playlist_frame_manageable(id)) {
+        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "画面不存在或仍是空模板");
     }
     std::lock_guard lock(s_thumb_lock);
     if (!start_thumbnail_task()) {
@@ -1184,8 +1423,8 @@ esp_err_t handle_frame_display(httpd_req_t *request)
     }
     const FrameTransfer transfer;
     if (app_storage_maintenance_active()) return send_maintenance_busy(request);
-    if (!playlist_frame_visible(id)) {
-        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "画面不存在或未启用");
+    if (!playlist_frame_manageable(id)) {
+        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "画面不存在或仍是空模板");
     }
     size_t bytes;
     const esp_err_t err = board_sd_browse_open(id, bytes);
@@ -1376,8 +1615,11 @@ esp_err_t app_register_frame_browse()
         s_browse = new (buffer) BrowseBuffers{};
     }
     static const httpd_uri_t routes[] = {
+        {.uri = "/widgets", .method = HTTP_GET, .handler = handle_widget_list, .user_ctx = nullptr},
         {.uri = "/widget", .method = HTTP_GET, .handler = handle_widget, .user_ctx = nullptr},
         {.uri = "/widget", .method = HTTP_POST, .handler = handle_widget, .user_ctx = nullptr},
+        {.uri = "/widget", .method = HTTP_DELETE, .handler = handle_widget_delete, .user_ctx = nullptr},
+        {.uri = "/widget/register", .method = HTTP_POST, .handler = handle_widget_register, .user_ctx = nullptr},
         {.uri = "/clock", .method = HTTP_POST, .handler = handle_clock, .user_ctx = nullptr},
         {.uri = "/frames", .method = HTTP_GET, .handler = handle_frame_list, .user_ctx = nullptr},
         {.uri = "/frames/storage", .method = HTTP_GET, .handler = handle_frame_storage, .user_ctx = nullptr},

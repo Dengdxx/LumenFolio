@@ -752,7 +752,25 @@ class FrameSession {
   async saveWidget(frame, id, progress) {
     return this.withTransferChannel(async (channel) => {
       await channel.syncClock()
-      return channel.sendFrame(frame, "sd", id, progress, true)
+      try {
+        return await channel.sendFrame(frame, "sd", id, progress, true)
+      } catch (error) {
+        if (error && error.saved === true && error.registered === false &&
+            typeof channel.registerWidget === "function") {
+          try {
+            await channel.registerWidget(id)
+            return { queued: false, saved: true, registered: true, id }
+          } catch (registerError) {
+            const wrapped = new Error(error.message || "组件已保存，但轮播登记失败，请重试")
+            wrapped.saved = true
+            wrapped.registered = false
+            wrapped.id = id
+            wrapped.status = registerError.status
+            throw wrapped
+          }
+        }
+        throw error
+      }
     })
   }
 
@@ -760,6 +778,34 @@ class FrameSession {
     const response = await this.link.request("GET", "/widget", { query: { source: "sd", id } })
     if (response.status !== 200) throw fail(response.status, response.body, "组件读取失败")
     return json(response.body)
+  }
+
+  async widgets() {
+    const response = await this.link.request("GET", "/widgets")
+    if (response.status !== 200) throw fail(response.status, response.body, "组件列表读取失败")
+    const result = json(response.body)
+    return result && Array.isArray(result.widgets) ? result : { available: false, widgets: [] }
+  }
+
+  async registerWidget(id) {
+    this.invalidateReads()
+    try {
+      const response = await this.link.request("POST", "/widget/register", { query: { source: "sd", id } })
+      if (response.status !== 200) throw fail(response.status, response.body, "组件登记失败")
+      return json(response.body)
+    } finally {
+      this.invalidateReads()
+    }
+  }
+
+  async removeWidget(id) {
+    this.invalidateReads()
+    try {
+      const response = await this.link.request("DELETE", "/widget", { query: { source: "sd", id } })
+      if (response.status !== 204) throw fail(response.status, response.body, "没有移除组件")
+    } finally {
+      this.invalidateReads()
+    }
   }
 
   async syncClock() {
@@ -818,10 +864,27 @@ class FrameSession {
         signal: options.signal,
       })
     }
-    if (response.status !== 202) throw fail(response.status, response.body, "相框没有接收这张图片")
+    if (response.status !== 202) {
+      if (widget && response.status === 500) {
+        const text = decodeText(response.body)
+        let receipt = null
+        try { receipt = JSON.parse(text) } catch {}
+        if (receipt && receipt.saved === true && receipt.registered === false) {
+          const error = new Error(receipt.message || "组件已保存，但轮播登记失败，请重试")
+          error.status = 500
+          error.saved = true
+          error.registered = false
+          error.id = receipt.id || name
+          throw error
+        }
+      }
+      throw fail(response.status, response.body, "相框没有接收这张图片")
+    }
     if (signal && signal.accepted) signal.accepted()
     const receipt = json(response.body)
-    if (widget && receipt.queued === false && receipt.id === 0) return { queued: false }
+    if (widget && receipt.queued === false) {
+      return receipt.registered === undefined ? { queued: false } : receipt
+    }
     if (!receipt.id) throw new Error("相框已接收画面，但没有返回写屏回执")
     const result = await this.waitTransfer(receipt.id)
     if (!widget && source === "sd" && receipt.revision) {
@@ -833,7 +896,7 @@ class FrameSession {
         console.warn("[thumb] 上传预览缓存失败", error.message)
       }
     }
-    return result
+    return widget ? { ...result, ...receipt } : result
   }
 
   async waitTransfer(id) {

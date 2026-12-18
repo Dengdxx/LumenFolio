@@ -1923,6 +1923,23 @@ esp_err_t app_rename_frame_reference(const char *old_name, const char *new_name,
     return ESP_OK;
 }
 
+esp_err_t app_clear_frame_reference(const char *name, bool &changed)
+{
+    changed = false;
+    if (name == nullptr || strlen(name) >= BOARD_SD_FRAME_NAME_BYTES) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_nvs_ready) return ESP_OK;
+    std::lock_guard lock(s_frame_mutex);
+    const esp_err_t err = lumenfolio::storage::clear_power_frame_reference(name, changed);
+    if (err != ESP_OK) return err;
+    if (s_last_frame.card == board_sd_serial() &&
+        lumenfolio::storage::same_name(s_last_frame.name, name)) {
+        memset(s_last_frame.name, 0, sizeof(s_last_frame.name));
+    }
+    return ESP_OK;
+}
+
 bool app_factory_reset_begin(bool &preserve_power_screen)
 {
     preserve_power_screen = false;

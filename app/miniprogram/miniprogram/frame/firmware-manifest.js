@@ -1,14 +1,15 @@
 module.exports = {
   "version": "0.3.1",
-  "build": 3002,
+  "build": 3003,
   "hardware": "Board1",
   "notes": [
-    "图库统一迁移到 image/，系统组件统一迁移到 LumenFolio/",
-    "恢复出厂后每类组件只保留一个规范空白模板",
-    "挂载时自动清理旧版重复空白模板，并把用户组件迁入 image/"
+    "新增 GET /widgets 与 DELETE /widget，区分组件存在、内容、登记与轮播状态",
+    "关闭轮播后仍可发现和编辑组件，新建组件重试复用同一 ID",
+    "组件写入、备份、替换和配置更新支持断电恢复，空模板自动隐藏",
+    "旧目录迁移冲突时保留文件并改用唯一名称，已登记但缺失的组件可清理"
   ],
   "project": "LumenFolio",
-  "imageId": "852c11f09da8f5759718651aae6f2e4444bb16a3a047346a674b5bd6b9d7de7b",
-  "size": 2069664,
-  "sha256": "7b03ea87ec92edcb53727d378a57af55d8d9d4fa8c938b2085f2458d2c26cb05"
+  "imageId": "ce1faff3c2ddc44ebbb7dc68741aed574b2c1c393956129a413afb2295ef37ea",
+  "size": 2076464,
+  "sha256": "8a4058c16583cdfe9bc536104c05ca7542b3cbcf3d4aa81a3e4e1033b1045dce"
 }

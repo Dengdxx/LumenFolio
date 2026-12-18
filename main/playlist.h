@@ -18,6 +18,15 @@ struct PhotoRule {
     int minutes;
 };
 
+/** @brief 单个画面在存储、配置与轮播中的四种独立状态。 */
+struct FrameState {
+    bool exists;
+    bool has_user_content;
+    bool registered;
+    bool enabled;
+    bool carousel;
+};
+
 /**
  * @brief 挂卡后加载设置。自动任务沿用深睡前的剩余时间。
  * @param load_saved 恢复出厂尚未完成时传 false，只用内存默认值，禁止加载旧 playlist.json。
@@ -37,7 +46,7 @@ bool playlist_replacement(int start, const char *skip, char *name, size_t size);
 void playlist_current(char *name, size_t size);
 /** @brief 清除 RTC 中的恢复游标与计时，不修改 SD 上的 playlist.json 或内存配置。 */
 void playlist_reset_restore_state();
-/** @brief 按自定义顺序查询图库可见帧数量；未配置组件与停用组件不计入。 */
+/** @brief 按自定义顺序查询图库可管理帧数量；空模板与未登记组件不计入。 */
 int playlist_frame_count();
 /** @brief 按自定义顺序读取第 index 个帧完整路径。 */
 esp_err_t playlist_frame_at(int index, char *path, size_t size);
@@ -49,6 +58,14 @@ esp_err_t playlist_browse_frames(board_sd_frame_names &names, int &count);
 esp_err_t playlist_browse_page(const char *after, int limit, board_sd_frame_page &page);
 /** @brief 文件是否允许进入 /frames、缩略图、显示任务与恢复游标。 */
 bool playlist_frame_visible(const char *name);
+/** @brief 文件是否允许在图库中管理；停用但已登记的组件仍返回 true。 */
+bool playlist_frame_manageable(const char *name);
+/** @brief 读取组件存在、用户内容、登记、启用与轮播状态。 */
+bool playlist_frame_state(const char *name, FrameState &state);
+/** @brief 列出 playlist.json 中已登记的组件名（含文件缺失项），返回数量。 */
+int playlist_registered_widgets(char (*names)[BOARD_SD_FRAME_NAME_BYTES], int max_count);
+/** @brief 组件编辑读取：允许停用或未登记的用户组件，隐藏空模板。 */
+bool playlist_widget_readable(const char *name);
 /** @brief 快照供图库和显示任务查询，文件名遵循 SD 卡排序规则。 */
 PhotoRule playlist_rule(const char *name);
 /** @brief RTC 计时，早期唤醒路径可在挂卡和建立网络前调用。 */
@@ -64,6 +81,8 @@ bool playlist_next(char *name, size_t size);
 void playlist_shown(const char *name, bool success);
 /** @brief 首次保存组件用户数据后登记显式轮播规则；已有规则不被覆盖。 */
 esp_err_t playlist_register_widget(const char *name);
+/** @brief 从配置、显示引用与 SD 卡移除一个用户组件；系统模板和天气受保护。 */
+esp_err_t playlist_remove_widget(const char *name);
 
 /** @brief 根目录帧重命名对轮播设置与显示恢复引用的影响。 */
 struct PlaylistRenameResult {

@@ -206,6 +206,12 @@ esp_err_t board_sd_browse_open(const char *name, size_t &size);
  */
 esp_err_t board_sd_delete_frame(const char *name);
 
+/**
+ * @brief 删除 image/ 中已登记的用户组件文件；系统模板、天气和普通照片仍受保护。
+ * @note 调用方须先同步清理 playlist.json 与显示恢复引用。
+ */
+esp_err_t board_sd_delete_widget_frame(const char *name);
+
 /** @brief 一次普通照片重命名所需的两阶段事务信息。 */
 struct board_sd_rename_info {
     bool changed;

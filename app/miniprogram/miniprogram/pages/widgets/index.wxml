@@ -141,7 +141,7 @@
       <view class="error-banner" wx:if="{{error}}">{{error}}</view>
       <view class="notice-banner" wx:if="{{progress}}">{{progress}}</view>
       <button class="primary" wx:if="{{connected}}" bindtap="save" disabled="{{diskBusy || busy || !previewReady}}">{{busy ? '正在同步…' : (editing ? '更新并显示' : '保存到相框并显示')}}</button>
-      <button class="danger-btn" wx:if="{{connected && editing}}" bindtap="closeWidget" disabled="{{diskBusy || busy || playlistBusy}}">从相框移除</button>
+      <button class="danger-btn" wx:if="{{connected && editing && kind !== 'weather' && kind !== 'calendar'}}" bindtap="closeWidget" disabled="{{diskBusy || busy || playlistBusy}}">从相框移除</button>
     </view>
   </block>
   <view class="panel-card empty-card stack" wx:if="{{!connected}}">

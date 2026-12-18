@@ -142,35 +142,83 @@ Page({
     if (!session) return
     const ticket = this.listTicket = (this.listTicket || 0) + 1
     const items = []
-    let weatherPicture = null
     try {
-      let after = ""
-      do {
-        const page = await session.pictures("sd", after)
-        for (const picture of page.pictures) {
-          const { id } = picture
-          if (String(id).toLowerCase() === "weather.bin") {
-            weatherPicture = picture
+      let widgets = null
+      if (typeof session.widgets === "function") {
+        try {
+          widgets = await session.widgets()
+        } catch (error) {
+          if (error.status !== 404) throw error
+        }
+      }
+      if (widgets) {
+        let weatherState = null
+        for (const state of widgets.widgets) {
+          const { id, kind, has_user_content: hasUserContent } = state
+          const missing = Boolean(state.registered && !state.exists)
+          if (kind === "weather") {
+            if (hasUserContent || missing) weatherState = state
             continue
           }
-          if (!/^(?:LF-calendar|LF-(?:countdown|memo)(?:-\d{13})?)\.bin$/i.test(id)) continue
+          if (!hasUserContent && !missing) continue
           if (session !== this.pageSession || ticket !== this.listTicket) return
-          const model = await session.widget(id).catch((error) => {
-            if (error.status !== 404) throw error
-          })
+          let model = null
+          if (state.exists) {
+            model = await session.widget(id).catch((error) => {
+              if (error.status !== 404) throw error
+            })
+          } else {
+            const type = types.find((t) => t.kind === kind)
+            model = type ? { kind, title: type.name, body: "", target: 0 } : null
+          }
           if (!model) continue
           const type = types.find((t) => t.kind === model.kind)
-          const rule = typeof picture.enabled === "boolean"
-            ? { id, enabled: picture.enabled, minutes: picture.minutes, label: durationLabel(picture.minutes) }
+          const minutes = Number(state.minutes) || 0
+          const rule = state.registered
+            ? { id, enabled: Boolean(state.enabled), minutes, label: durationLabel(minutes) }
             : null
-          if (type) items.push({ ...model, id, label: type.name, icon: type.icon, rule })
+          if (type) {
+            items.push({
+              ...model, id, label: type.name, icon: type.icon, rule,
+              registered: Boolean(state.registered), carousel: Boolean(state.carousel),
+            })
+          }
         }
-        after = page.next
-      } while (after && session === this.pageSession && ticket === this.listTicket)
-      if (weatherPicture) {
-        const playlist = await session.playlist().catch(() => null)
-        if (session !== this.pageSession || ticket !== this.listTicket) return
-        items.unshift(weatherItem(playlist))
+        if (weatherState) {
+          const playlist = await session.playlist().catch(() => null)
+          if (session !== this.pageSession || ticket !== this.listTicket) return
+          items.unshift(weatherItem(playlist))
+        }
+      } else {
+        let weatherPicture = null
+        let after = ""
+        do {
+          const page = await session.pictures("sd", after)
+          for (const picture of page.pictures) {
+            const { id } = picture
+            if (String(id).toLowerCase() === "weather.bin") {
+              weatherPicture = picture
+              continue
+            }
+            if (!/^(?:LF-calendar|LF-(?:countdown|memo)(?:-\d{13})?)\.bin$/i.test(id)) continue
+            if (session !== this.pageSession || ticket !== this.listTicket) return
+            const model = await session.widget(id).catch((error) => {
+              if (error.status !== 404) throw error
+            })
+            if (!model) continue
+            const type = types.find((t) => t.kind === model.kind)
+            const rule = typeof picture.enabled === "boolean"
+              ? { id, enabled: picture.enabled, minutes: picture.minutes, label: durationLabel(picture.minutes) }
+              : null
+            if (type) items.push({ ...model, id, label: type.name, icon: type.icon, rule })
+          }
+          after = page.next
+        } while (after && session === this.pageSession && ticket === this.listTicket)
+        if (weatherPicture) {
+          const playlist = await session.playlist().catch(() => null)
+          if (session !== this.pageSession || ticket !== this.listTicket) return
+          items.unshift(weatherItem(playlist))
+        }
       }
       if (session === this.pageSession && ticket === this.listTicket) {
         this.setData({ items })
@@ -315,7 +363,7 @@ Page({
     const model = this.model()
     const id = this.data.editing || (model.kind === "calendar" ? "LF-calendar.bin" : `LF-${model.kind}-${Date.now()}.bin`)
     this.buffer = null
-    this.setData({ busy: true, progress: "正在生成六色画面…", error: "" })
+    this.setData({ editing: id, busy: true, progress: "正在生成六色画面…", error: "" })
     try {
       await new Promise((resolve) => wx.nextTick(resolve))
       if (session !== this.pageSession) return
@@ -326,20 +374,39 @@ Page({
         this.setData({ progress: sent >= total ? "等待相框上屏…" : `正在传输 ${Math.floor(sent * 100 / total)}%` })
       })
       if (session !== workspace.current() || session !== this.pageSession) return
+      const registered = !result || result.registered !== false
+      const enabled = result && typeof result.enabled === "boolean"
+        ? result.enabled
+        : (this.data.editingRule ? this.data.editingRule.enabled : true)
+      const minutes = result && Number.isFinite(Number(result.minutes))
+        ? Number(result.minutes)
+        : (this.data.editingRule ? this.data.editingRule.minutes : 0)
+      const rule = registered
+        ? { id, enabled, minutes, label: durationLabel(minutes) }
+        : null
       if (result && result.queued === false) {
-        this.setData({ editing: id, editingRule: null, progress: "组件已保存，未安排上屏。" })
+        this.setData({
+          editing: id,
+          editingRule: rule,
+          progress: registered
+            ? (enabled ? "组件已保存，未安排上屏。" : "组件已保存，轮播已关闭。")
+            : "组件已保存，但尚未登记轮播。",
+        })
         return
       }
       this.setData({
         editing: id,
-        editingRule: this.data.editingRule || { id, enabled: true, minutes: 0, label: durationLabel(0) },
+        editingRule: rule || this.data.editingRule || { id, enabled: true, minutes: 0, label: durationLabel(0) },
         progress: "已更新相框，可在图库调整顺序与停留时间。",
       })
     } catch (error) {
       if (session !== this.pageSession) return
       this.setData({
+        editing: id,
         error: userMessage(error, "保存组件失败，请检查相框连接后重试。"),
-        progress: "",
+        progress: error && error.saved === true && error.registered === false
+          ? "组件已保存，但轮播登记失败，请重试。"
+          : "",
       })
     } finally {
       if (session === this.owner) this.setData({ busy: false })
@@ -766,7 +833,16 @@ Page({
     if (!session) return
     this.setData({ busy: true, error: "", progress: "" })
     try {
-      await session.remove("sd", id)
+      if (typeof session.removeWidget === "function") {
+        try {
+          await session.removeWidget(id)
+        } catch (error) {
+          if (error.status !== 404) throw error
+          await session.remove("sd", id)
+        }
+      } else {
+        await session.remove("sd", id)
+      }
       if (session !== workspace.current()) return
       wx.showToast({ title: "已从相框移除", icon: "none" })
       this.back()

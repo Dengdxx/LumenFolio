@@ -282,6 +282,65 @@ function createSimulator(options = {}) {
       const used = state.frames.reduce((sum, item) => sum + item.bytes, 0)
       return sendJson(res, 200, { sd: { used_bytes: used, total_bytes: 32000000000 } })
     }
+    if (req.method === "GET" && path === "/widgets") {
+      const widgets = state.frames
+        .filter((item) => item.id === "weather.bin" ||
+          /^LF-(calendar|memo|countdown)(?:-\d{13})?\.bin$/i.test(item.id))
+        .map((item) => {
+          const weather = item.id.toLowerCase() === "weather.bin"
+          const rule = weather ? state.playlist.weather : state.playlist.photos[item.id]
+          const template = /^LF-(calendar|memo|countdown)\.bin$/i.test(item.id)
+          const kind = weather ? "weather"
+            : /memo/i.test(item.id) ? "memo"
+              : /countdown/i.test(item.id) ? "countdown" : "calendar"
+          const hasUserContent = weather
+            ? Boolean(state.playlist.weather && (state.playlist.weather.configured || state.playlist.weather.location_configured))
+            : !template
+          return {
+            id: item.id,
+            name: item.id,
+            kind,
+            exists: true,
+            has_user_content: hasUserContent,
+            registered: Boolean(rule),
+            enabled: Boolean(rule && rule.enabled),
+            carousel: Boolean(rule && rule.enabled && state.playlist.enabled && hasUserContent),
+            minutes: rule && Number.isFinite(rule.minutes) ? rule.minutes : 0,
+            revision: "",
+          }
+        })
+      return sendJson(res, 200, { available: true, widgets })
+    }
+    if (req.method === "GET" && path === "/widget") {
+      const id = url.searchParams.get("id") || ""
+      if (!/^LF-(calendar|memo|countdown)(?:-\d{13})?\.bin$/i.test(id)) {
+        res.writeHead(404)
+        return res.end("widget not found")
+      }
+      const kind = /memo/i.test(id) ? "memo" : /countdown/i.test(id) ? "countdown" : "calendar"
+      return sendJson(res, 200, { kind, title: "", body: "", target: 0 })
+    }
+    if (req.method === "POST" && path === "/widget/register") {
+      const id = url.searchParams.get("id") || ""
+      if (!/^LF-(calendar|memo|countdown)(?:-\d{13})?\.bin$/i.test(id)) {
+        res.writeHead(404)
+        return res.end("widget not found")
+      }
+      if (!state.playlist.photos[id]) state.playlist.photos[id] = { enabled: true, minutes: 0 }
+      return sendJson(res, 200, { registered: true })
+    }
+    if (req.method === "DELETE" && path === "/widget") {
+      const id = url.searchParams.get("id") || ""
+      if (/^LF-(calendar|memo|countdown)\.bin$/i.test(id) || id.toLowerCase() === "weather.bin") {
+        res.writeHead(409)
+        return res.end("system widget")
+      }
+      state.frames = state.frames.filter((item) => item.id !== id)
+      delete state.playlist.photos[id]
+      state.playlist.order = state.playlist.order.filter((name) => name !== id)
+      res.writeHead(204)
+      return res.end()
+    }
     if (req.method === "GET" && path === "/frames") {
       return sendJson(res, 200, { available: true, frames: state.frames, next: "" })
     }
@@ -321,6 +380,14 @@ function createSimulator(options = {}) {
       }
       const tid = state.transferSeq++
       state.transfers.set(String(tid), { stage: "done", message: "已写到仿真屏幕" })
+      if (path === "/widget") {
+        if (!state.playlist.photos[id]) state.playlist.photos[id] = { enabled: true, minutes: 0 }
+        return sendJson(res, 202, {
+          id: tid, queued: true, registered: true,
+          enabled: state.playlist.photos[id].enabled, minutes: state.playlist.photos[id].minutes,
+          carousel: Boolean(state.playlist.enabled && state.playlist.photos[id].enabled),
+        })
+      }
       return sendJson(res, 202, { id: tid })
     }
     if (req.method === "GET" && path === "/frame/transfer") {

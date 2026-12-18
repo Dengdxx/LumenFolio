@@ -16,6 +16,7 @@
 #include "board_sd.h"
 #include "board_sleep.h"
 #include "cJSON.h"
+#include "display_reference.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
@@ -181,6 +182,26 @@ bool weather_visible_locked()
     return weather_snapshot_ready && options.enabled && weather_location_valid(options) && weather_configured();
 }
 
+bool weather_has_user_data_locked()
+{
+    const WeatherOptions options = weather_options_locked();
+    return weather_location_valid(options);
+}
+
+bool weather_manageable_locked()
+{
+    return board_sd_is_component_frame(kWeatherFile) && weather_has_user_data_locked();
+}
+
+bool widget_has_user_data_locked(const char *name)
+{
+    std::unique_ptr<uint8_t, decltype(&free)> tail(
+        static_cast<uint8_t *>(heap_caps_malloc(kWidgetLimit + 1, MALLOC_CAP_SPIRAM)), free);
+    if (!tail) return false;
+    const size_t size = board_sd_widget(name, tail.get());
+    return size && widget_payload_has_user_data(tail.get(), size);
+}
+
 bool component_visible_locked(const char *name)
 {
     if (name == nullptr) return false;
@@ -190,11 +211,20 @@ bool component_visible_locked(const char *name)
     }
     PhotoRule rule = {};
     if (!explicit_rule_locked(name, rule) || !rule.enabled) return false;
-    std::unique_ptr<uint8_t, decltype(&free)> tail(
-        static_cast<uint8_t *>(heap_caps_malloc(kWidgetLimit + 1, MALLOC_CAP_SPIRAM)), free);
-    if (!tail) return false;
-    const size_t size = board_sd_widget(name, tail.get());
-    return size && widget_payload_has_user_data(tail.get(), size);
+    return widget_has_user_data_locked(name);
+}
+
+bool component_manageable_locked(const char *name)
+{
+    if (name == nullptr) return false;
+    if (lumenfolio::storage::same_name(name, kWeatherFile)) return weather_manageable_locked();
+    if (widget_filename_kind(name) == WidgetKind::none) {
+        return !lumenfolio::storage::system_component_name(name) && !board_sd_is_component_frame(name);
+    }
+    if (!board_sd_is_component_frame(name)) return false;
+    PhotoRule rule = {};
+    if (!explicit_rule_locked(name, rule)) return false;
+    return widget_has_user_data_locked(name);
 }
 
 PhotoRule rule_for_locked(const char *name)
@@ -216,7 +246,8 @@ bool valid_order_name(const char *name)
  * @note 调用者必须持有 config_lock。
  */
 int build_ordered_frames(char (*out_names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_frame_revision *out_revs,
-                         int max_count, uint32_t *mfg, uint32_t *serial, bool validate_header)
+                         int max_count, uint32_t *mfg, uint32_t *serial, bool validate_header,
+                         bool manageable = false)
 {
     if (!out_names || max_count <= 0) return -1;
     const int cap = max_count == BOARD_SD_MAX_FRAMES ? std::max(max_count, scan_capacity()) : max_count;
@@ -242,7 +273,9 @@ int build_ordered_frames(char (*out_names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_
     }
 
     for (int i = 0; i < n; ++i) {
-        if (!component_visible_locked(scanned[i])) used[i] = 1;
+        const bool include = manageable ? component_manageable_locked(scanned[i])
+                                        : component_visible_locked(scanned[i]);
+        if (!include) used[i] = 1;
     }
 
     int out_count = 0;
@@ -1054,6 +1087,42 @@ bool persist_config_locked(const char *reason)
     }
     return true;
 }
+
+bool remove_frame_references(cJSON *root, const char *name, bool &changed)
+{
+    changed = false;
+    cJSON *order = field(root, "order");
+    if (cJSON_IsArray(order)) {
+        for (cJSON *item = order->child; item != nullptr;) {
+            cJSON *following = item->next;
+            if (cJSON_IsString(item) &&
+                lumenfolio::storage::same_name(item->valuestring, name)) {
+                cJSON_DetachItemViaPointer(order, item);
+                cJSON_Delete(item);
+                changed = true;
+            }
+            item = following;
+        }
+    }
+    cJSON *photos = field(root, "photos");
+    if (cJSON_IsObject(photos)) {
+        for (;;) {
+            cJSON *match = nullptr;
+            for (cJSON *item = photos->child; item != nullptr; item = item->next) {
+                if (item->string != nullptr &&
+                    lumenfolio::storage::same_name(item->string, name)) {
+                    match = item;
+                    break;
+                }
+            }
+            if (match == nullptr) break;
+            cJSON_DetachItemViaPointer(photos, match);
+            cJSON_Delete(match);
+            changed = true;
+        }
+    }
+    return true;
+}
 }  // namespace
 
 WeatherOptions playlist_weather()
@@ -1604,7 +1673,7 @@ esp_err_t playlist_browse_frames(board_sd_frame_names &names, int &count)
     std::lock_guard lock(config_lock);
     count = 0;
     if (!board_sd_mounted()) return ESP_ERR_INVALID_STATE;
-    const int n = build_ordered_frames(names, nullptr, BOARD_SD_MAX_FRAMES, nullptr, nullptr, true);
+    const int n = build_ordered_frames(names, nullptr, BOARD_SD_MAX_FRAMES, nullptr, nullptr, true, true);
     if (n < 0) return ESP_FAIL;
     count = n;
     return ESP_OK;
@@ -1636,7 +1705,7 @@ esp_err_t playlist_browse_page(const char *after, int limit, board_sd_frame_page
             return ESP_ERR_NO_MEM;
         }
         count = build_ordered_frames(cached_names.get(), cached_revs.get(), capacity,
-                                     &manufacturer, &serial, true);
+                                     &manufacturer, &serial, true, true);
         if (count < 0) {
             cached_names.reset();
             cached_revs.reset();
@@ -1679,6 +1748,78 @@ bool playlist_frame_visible(const char *name)
     if (name == nullptr) return false;
     std::lock_guard lock(config_lock);
     return component_visible_locked(name);
+}
+
+bool playlist_frame_manageable(const char *name)
+{
+    if (name == nullptr) return false;
+    std::lock_guard lock(config_lock);
+    return component_manageable_locked(name);
+}
+
+bool playlist_frame_state(const char *name, FrameState &state)
+{
+    state = {};
+    if (name == nullptr) return false;
+    std::lock_guard lock(config_lock);
+    if (lumenfolio::storage::same_name(name, kWeatherFile)) {
+        PhotoRule rule = {};
+        state.exists = board_sd_is_component_frame(kWeatherFile);
+        state.has_user_content = state.exists && weather_has_user_data_locked();
+        state.registered = explicit_rule_locked(kWeatherFile, rule);
+        state.enabled = state.registered && rule.enabled;
+        state.carousel = weather_visible_locked();
+        return true;
+    }
+    if (widget_filename_kind(name) != WidgetKind::none ||
+        board_sd_is_component_frame(name)) {
+        PhotoRule rule = {};
+        state.exists = board_sd_is_component_frame(name);
+        state.has_user_content = state.exists && widget_has_user_data_locked(name);
+        state.registered = explicit_rule_locked(name, rule);
+        state.enabled = state.registered && rule.enabled;
+        state.carousel = cJSON_IsTrue(field(config.get(), "enabled")) &&
+                         component_visible_locked(name);
+        return true;
+    }
+    board_sd_card_id card = {};
+    board_sd_frame_revision revision = {};
+    state.exists = board_sd_frame_metadata(name, card, revision);
+    state.has_user_content = state.exists;
+    state.registered = state.exists;
+    const PhotoRule rule = rule_for_locked(name);
+    state.enabled = rule.enabled;
+    state.carousel = state.exists && cJSON_IsTrue(field(config.get(), "enabled")) && rule.enabled;
+    return true;
+}
+
+int playlist_registered_widgets(char (*names)[BOARD_SD_FRAME_NAME_BYTES], int max_count)
+{
+    if (names == nullptr || max_count <= 0) return 0;
+    std::lock_guard lock(config_lock);
+    const cJSON *photos = field(config.get(), "photos");
+    if (!cJSON_IsObject(photos)) return 0;
+    int count = 0;
+    for (const cJSON *item = photos->child; item != nullptr && count < max_count; item = item->next) {
+        if (item->string == nullptr || !cJSON_IsObject(item)) continue;
+        const char *name = item->string;
+        if (!lumenfolio::storage::same_name(name, kWeatherFile) &&
+            widget_filename_kind(name) == WidgetKind::none &&
+            !board_sd_is_component_frame(name)) {
+            continue;
+        }
+        strlcpy(names[count], name, BOARD_SD_FRAME_NAME_BYTES);
+        ++count;
+    }
+    return count;
+}
+
+bool playlist_widget_readable(const char *name)
+{
+    if (name == nullptr || lumenfolio::storage::same_name(name, kWeatherFile)) return false;
+    std::lock_guard lock(config_lock);
+    if (!board_sd_is_component_frame(name)) return false;
+    return widget_has_user_data_locked(name);
 }
 
 PhotoRule playlist_rule(const char *name)
@@ -1866,6 +2007,91 @@ esp_err_t playlist_register_widget(const char *name)
     if (!data || strlen(data.get()) > kLimit) return ESP_ERR_NO_MEM;
     if (board_sd_save_system("playlist.json", data.get(), strlen(data.get())) != ESP_OK) return ESP_FAIL;
     config.swap(next);
+    visible_order.reset();
+    visible_count = 0;
     app_wake_display();
+    return ESP_OK;
+}
+
+esp_err_t playlist_remove_widget(const char *name)
+{
+    if (name == nullptr) return ESP_ERR_INVALID_ARG;
+    std::lock_guard lock(config_lock);
+    if (!board_sd_mounted()) return ESP_ERR_INVALID_STATE;
+    if (board_sd_rename_journal_pending()) return ESP_ERR_NOT_ALLOWED;
+    const bool exists = board_sd_is_component_frame(name);
+    if (exists && (lumenfolio::storage::system_template_name(name) ||
+                   lumenfolio::storage::same_name(name, kWeatherFile))) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!exists && widget_filename_kind(name) == WidgetKind::none &&
+        !lumenfolio::storage::system_template_name(name) &&
+        !lumenfolio::storage::same_name(name, kWeatherFile)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    auto *original = static_cast<uint8_t *>(
+        heap_caps_malloc(kLimit + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!original) return ESP_ERR_NO_MEM;
+    size_t original_length = 0;
+    bool had_original = false;
+    esp_err_t err = board_sd_snapshot_system("playlist.json", original, kLimit + 1,
+                                             original_length, had_original);
+    if (err != ESP_OK) {
+        heap_caps_free(original);
+        return err;
+    }
+
+    Json next(cJSON_Duplicate(config.get(), true), cJSON_Delete);
+    if (!next) {
+        heap_caps_free(original);
+        return ESP_ERR_NO_MEM;
+    }
+    bool changed = false;
+    remove_frame_references(next.get(), name, changed);
+    if (changed) {
+        std::unique_ptr<char, decltype(&cJSON_free)> data(cJSON_PrintUnformatted(next.get()), cJSON_free);
+        if (!data || strlen(data.get()) > kLimit) {
+            heap_caps_free(original);
+            return ESP_ERR_NO_MEM;
+        }
+        err = board_sd_save_system("playlist.json", data.get(), strlen(data.get()));
+        if (err != ESP_OK) {
+            heap_caps_free(original);
+            return err;
+        }
+    }
+
+    err = board_sd_delete_widget_frame(name);
+    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
+        if (changed) {
+            if (had_original) {
+                (void)board_sd_save_system("playlist.json", original, original_length);
+            } else {
+                (void)board_sd_remove_system("playlist.json");
+            }
+        }
+        heap_caps_free(original);
+        return err;
+    }
+    heap_caps_free(original);
+    if (changed) config.swap(next);
+    if (lumenfolio::storage::same_name(current, name)) current[0] = '\0';
+    if (lumenfolio::storage::same_name(cursor, name)) cursor[0] = '\0';
+    visible_order.reset();
+    visible_count = 0;
+    bool display_changed = false;
+#ifdef LUMEN_STORAGE_HOST_TEST
+    const esp_err_t display_err =
+        lumenfolio::storage::clear_power_frame_reference(name, display_changed);
+#else
+    const esp_err_t display_err = app_clear_frame_reference(name, display_changed);
+#endif
+    if (display_err != ESP_OK) {
+        ESP_LOGW("playlist", "组件已移除，但显示恢复引用清理失败：%s", esp_err_to_name(display_err));
+    }
+    app_gallery_changed();
+    app_wake_display();
+    if (!changed && !exists) return ESP_ERR_NOT_FOUND;
     return ESP_OK;
 }

@@ -147,6 +147,8 @@ bool app_frame_worker_busy();
 
 /** @brief 重命名后同步内存与 NVS 的最后画面恢复引用；未匹配时 changed 为 false。 */
 esp_err_t app_rename_frame_reference(const char *old_name, const char *new_name, bool &changed);
+/** @brief 删除组件后同步清理内存与 NVS 的最后画面恢复引用。 */
+esp_err_t app_clear_frame_reference(const char *name, bool &changed);
 
 /**
  * @brief 冻结画面、上传、天气和显示写入，开始恢复出厂设置。

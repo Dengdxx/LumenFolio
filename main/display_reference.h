@@ -21,4 +21,10 @@ struct FrameReference {
  */
 esp_err_t rename_power_frame_reference(const char *old_name, const char *new_name, bool &changed);
 
+/**
+ * @brief 删除指向指定文件的显示恢复引用，未匹配或属于他卡时保持不变。
+ * @note 只有 NVS 提交成功后才报告 changed。
+ */
+esp_err_t clear_power_frame_reference(const char *name, bool &changed);
+
 }  // namespace lumenfolio::storage
