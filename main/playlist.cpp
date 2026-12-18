@@ -631,7 +631,16 @@ esp_err_t save_rule(cJSON *body)
         deadline = 0;
     }
     if (!order) schedule(true);
-    else visible_count = 0;
+    else {
+        // 重新排列不重置原有轮播截止时间。
+        const int capacity = scan_capacity();
+        auto *names = allocate_names(capacity);
+        visible_count = 0;
+        if (names) {
+            build_ordered_frames(names, nullptr, capacity, nullptr, nullptr, false);
+            free(names);
+        }
+    }
     app_gallery_changed();
     app_wake_display();
     if (!cleanup_ok || ((is_weather_id || is_weather_file) && !weather_snapshot_ready)) {
@@ -1593,22 +1602,36 @@ esp_err_t playlist_browse_page(const char *after, int limit, board_sd_frame_page
     }
     std::lock_guard lock(config_lock);
     if (!board_sd_mounted()) return ESP_ERR_INVALID_STATE;
-    const int capacity = scan_capacity();
-    auto *names = allocate_names(capacity);
-    auto *revs = static_cast<board_sd_frame_revision *>(
-        heap_caps_calloc(capacity, sizeof(board_sd_frame_revision), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!names || !revs) {
-        free(names);
-        free(revs);
-        return ESP_ERR_NO_MEM;
+    // 首次读取重新验头。后续分页复用同一代的 PSRAM 清单，避免逐页重开每个文件。
+    static std::unique_ptr<FrameName, decltype(&free)> cached_names(nullptr, free);
+    static std::unique_ptr<board_sd_frame_revision, decltype(&free)> cached_revs(nullptr, free);
+    static uint32_t version, serial, manufacturer;
+    static int count;
+    const uint32_t requested = app_gallery_version();
+    if (!*after || !cached_names || requested != version || serial != board_sd_serial()) {
+        const int capacity = scan_capacity();
+        cached_names.reset(allocate_names(capacity));
+        cached_revs.reset(static_cast<board_sd_frame_revision *>(
+            heap_caps_calloc(capacity, sizeof(board_sd_frame_revision), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
+        if (!cached_names || !cached_revs) {
+            cached_names.reset();
+            cached_revs.reset();
+            return ESP_ERR_NO_MEM;
+        }
+        count = build_ordered_frames(cached_names.get(), cached_revs.get(), capacity,
+                                     &manufacturer, &serial, true);
+        if (count < 0) {
+            cached_names.reset();
+            cached_revs.reset();
+            return ESP_FAIL;
+        }
+        version = requested;
     }
-    const int n = build_ordered_frames(names, revs, capacity,
-                                       &page.card_manufacturer, &page.card_serial, true);
-    if (n < 0) {
-        free(names);
-        free(revs);
-        return ESP_FAIL;
-    }
+    page.card_manufacturer = manufacturer;
+    page.card_serial = serial;
+    const int n = count;
+    const auto *names = cached_names.get();
+    const auto *revs = cached_revs.get();
     int start = 0;
     if (*after) {
         start = n;
@@ -1627,8 +1650,10 @@ esp_err_t playlist_browse_page(const char *after, int limit, board_sd_frame_page
         strcpy(page.names[page.count], names[i]);
         page.revisions[page.count++] = revs[i];
     }
-    free(names);
-    free(revs);
+    if (!page.more) {
+        cached_names.reset();
+        cached_revs.reset();
+    }
     return ESP_OK;
 }
 

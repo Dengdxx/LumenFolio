@@ -2016,6 +2016,11 @@ void app_gallery_changed()
     app_status_changed();
 }
 
+uint32_t app_gallery_version()
+{
+    return s_gallery_version.load();
+}
+
 void app_usb_written()
 {
     const uint32_t version = ++s_usb_revision;

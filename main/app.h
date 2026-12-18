@@ -120,9 +120,11 @@ uint32_t app_storage_generation();
 #ifdef ESP_PLATFORM
 void app_status_changed();
 void app_gallery_changed();
+uint32_t app_gallery_version();
 #else
 inline void app_status_changed() {}
 inline void app_gallery_changed() {}
+inline uint32_t app_gallery_version() { return 0; }
 #endif
 
 /** @brief 追加完整的运行状态 JSON 字段，缓冲不足时返回原长度。 */
