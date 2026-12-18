@@ -1,4 +1,4 @@
-const { loadThumbIndex } = require("./frame/thumb")
+const { loadThumbIndex, coverEntries } = require("./frame/thumb")
 
 /** 云开发只用于下载固件。未开通时城市查询、配图与连接仍可用。 */
 App({
@@ -11,6 +11,7 @@ App({
       dirPath: root,
       success: ({ files }) => {
         const retained = new Set(loadThumbIndex().values())
+        for (const entry of coverEntries()) retained.add(entry.path)
         for (const file of files) {
           const match = /^frame-thumb-(\d+)-\d+\.bmp$/.exec(file)
           const filePath = `${root}/${file}`

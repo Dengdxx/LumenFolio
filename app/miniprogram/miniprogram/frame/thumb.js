@@ -132,6 +132,56 @@ function fileExists(path) {
   }
 }
 
+// 首页小图独立限量，避免图库写回旧索引时覆盖新下载的封面。
+const COVER_STORAGE = "lf-covers-v1"
+const MAX_COVERS = 16
+
+function coverEntries() {
+  try {
+    const entries = wx.getStorageSync(COVER_STORAGE)
+    const root = wx.env.USER_DATA_PATH + "/"
+    if (Array.isArray(entries)) return entries.filter(entry =>
+      typeof entry?.key === "string" && typeof entry.path === "string" &&
+      entry.path.startsWith(root) && /^frame-thumb-\d+-\d+\.bmp$/.test(entry.path.slice(root.length)))
+  } catch {}
+  return []
+}
+
+function updateCovers(keep, added) {
+  const entries = coverEntries()
+  const next = entries.filter(keep)
+  if (added) next.unshift(added)
+  next.length = Math.min(next.length, MAX_COVERS)
+  try {
+    wx.setStorageSync(COVER_STORAGE, next)
+  } catch {
+    return false
+  }
+  // 先提交索引，写入失败时旧图依旧可用。
+  for (const entry of entries) {
+    if (!next.includes(entry) && entry.path !== added?.path) removeFile(entry.path)
+  }
+  return true
+}
+
+function saveCover(identity, key, path) {
+  return updateCovers(entry => entry.key !== key, { identity, key, path })
+}
+
+function findCover(key) {
+  const entry = coverEntries().find(item => item.key === key)
+  return entry && fileExists(entry.path) ? entry.path : ""
+}
+
+function findThumb(key) {
+  try {
+    const entries = wx.getStorageSync(THUMB_CACHE_STORAGE)
+    const entry = Array.isArray(entries) && entries.find(item => item?.key === key)
+    if (entry && fileExists(entry.path)) return entry.path
+  } catch {}
+  return ""
+}
+
 function loadThumbIndex() {
   const map = new Map()
   if (typeof wx === "undefined" || typeof wx.getStorageSync !== "function") return map
@@ -174,6 +224,7 @@ function removeFile(path) {
 /** 设备已确认重置时，仅清理该设备的持久预览。 */
 function forgetDeviceThumbs(identity) {
   if (!identity) return
+  updateCovers(entry => entry.identity !== identity)
   const index = loadThumbIndex()
   for (const [key, path] of index) {
     if (!key.startsWith(`${identity}::`)) continue
@@ -183,4 +234,4 @@ function forgetDeviceThumbs(identity) {
   saveThumbIndex(index)
 }
 
-module.exports = { forgetDeviceThumbs, bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex }
+module.exports = { coverEntries, findThumb, findCover, saveCover, forgetDeviceThumbs, bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex }

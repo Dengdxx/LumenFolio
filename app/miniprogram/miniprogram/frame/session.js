@@ -194,7 +194,8 @@ class FrameSession {
         previousGeneration !== nextGeneration)) {
       this.invalidateReads()
     }
-    if (status?.current_frame && status.current_frame !== this.lastStatus?.current_frame) {
+    if (changed || !this.lastStatus || status?.current_frame !== this.lastStatus.current_frame ||
+        status?.usb_state !== this.lastStatus.usb_state) {
       require("./gallery-cache").rememberCurrent(this.identity, status)
     }
     this.lastStatus = status

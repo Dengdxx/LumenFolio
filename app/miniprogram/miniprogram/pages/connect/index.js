@@ -209,6 +209,7 @@ Page({
   onHide() {
     live.detach(this)
     this.hidden = true
+    this.brokenImages = null
     this.pick = (this.pick || 0) + 1
     this.addressRequest = null
     this.setData({ busy: false, wifiBusy: false, step: "", wifiPassword: "", homeWifiMessage: "" })
@@ -465,17 +466,33 @@ Page({
     if (path) wx.previewImage({ current: path, urls: [path] })
   },
 
+  retryCover() {
+    if (this.data.coverLoading || !this.data.coverRetry) return
+    this.coverFailures = 0
+    this.portrait = null
+    workspace.notify()
+  },
+
   coverError(event) {
     if (event.currentTarget.dataset.path !== this.data.liveImage) return
-    this.brokenImage = this.data.liveImage
-    if (this.coverCache?.path === this.brokenImage) this.coverCache = null
+    if (!this.brokenImages) this.brokenImages = new Set()
+    this.brokenImages.add(this.data.liveImage)
+    if (this.coverCache?.path === this.data.liveImage) {
+      require("../../frame/thumb").removeFile(this.coverCache.path)
+      this.coverCache = null
+    }
     this.setData({ liveImage: "" })
-    if (!this.hidden) live.observe(this, workspace, true)
+    if (!this.hidden) {
+      if (event.currentTarget.dataset.path === this.portrait?.small) this.coverFailures++
+      this.portrait = null
+      workspace.notify()
+    }
   },
 
   locateCurrent() {
     const session = workspace.current()
-    if (session) session.focusFrame = this.data.livePending || this.data.liveCurrent
+    if (!session) return this.data.liveImage ? this.enlargeCurrent() : this.openConnect()
+    if (!this.data.diskBusy) session.focusFrame = this.data.livePending || this.data.liveCurrent
     this.openQuickGallery()
   },
 

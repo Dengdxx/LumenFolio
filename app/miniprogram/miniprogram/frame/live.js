@@ -1,5 +1,5 @@
-const { readGallery, thumbCacheKey } = require("./gallery-cache")
-const { loadThumbIndex, bmpFromThumb, writeThumbnail, removeFile } = require("./thumb")
+const { readGallery, readCurrent, thumbCacheKey } = require("./gallery-cache")
+const { findThumb, findCover, saveCover, bmpFromThumb, writeThumbnail, removeFile } = require("./thumb")
 
 function diskBusy(status) {
   return !!status && ["connected", "ejecting"].includes(status.usb_state)
@@ -37,18 +37,25 @@ function activity(status, age) {
 }
 
 /** 首页与图库按相同的组件日期和文件版本查找缓存。 */
-function portrait(session, status) {
-  const saved = readGallery(session?.identity)
-  const id = status ? status.pending_frame || status.current_frame : saved?.current
-  const compatible = !status || (saved?.card === status.card_id && saved?.usb === status.usb_revision &&
-    saved?.version === status.gallery_version)
-  const picture = compatible && saved?.pictures.find(item => item.id === id)
+function portrait(page, session, status) {
+  const identity = session?.identity || wx.getStorageSync("lastFrame")?.identity
+  if (!identity) return {}
+  const last = status ? null : readCurrent(identity) || readGallery(identity)
+  const id = status ? status.pending_frame || status.current_frame : last?.current
+  if (!id) return {}
+  const card = status ? status.card_id : last.card
+  const usb = status ? status.usb_revision : last.usb
+  const version = status ? status.gallery_version : last.version
+  const key = JSON.stringify([thumbCacheKey({ identity, usb }, { id }), card, version])
+  // 同一页收到电量或进度通知时，复用已解析的图库项，避免反复读取整份清单。
+  if (page.portrait?.key === key) return page.portrait
+  const saved = readGallery(identity)
+  const compatible = saved && saved.card === card && saved.usb === usb && saved.version === version
+  const picture = compatible && saved.pictures.find(item => item.id === id)
   const title = picture?.title || frameName(id)
-  let image = ""
-  if (picture) {
-    image = loadThumbIndex().get(thumbCacheKey(saved, picture)) || ""
-  }
-  return { id, title, image }
+  const image = picture ? findThumb(thumbCacheKey(saved, picture)) : ""
+  page.portrait = { id, title, key, image }
+  return page.portrait
 }
 
 function cancelCover(page) {
@@ -62,13 +69,14 @@ function cancelCover(page) {
 
 /** 缺少缓存时只走当前主通道，不唤醒 Wi-Fi。离页、切图或电脑占卡后丢弃旧结果。 */
 function syncCover(page, session, status, card, patch) {
-  const id = card.id
-  const key = [session?.identity, status?.card_id, status?.usb_revision, status?.gallery_version, id].join("|")
+  const { id, key } = card
   const blocked = !id || patch.diskBusy || status?.mounted === false
   const cache = page.coverCache
-  const cached = cache?.key === key && cache.path
-  const path = card.image === page.brokenImage ? "" : card.image
-  patch.liveImage = blocked ? "" : path || cached || ""
+  const cached = cache && cache.key === key ? cache.path : ""
+  const path = page.brokenImages?.has(card.image) ? "" : card.image
+  if (!blocked && !path && !cached && card.small === undefined) card.small = findCover(key)
+  const small = cached || card.small || ""
+  patch.liveImage = blocked ? "" : path || (page.brokenImages?.has(small) ? "" : small)
   if (page.coverKey !== key || page.coverSession !== session) {
     cancelCover(page)
     page.coverKey = key
@@ -77,6 +85,8 @@ function syncCover(page, session, status, card, patch) {
   }
   const shouldFetch = page.coverFailures < 2 && session && !blocked && !patch.liveBusy && !patch.liveImage && status?.gallery_version != null
   patch.coverLoading = !!shouldFetch
+  patch.coverRetry = !!(session && !blocked && !patch.liveBusy && !patch.liveImage &&
+    !shouldFetch && status?.gallery_version != null)
   if (page.coverSignal?.key === key && shouldFetch) return
   cancelCover(page)
   if (!shouldFetch) return
@@ -94,9 +104,10 @@ function syncCover(page, session, status, card, patch) {
         return
       }
       if (page.coverCache) removeFile(page.coverCache.path)
-      page.coverFailures = 0
-      page.coverCache = { key, path: file }
-      page.setData({ liveImage: file })
+      // 存储配额不足时仍可在本页查看，卸载时仅回收临时文件。
+      page.coverCache = saveCover(session.identity, key, file) ? null : { key, path: file }
+      card.small = file
+      page.setData({ liveImage: file, coverRetry: false })
     } catch (error) {
       if (!signal.aborted) {
         page.coverFailures++
@@ -105,7 +116,7 @@ function syncCover(page, session, status, card, patch) {
     } finally {
       if (page.coverSignal === signal) {
         page.coverSignal = null
-        page.setData({ coverLoading: false })
+        page.setData({ coverLoading: false, coverRetry: !page.data.liveImage })
       }
     }
   }, 550)
@@ -127,12 +138,12 @@ function observe(page, workspace, home = false) {
       liveBusy: status?.display_state === "busy" || !!status?.weather_busy,
     }
     if (home) {
-      const card = portrait(session, status)
+      const card = portrait(page, session, status)
       patch.liveTitle = locked ? "已连接电脑" : card.title || "我的相框"
       patch.nextTitle = status?.next_frame && status.next_frame !== card.id ? frameName(status.next_frame) : ""
       syncCover(page, session, status, card, patch)
       patch.hasLast = Boolean(card.title)
-      patch.liveActivity = session ? detail : "上次显示 · 等待连接"
+      patch.liveActivity = session ? detail : "连接后同步当前画面"
     }
     page.setData(patch)
     if (page.onFrameStatus) page.onFrameStatus(session, status, wasLocked)
@@ -151,6 +162,7 @@ function observe(page, workspace, home = false) {
 
 function detach(page) {
   cancelCover(page)
+  page.portrait = null
   page.coverSession = null
   clearInterval(page.liveClock)
   if (page.stopLive) page.stopLive()

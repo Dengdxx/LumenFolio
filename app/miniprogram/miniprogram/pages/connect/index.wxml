@@ -11,10 +11,18 @@
   <view wx:if="{{connected || hasLast}}" class="task-bar live-card {{diskBusy ? 'disk-notice' : 'tone-mint'}}" bindtap="locateCurrent">
     <view class="live-mat" wx:if="{{!diskBusy}}">
       <image wx:if="{{liveImage}}" data-path="{{liveImage}}" class="live-photo" src="{{liveImage}}" mode="aspectFit" catchtap="enlargeCurrent" binderror="coverError" />
-      <view wx:else class="line-icon {{coverLoading ? 'icon-refresh' : 'icon-crop'}}"></view>
+      <view wx:elif="{{coverRetry}}" class="cover-placeholder" catchtap="retryCover" hover-class="tap-pressed">
+        <view class="line-icon icon-refresh"></view>
+        <text>点按重试</text>
+      </view>
+      <view wx:elif="{{coverLoading}}" class="cover-placeholder">
+        <view class="line-icon icon-refresh"></view>
+        <text>加载预览</text>
+      </view>
+      <view wx:else class="line-icon icon-crop"></view>
     </view>
     <view class="task-content">
-      <view class="task-meta">{{diskBusy ? '移动磁盘' : (liveBusy ? '画面更新中' : (connected ? '当前画面' : '上次连接'))}}</view>
+      <view class="task-meta">{{diskBusy ? '移动磁盘' : (liveBusy ? '画面更新中' : (connected ? '当前画面' : '上次显示'))}}</view>
       <view class="task-title">{{liveTitle}}</view>
       <view class="live-detail">{{liveActivity}}</view>
       <view class="live-next" wx:if="{{connected && nextTitle && !diskBusy && !liveBusy}}">下一张 · {{nextTitle}}</view>
