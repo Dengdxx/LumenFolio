@@ -153,7 +153,7 @@ Page({
             weatherPicture = picture
             continue
           }
-          if (!/^LF-(calendar|(?:countdown|memo)-\d{13})\.bin$/.test(id)) continue
+          if (!/^(?:LF-calendar|LF-(?:countdown|memo)(?:-\d{13})?)\.bin$/i.test(id)) continue
           if (session !== this.pageSession || ticket !== this.listTicket) return
           const model = await session.widget(id).catch((error) => {
             if (error.status !== 404) throw error

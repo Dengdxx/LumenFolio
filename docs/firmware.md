@@ -54,7 +54,7 @@ idf.py --preset debug flash
 | ota_1 | 0x820000 | 0x400000 |
 | resources | 0xC20000 | 0x3E0000 |
 
-三个应用槽各 4 MiB。resources 预留给系统资源。照片保存在 SD 卡根目录。
+三个应用槽各 4 MiB。resources 预留给系统资源。普通照片和用户创建的备忘录、纪念日实例保存在 SD 卡 `image/`；天气、月历、系统空白模板与配置保存在 `LumenFolio/`。旧根目录文件在挂载时迁移到对应目录。
 
 恢复出厂默认画面 [`main/factory_reset_frame.bin`](../main/factory_reset_frame.bin) 通过 `EMBED_FILES` 编入应用镜像，占用应用槽空间但不写入 `resources` 分区。
 

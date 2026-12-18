@@ -12,5 +12,7 @@ bool valid_frame_name(const char *name);
 bool same_name(const char *left, const char *right);
 /** @brief 天气帧、所有 LF- 组件及变体的名称与内容语义绑定，不允许重命名或删除。 */
 bool system_component_name(const char *name);
+/** @brief 仅匹配 LumenFolio/ 中的规范系统模板与系统组件名。 */
+bool system_template_name(const char *name);
 
 }  // namespace lumenfolio::storage

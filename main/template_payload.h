@@ -27,3 +27,14 @@ bool is_blank_epd1(const uint8_t *data, size_t size);
  */
 bool build_blank_component(const uint8_t *source, size_t source_size, const char *filename,
                            uint8_t *out, size_t capacity, size_t &out_size);
+
+/**
+ * @brief 不依赖 SD 原稿，直接生成指定组件类型的规范空白模板。
+ * @param kind       calendar、memo 或 countdown。
+ * @param[out] out_size 生成后的完整 EPD1 + LFW 尾部长度。
+ * @return 类型有效且输出未超出容量时返回 true。
+ * @note 固定素材区按规范补零，用户 JSON 与动态数据全部清空；用于恢复出厂后只保留一个
+ *       模板，不再从旧组件文件复制。
+ */
+bool build_canonical_blank_component(WidgetKind kind, uint8_t *out, size_t capacity,
+                                     size_t &out_size);

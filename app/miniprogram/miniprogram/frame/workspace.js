@@ -1,9 +1,17 @@
 /** 当前小程序只保留一台相框会话。页面切换不重新连接。 */
 
+const { updateInfo } = require("./firmware")
 let session = null
+let badgeVisible = false
 const listeners = new Set()
 
 function notify() {
+  const show = !!updateInfo(session?.lastStatus).available
+  if (show !== badgeVisible && typeof wx !== "undefined") {
+    badgeVisible = show
+    const method = show ? "showTabBarRedDot" : "hideTabBarRedDot"
+    if (wx[method]) wx[method]({ index: 4, fail() {} })
+  }
   for (const listener of [...listeners]) {
     try {
       listener(session)
@@ -22,7 +30,7 @@ function open(next) {
   if (next) {
     next.onTransferState = () => {
       if (session !== next) return
-      if (next.link.kind === "bluetooth" && next.link.connected === false) {
+      if (!next.upgrading && next.link.kind === "bluetooth" && next.link.connected === false) {
         close()
         return
       }

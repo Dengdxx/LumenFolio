@@ -53,6 +53,8 @@ WidgetKind widget_filename_kind(const char *name)
 {
     if (name == nullptr) return WidgetKind::none;
     if (lumenfolio::storage::same_name(name, "LF-calendar.bin")) return WidgetKind::calendar;
+    if (lumenfolio::storage::same_name(name, "LF-memo.bin")) return WidgetKind::memo;
+    if (lumenfolio::storage::same_name(name, "LF-countdown.bin")) return WidgetKind::countdown;
     if (widget_instance_name(name, "memo")) return WidgetKind::memo;
     if (widget_instance_name(name, "countdown")) return WidgetKind::countdown;
     return WidgetKind::none;

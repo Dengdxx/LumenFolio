@@ -1573,8 +1573,7 @@ esp_err_t playlist_frame_at(int index, char *path, size_t size)
     const int n = build_ordered_frames(names, nullptr, capacity, nullptr, nullptr, false);
     esp_err_t err = ESP_ERR_NOT_FOUND;
     if (index >= 0 && index < n) {
-        const int written = snprintf(path, size, "%s/%s", BOARD_SD_MOUNT_POINT, names[index]);
-        err = (written < 0 || static_cast<size_t>(written) >= size) ? ESP_ERR_INVALID_SIZE : ESP_OK;
+        err = board_sd_resolve_frame_path(names[index], path, size);
     }
     free(names);
     return err;

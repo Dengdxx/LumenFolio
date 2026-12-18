@@ -110,4 +110,11 @@ bool system_component_name(const char *name)
            ascii_lower(static_cast<unsigned char>(name[1])) == 'f';
 }
 
+bool system_template_name(const char *name)
+{
+    if (name == nullptr) return false;
+    return same_name(name, "weather.bin") || same_name(name, "LF-calendar.bin") ||
+           same_name(name, "LF-memo.bin") || same_name(name, "LF-countdown.bin");
+}
+
 }  // namespace lumenfolio::storage

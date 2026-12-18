@@ -6,6 +6,10 @@
     "pages/firmware/index",
     "pages/widgets/index"
   ],
+  "subPackages": [
+    { "root": "ota-a", "pages": [] },
+    { "root": "ota-b", "pages": [] }
+  ],
   "window": {
     "navigationBarBackgroundColor": "@navBgColor",
     "navigationBarTextStyle": "@navTxtStyle",

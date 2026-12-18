@@ -254,47 +254,53 @@
   </view>
 
   <view class="panel-card stack setting-item">
-    <view class="row-between setting-trigger" data-section="ota" bindtap="toggleSection">
+    <view id="ota" class="row-between setting-trigger" data-section="ota" bindtap="toggleSection">
       <view class="row grow">
         <view class="check-circle solid"><view class="line-icon sm icon-flash"></view></view>
         <view class="task-content">
           <view class="task-title">固件更新</view>
-          <view class="task-meta">{{!connected ? '尚未连接相框' : (currentVersion ? '当前版本 ' + currentVersion : '从微信文件或云端更新')}}</view>
+          <view class="task-meta">{{!connected ? '尚未连接相框' : (currentVersion ? '当前版本 ' + currentVersion : '正在读取相框版本')}}</view>
         </view>
       </view>
-      <view class="task-pill">{{!connected ? '未连接' : (selected ? '待安装' : '查看')}}</view>
+      <view class="task-pill">{{!connected ? '未连接' : (update.available ? '有更新' : (selected ? '待安装' : '查看'))}}</view>
     </view>
 
     <view class="setting-body stack" wx:if="{{openSection === 'ota'}}">
       <view class="empty-card stack" wx:if="{{!connected}}">
         <view class="line-icon icon-flash"></view>
         <view class="heading">尚未连接相框</view>
-        <view class="muted">连接相框后，可选择微信聊天文件或云端固件进行无线更新。</view>
+        <view class="muted">连接相框后可检查内置固件版本，或从微信聊天文件升级。</view>
       </view>
       <block wx:else>
-        <view class="bento-grid">
-          <view class="bento-tile compact tone-blue" hover-class="tap-pressed" hover-stay-time="110" bindtap="chooseLocal">
-            <view class="bento-top">
-              <view class="line-icon icon-folder"></view>
-              <view class="bento-tag">本地</view>
-            </view>
-            <view class="bento-body">
-              <view class="bento-time">微信聊天文件</view>
-              <view class="bento-name">选择文件</view>
-            </view>
+        <view class="panel-card stack">
+          <view class="row-between">
+            <view class="heading">{{update.label}}</view>
+            <view class="badge online">{{release.hardware}}</view>
           </view>
-
-          <view class="bento-tile compact tone-mint" hover-class="tap-pressed" hover-stay-time="110" bindtap="loadCloud">
-            <view class="bento-top">
-              <view class="line-icon icon-cloud"></view>
-              <view class="bento-tag">云端</view>
-            </view>
-            <view class="bento-body">
-              <view class="bento-time">{{files.length ? '已发现 ' + files.length + ' 个固件' : '云端发布清单'}}</view>
-              <view class="bento-name">{{checkingCloud ? '检查中…' : (cloud ? '重试' : '检查更新')}}</view>
-            </view>
-          </view>
+          <view class="muted">当前版本 {{currentVersion || '读取中'}} · 内置版本 {{release.version}}</view>
+          <block wx:if="{{update.available}}">
+            <view class="muted" wx:for="{{release.notes}}" wx:key="*this">· {{item}}</view>
+            <button class="task-bar tone-mint" bindtap="confirmUpgrade" data-source="bundled"
+              disabled="{{diskBusy || busy || wifiBusy || liveBusy}}">
+              <view class="check-circle solid"><view class="line-icon sm icon-flash"></view></view>
+              <view class="task-content">
+                <view class="task-title">{{busy ? '正在升级…' : '立即更新'}}</view>
+                <view class="task-meta">{{liveBusy ? '等待画面更新完成' : '请保持相框供电和小程序打开'}}</view>
+              </view>
+              <view class="task-pill">{{release.version}}</view>
+            </button>
+          </block>
         </view>
+        <view class="notice-banner" wx:if="{{progress}}">{{progress}}</view>
+        <view class="error-banner" wx:if="{{error}}">{{error}}</view>
+        <button class="task-bar tone-blue" bindtap="chooseLocal" disabled="{{busy || wifiBusy || diskBusy}}">
+          <view class="check-circle solid"><view class="line-icon sm icon-folder"></view></view>
+          <view class="task-content">
+            <view class="task-title">从文件升级</view>
+            <view class="task-meta">选择微信聊天中的 LumenFolio.bin</view>
+          </view>
+          <view class="task-pill">选择文件</view>
+        </button>
 
         <view class="panel-card tone-yellow stack" wx:if="{{selected}}">
           <view class="row-between">
@@ -315,37 +321,6 @@
           </button>
         </view>
 
-        <view class="section-head" wx:if="{{files.length}}">
-          <view class="section-title">云端固件列表</view>
-          <view class="section-meta">{{files.length}} 项</view>
-        </view>
-
-        <view class="panel-card" wx:if="{{cloud && !files.length}}">
-          <view class="muted">{{cloud}}</view>
-        </view>
-
-        <view class="task-list" wx:if="{{files.length}}">
-          <button
-            class="task-bar {{index % 3 === 0 ? 'tone-mint' : (index % 3 === 1 ? 'tone-yellow' : 'tone-coral')}}"
-            wx:for="{{files}}"
-            wx:key="fileID"
-            data-id="{{item.fileID}}"
-            bindtap="chooseCloud"
-            disabled="{{busy}}"
-          >
-            <view class="check-circle solid">
-              <view class="line-icon sm icon-cloud"></view>
-            </view>
-            <view class="task-content">
-              <view class="task-meta">{{item.sizeText}}{{item.updated ? ' · ' + item.updated : ''}}</view>
-              <view class="task-title">{{item.name}}</view>
-            </view>
-            <view class="task-pill">下载</view>
-          </button>
-        </view>
-
-        <view class="notice-banner" wx:if="{{progress}}">{{progress}}</view>
-        <view class="error-banner" wx:if="{{error}}">{{error}}</view>
       </block>
     </view>
   </view>

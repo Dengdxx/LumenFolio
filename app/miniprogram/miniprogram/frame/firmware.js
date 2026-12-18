@@ -1,43 +1,53 @@
-/**
- * 云开发只保存可下载的应用固件。
- * 环境 ID 留空时使用工具当前选定的环境；未开通时页面保持可用，只是不能拉固件。
- */
+const release = require("./firmware-manifest")
+const { inspectFirmware } = require("./protocol")
+const { inflateZlib } = require("./zlib")
+const { sha256 } = require("./sha256")
 
-const FOLDER = "firmware/"
-
-function cloudReady() {
-  return typeof wx.cloud !== "undefined" && wx.cloud
-}
-
-function ensureCloud() {
-  if (!cloudReady()) throw new Error("当前基础库没有云开发能力")
-  if (!ensureCloud.ready) {
-    wx.cloud.init({ traceUser: false })
-    ensureCloud.ready = true
+/** 只向已知硬件推送正式版。早期 Board1 没有 hardware 和 build 字段。 */
+function updateInfo(status, target = release) {
+  const current = status?.version
+  if (!current) return { label: "等待读取相框版本" }
+  if (status.pending_verify) return { label: "正在验证新固件" }
+  if (status.project !== target.project || (status.hardware && status.hardware !== target.hardware)) {
+    return { label: "此固件不适用于当前相框" }
   }
+  const parsed = /^(\d+)\.(\d+)\.(\d+)(?:-([\w.-]+))?$/.exec(current)
+  if (!parsed) return { label: "无法识别当前版本" }
+  const parts = target.version.split(".").map(Number)
+  const difference = parts.map((part, index) => part - Number(parsed[index + 1])).find(value => value !== 0)
+  if (difference < 0) return { label: "相框版本高于内置版本" }
+  if (status.image_id === target.imageId || (!difference && !parsed[4])) return { label: "已是最新版本" }
+  if (!status.hardware && (target.hardware !== "Board1" || !/^0\.[0-3]\./.test(current))) {
+    return { label: "无法确认硬件型号" }
+  }
+  if (status.build != null && (!Number.isSafeInteger(status.build) || status.build >= target.build)) {
+    return { label: "当前构建无需升级" }
+  }
+  if (status.capacity && status.capacity < target.size) return { label: "相框升级分区空间不足" }
+  return { available: true, label: "发现新版本 " + target.version }
 }
 
-/** 读取云函数返回的固件清单。云函数未部署或环境未开通时由页面显示原因。 */
-async function listFirmware() {
-  ensureCloud()
-  const listed = await wx.cloud.callFunction({ name: "firmware", data: { action: "list" } })
-  const result = listed.result || {}
-  if (!Array.isArray(result.files)) throw new Error("云端没有返回固件列表")
-  return result
+/** 分包只在确认安装后加载；构建标识与完整镜像摘要均须匹配发布清单。 */
+function unpack(first, second) {
+  const compressed = wx.base64ToArrayBuffer(first + second)
+  const bytes = inflateZlib(compressed, release.size)
+  if (bytes.length !== release.size || bytes.buffer.byteLength !== release.size ||
+      sha256(bytes.buffer) !== release.sha256) throw new Error("固件完整性校验失败，请重新打开小程序")
+  const image = inspectFirmware(bytes.buffer)
+  if (image.version !== release.version || image.imageId !== release.imageId) {
+    throw new Error("固件与发布清单不一致")
+  }
+  return bytes.buffer
 }
 
-/** 把选定固件下载到本地临时文件，返回临时路径和文件内容。 */
-async function downloadFirmware(fileID) {
-  ensureCloud()
-  const result = await wx.cloud.downloadFile({ fileID })
-  const file = await new Promise((resolve, reject) => {
-    wx.getFileSystemManager().readFile({
-      filePath: result.tempFilePath,
-      success: resolve,
-      fail: () => reject(new Error("已下载的固件无法读取")),
-    })
-  })
-  return { path: result.tempFilePath, data: file.data }
+async function loadFirmware() {
+  let parts
+  try {
+    parts = await Promise.all([require.async("../ota-a/image.js"), require.async("../ota-b/image.js")])
+  } catch (error) {
+    throw new Error("无法加载固件分包，请检查手机网络并更新微信后重试")
+  }
+  return unpack(...parts)
 }
 
-module.exports = { FOLDER, cloudReady, listFirmware, downloadFirmware }
+module.exports = { release, updateInfo, unpack, loadFirmware }

@@ -6,6 +6,7 @@ const { stripThumbTrailer } = require("./dither")
 const { decodeText } = require("./http")
 const { FrameLink, textBytes } = require("./link")
 const weatherService = require("./weather")
+const { updateInfo } = require("./firmware")
 
 const STORAGE = "lumenfolio-frame"
 
@@ -853,33 +854,77 @@ class FrameSession {
    * @param {ArrayBuffer} image
    * @param {(message: string) => void} progress
    */
-  async upgrade(image, progress) {
+  async upgrade(image, progress, target = null) {
+    if (this.upgrading) throw new Error("正在升级，请等待完成")
     this.requireStorage()
-    progress("正在选择传输通道…")
-    const channel = await this.transport()
-    return channel.sendFirmware(image, progress)
+    this.upgrading = true
+    try {
+      progress("正在选择传输通道…")
+      const channel = await this.transport()
+      if (this.closed) throw new Error("连接已变化，请重新选择相框")
+      const version = await channel.sendFirmware(image, progress, target, this)
+      if (channel !== this && !this.closed) {
+        this.recordStatus(channel.lastStatus)
+        progress("固件已确认，正在恢复蓝牙连接…")
+        await this.status(8000).catch(() => {})
+      }
+      return version
+    } finally {
+      this.upgrading = false
+      this.notifyState()
+    }
   }
 
-  async sendFirmware(image, progress) {
+  /** 传输前复核目标相框。重启期间允许蓝牙掉线，只确认匹配的分区、版本和镜像。 */
+  async sendFirmware(image, progress, target = null, owner = this) {
     const firmware = inspectFirmware(image)
-    progress(`准备升级到 ${firmware.version}`)
     const before = await this.status()
+    if (owner.closed || (owner.identity && owner.identity !== before.identity)) {
+      throw new Error("连接已变化，请重新选择相框")
+    }
+    if (target && (!updateInfo(before, target).available || target.imageId !== firmware.imageId)) {
+      throw new Error("相框版本或型号已变化，请重新检查更新")
+    }
+    if ((before.phase && before.phase !== "idle") || diskBusy(before) || before.display_state === "busy" ||
+        before.weather_busy || before.pending_frame) throw new Error("请等待相框完成当前任务再升级")
+    if (["protect", "shutdown"].includes(before.power_mode) && !["charging", "full"].includes(before.charge)) {
+      throw new Error("相框电量过低，请接通电源后升级")
+    }
+    if (before.capacity && image.byteLength > before.capacity) throw new Error("固件超出升级分区容量")
+    progress(`正在上传固件 ${firmware.version}…`)
+    // 重启可能先于上传回执到达。只按原先读到的目标分区查询，绝不重复 POST。
+    let uploadError
     const response = await this.link.request("POST", "/ota", {
       body: image,
       timeout: 300000,
-      onUpload: (sent, total) => progress(`正在上传 ${Math.floor(sent * 100 / total)}%`),
+      onUpload: (sent, total) => {
+        if (total > 0) progress(`正在上传 ${Math.min(100, Math.floor(sent * 100 / total))}%`)
+      },
+    }).catch(error => {
+      if (!before.update_partition || owner.closed) throw error
+      uploadError = error
+      return null
     })
-    if (response.status < 200 || response.status >= 300) throw fail(response.status, response.body, "相框没有接收固件")
-    const uploaded = json(response.body)
-    progress("固件已上传，等待相框重启")
+    if (response && (response.status < 200 || response.status >= 300)) {
+      throw fail(response.status, response.body, "相框没有接收固件")
+    }
+    const uploaded = response ? json(response.body) : {}
+    progress(uploadError ? "正在核对相框是否收到固件…" : "固件已上传，等待相框重启")
     const deadline = Date.now() + 120000
     let awaitingVerification = false
     while (Date.now() < deadline) {
-      const status = await this.status().catch(() => null)
+      if (owner.closed) throw new Error("连接已变化，已停止确认升级")
+      const status = await this.status(3500).catch(() => null)
       if (status && status.phase === "rollback_failed") throw new Error("相框回退失败，请改用 USB 重新烧录")
       const matches = status && status.version === firmware.version &&
         status.running_partition === (uploaded.update_partition || before.update_partition)
-      if (matches && status.ready && (status.project !== firmware.project || status.image_id !== firmware.imageId)) {
+      if (status?.phase === "idle" && status.running_partition === before.running_partition &&
+          status.image_id === before.image_id && !matches) {
+        if (awaitingVerification) throw new Error("相框已自动回退到原固件")
+        if (uploadError) throw uploadError
+      }
+      if (matches && status.ready && (status.project !== firmware.project || status.image_id !== firmware.imageId ||
+          (target && (status.hardware !== target.hardware || status.build !== target.build)))) {
         throw new Error("运行中的固件与所选文件不一致，已停止确认，请等待相框回退")
       }
       if (matches && status.pending_verify && status.display_state === "dead") {
@@ -889,6 +934,9 @@ class FrameSession {
         if (!awaitingVerification) progress("正在等待相框完成启动自检")
         awaitingVerification = true
       } else if (matches && status.ready && status.pending_verify) {
+        if (owner.closed) throw new Error("连接已变化，已停止确认升级")
+        awaitingVerification = true
+        progress("启动自检通过，正在确认固件…")
         await this.confirm(status.running_partition, firmware.version, firmware.imageId).catch(() => {})
       } else if (matches && status.ready && !status.pending_verify && status.phase === "idle") {
         return firmware.version

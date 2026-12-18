@@ -2,8 +2,8 @@ const live = require("../../frame/live")
 const { durationLabel, chooseDuration } = require("../../frame/duration")
 const { forgetDeviceThumbs } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
-const { formatBytes, inspectFirmware } = require("../../frame/protocol")
-const firmwareCloud = require("../../frame/firmware")
+const { inspectFirmware } = require("../../frame/protocol")
+const { release, updateInfo, loadFirmware } = require("../../frame/firmware")
 const { wifiSummary, wifiFailure, validationError, standbyInfo, usbDiskInfo, pollWifi } = require("../../frame/wifi")
 const { userMessage } = require("../../frame/errors")
 
@@ -37,13 +37,12 @@ Page({
     wifiEditorOpen: false,
     keyboardBottom: 0,
     currentVersion: "",
-    checkingCloud: false,
-    files: [],
+    release,
+    update: {},
     selected: "",
     version: "",
     progress: "",
     error: "",
-    cloud: "",
     resetBusy: false,
     resetMessage: "",
     resetError: "",
@@ -119,7 +118,10 @@ Page({
     }
     this.setData({ playlist: null, playlistError: "", resetMessage: "" })
     this.syncPlaylist()
-    if (this.data.openSection === "ota") this.loadCloud()
+    if (session.openFirmware) {
+      session.openFirmware = false
+      this.setData({ openSection: "ota" }, () => wx.pageScrollTo({ selector: "#ota", duration: 200 }))
+    }
     if (connectionKind === "bluetooth") this.loadWifi()
     else {
       this.applyWifi(null, {
@@ -178,6 +180,7 @@ Page({
   },
 
   onFrameStatus(session, status, wasLocked) {
+    this.setData({ currentVersion: status?.version || "", update: updateInfo(status) })
     if (session && wasLocked && !this.data.diskBusy && session === this.pageSession) this.syncPlaylist()
     if (!status) {
       this.setData({ deviceInfo: [] })
@@ -212,7 +215,7 @@ Page({
     clearTimeout(this.usbTimer)
     if (next === "usb" && this.pageSession) this.loadWifi()
     if (next === "info" && this.pageSession) this.pageSession.liveStatus().catch(() => {})
-    if (next === "ota" && this.pageSession) this.loadCloud()
+    if (next === "ota" && this.pageSession && !this.data.busy) this.pageSession.liveStatus().catch(() => {})
   },
 
   noop() {},
@@ -432,43 +435,9 @@ Page({
     }
   },
 
-  async loadCloud() {
-    if (this.data.busy || this.data.wifiBusy || this.data.checkingCloud) return
-    if (!firmwareCloud.cloudReady()) {
-      this.setData({ cloud: "当前微信无法检查更新，可从聊天文件选择固件。", files: [] })
-      return
-    }
-    // 查询云端清单时仍允许使用本地文件和其他设置。
-    this.setData({ checkingCloud: true, cloud: "", files: [] })
-    try {
-      const result = await firmwareCloud.listFirmware()
-      const files = (result.files || []).map((file) => ({ ...file, sizeText: formatBytes(file.size) }))
-      this.setData({ files, cloud: files.length ? "" : "暂无可下载的固件。" })
-    } catch (error) {
-      console.warn("[firmware] list", error.errCode || error.code || "unavailable")
-      this.setData({ cloud: "暂时无法检查更新，请重试或从微信聊天文件选择固件。" })
-    } finally {
-      this.setData({ checkingCloud: false })
-    }
-  },
-
-  async chooseCloud(event) {
-    if (this.data.busy || this.data.wifiBusy) return
-    const file = this.data.files.find((item) => item.fileID === event.currentTarget.dataset.id)
-    if (!file) return
-    this.setData({ busy: true, error: "", progress: "正在下载固件…" })
-    try {
-      const downloaded = await firmwareCloud.downloadFirmware(file.fileID)
-      this.useImage(downloaded.data, file.name)
-    } catch (error) {
-      this.setData({ error: userMessage(error, "固件没有下载下来，请检查网络后重试。") })
-    } finally {
-      this.setData({ busy: false, progress: "" })
-    }
-  },
-
   chooseLocal() {
     if (this.data.busy || this.data.wifiBusy) return
+    const owner = workspace.current()
     wx.chooseMessageFile({
       count: 1,
       type: "file",
@@ -478,7 +447,9 @@ Page({
         if (!file) return
         wx.getFileSystemManager().readFile({
           filePath: file.path,
-          success: (read) => this.useImage(read.data, file.name),
+          success: (read) => {
+            if (owner && owner === workspace.current() && !this.data.busy) this.useImage(read.data, file.name)
+          },
           fail: () => this.setData({ error: "这个固件文件无法读取" }),
         })
       },
@@ -489,22 +460,25 @@ Page({
     try {
       const firmware = inspectFirmware(data)
       this.image = data
-      this.setData({ selected: name, version: firmware.version, error: "" })
+      this.setData({ selected: name, version: firmware.version, progress: "", error: "" })
     } catch (error) {
       this.image = null
       this.setData({ selected: "", version: "", error: "文件校验失败，请选择适用于此相框的 LumenFolio.bin。" })
     }
   },
 
-  confirmUpgrade() {
+  confirmUpgrade(event) {
+    const bundled = event.currentTarget.dataset.source === "bundled"
     const session = workspace.current()
     const image = this.image
-    if (!session || !image || this.data.wifiBusy) return
+    if (!session || this.data.busy || this.data.wifiBusy || this.data.resetBusy) return
+    if (bundled ? !updateInfo(session.lastStatus).available : !image) return
+    const version = bundled ? release.version : this.data.version
     wx.showModal({
       title: "确认升级",
-      content: `升级到 ${this.data.version}。升级期间保持相框供电和小程序打开。`,
+      content: `升级到 ${version}。升级期间保持相框供电和小程序打开。`,
       confirmText: "开始升级",
-      success: (result) => { if (result.confirm && session === workspace.current() && image === this.image) this.upgrade() },
+      success: (result) => { if (result.confirm && session === workspace.current() && image === this.image) this.upgrade(bundled) },
     })
   },
 
@@ -578,16 +552,23 @@ Page({
     }
   },
 
-  async upgrade() {
-    if (this.data.wifiBusy) return
+  async upgrade(bundled) {
+    if (this.data.busy || this.data.wifiBusy) return
     const session = workspace.current()
-    this.setData({ busy: true, error: "" })
+    if (!session) return
+    this.setData({ busy: true, error: "", progress: bundled ? "正在加载并校验固件…" : "正在检查相框…" })
     try {
-      const version = await session.upgrade(this.image, (progress) => this.setData({ progress }))
+      const image = bundled ? await loadFirmware() : this.image
+      if (session !== workspace.current()) throw new Error("连接已变化，请重新选择相框")
+      const version = await session.upgrade(image, progress => {
+        if (session === workspace.current()) this.setData({ progress })
+      }, bundled ? release : null)
       if (session !== workspace.current()) return
-      this.setData({ currentVersion: version, progress: `新固件 ${version} 已启动并确认` })
+      this.image = null
+      this.setData({ selected: "", version: "", currentVersion: version, progress: `新固件 ${version} 已启动并确认` })
     } catch (error) {
-      this.setData({ error: userMessage(error, "升级没有完成，请保持相框供电后重试。") })
+      if (session !== workspace.current()) return
+      this.setData({ progress: "", error: userMessage(error, "升级没有完成，请保持相框供电后重试。") })
     } finally {
       this.setData({ busy: false })
     }

@@ -65,7 +65,7 @@
 .\app\pc\LumenFolio.exe --host 192.168.137.42 frame 照片.png
 ```
 
-`--alg` 是[抖动预设序号](dither.md#预设)，默认 `1`（同向扫描的 Floyd-Steinberg）。导出的文件可放入 SD 卡根目录，用机身按键翻页显示。
+`--alg` 是[抖动预设序号](dither.md#预设)，默认 `1`（同向扫描的 Floyd-Steinberg）。导出的文件可放入 SD 卡 `image/`，用机身按键翻页显示。
 
 ## 帧格式与兼容性
 

@@ -1,6 +1,5 @@
 const { loadThumbIndex, coverEntries } = require("./frame/thumb")
 
-/** 云开发只用于下载固件。未开通时城市查询、配图与连接仍可用。 */
 App({
   onLaunch() {
     // 保留持久索引引用的预览，仅回收上次退出或淘汰时留下的孤立文件。
@@ -22,6 +21,5 @@ App({
       },
       fail: () => {},
     })
-    if (wx.cloud) wx.cloud.init({ traceUser: false })
   },
 })

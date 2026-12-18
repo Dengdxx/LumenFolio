@@ -26,6 +26,8 @@
 /** @brief SD 帧列表的单页上限和文件名缓冲上限。 */
 inline constexpr int BOARD_SD_MAX_FRAMES = 32;
 inline constexpr size_t BOARD_SD_FRAME_NAME_BYTES = 96;
+inline constexpr size_t BOARD_SD_FRAME_PATH_BYTES =
+    sizeof(BOARD_SD_MOUNT_POINT) + 16 + BOARD_SD_FRAME_NAME_BYTES;
 using board_sd_frame_names = char[BOARD_SD_MAX_FRAMES][BOARD_SD_FRAME_NAME_BYTES];
 
 /** @brief SD 卡 CID 稳定身份，用于绑定跨重启的恢复事务。 */
@@ -141,12 +143,12 @@ board_sd_hotplug_result board_sd_hotplug_tick(uint32_t now_ms, bool allow_storag
 int board_sd_list(const char *path, int max_entries);
 
 /**
- * @brief 根目录里 .bin 帧文件的个数（按文件名排序，不区分大小写）。
+ * @brief image/、LumenFolio/ 与旧根目录里 .bin 帧文件的个数（按文件名排序，不区分大小写）。
  *
  * @return 个数；未挂载或卡上没有帧文件返回 0。
  *
  * @note 每次调用都重新扫目录，卡上增删文件后不需要额外通知。
- * @note 只统计根目录文件，不递归子目录。
+ * @note 只统计这两个业务目录和迁移前根目录中的文件，不递归其他子目录。
  */
 int board_sd_frame_count(void);
 
@@ -154,7 +156,8 @@ int board_sd_frame_count(void);
  * @brief 取排序后第 index 个帧文件的完整路径。
  *
  * @param[in]  index 从 0 开始，序号来自 board_sd_frame_count() 的同一套排序。
- * @param[out] path  输出完整路径，形如 `/sdcard/frame1.bin`。
+ * @param[out] path  输出完整路径，形如 `/sdcard/image/frame1.bin` 或
+ *                   `/sdcard/LumenFolio/LF-memo.bin`。
  * @param[in]  size  缓冲长度，至少 64 字节。
  * @return ESP_OK 找到；ESP_ERR_NOT_FOUND 序号越界；ESP_ERR_INVALID_STATE 未挂载。
  *
@@ -162,11 +165,18 @@ int board_sd_frame_count(void);
  */
 esp_err_t board_sd_frame_at(int index, char *path, size_t size);
 
+/**
+ * @brief 把帧文件名解析为当前实际路径。
+ * @note 新布局优先返回 image/ 或 LumenFolio/ 下的路径；迁移前的根目录文件仍可解析。
+ *       文件不存在时返回 ESP_ERR_NOT_FOUND，调用方不要自行拼接目录。
+ */
+esp_err_t board_sd_resolve_frame_path(const char *name, char *path, size_t size);
+
 /** @brief 查找指定文件在翻页顺序中的序号，未找到返回 -1。 */
 int board_sd_frame_index(const char *name);
 
 /**
- * @brief 查询根目录帧文件名，按翻页顺序跳过坏帧头或截断的文件。
+ * @brief 查询 image/、LumenFolio/ 与旧根目录帧文件名，按翻页顺序跳过坏帧头或截断的文件。
  * @return ESP_OK 查询成功；ESP_ERR_INVALID_STATE 未挂载；ESP_FAIL 目录读取失败。
  * @note 只检查帧头和声明长度，压缩流由预览端解码时验证。
  */
@@ -182,7 +192,7 @@ esp_err_t board_sd_browse_frames(board_sd_frame_names &names, int &count);
 esp_err_t board_sd_browse_page(const char *after, int limit, board_sd_frame_page &page);
 
 /**
- * @brief 打开用于 HTTP 预览的单个根目录帧，返回应发送的编码长度。
+ * @brief 打开用于 HTTP 预览的单个帧，返回应发送的编码长度。
  * @return ESP_OK 成功；ESP_ERR_INVALID_ARG 文件名非法；ESP_ERR_NOT_FOUND 帧不可读取。
  * @note 浏览接口由 HTTP 任务独占，未读完或断开连接也要调用 close。
  *       若设备开始卸载，卸载方会关闭该文件，此后 read 返回错误。
@@ -190,13 +200,13 @@ esp_err_t board_sd_browse_page(const char *after, int limit, board_sd_frame_page
 esp_err_t board_sd_browse_open(const char *name, size_t &size);
 
 /**
- * @brief 在 SD 锁内校验根目录帧并删除原文件，不触发刷屏。
+ * @brief 在 SD 锁内校验普通照片并删除原文件，不触发刷屏。
  * @return ESP_OK 成功；ESP_ERR_INVALID_ARG 名称非法；ESP_ERR_INVALID_STATE 未挂载；
  *         ESP_ERR_NOT_FOUND 文件不存在；ESP_ERR_INVALID_RESPONSE 帧头非法；ESP_FAIL 存储错误。
  */
 esp_err_t board_sd_delete_frame(const char *name);
 
-/** @brief 一次根目录照片重命名所需的两阶段事务信息。 */
+/** @brief 一次普通照片重命名所需的两阶段事务信息。 */
 struct board_sd_rename_info {
     bool changed;
     bool case_only;
@@ -219,7 +229,7 @@ struct board_sd_rename_recovery {
 };
 
 /**
- * @brief 校验根目录普通照片并落盘重命名意图，不移动文件。
+ * @brief 校验普通照片并落盘重命名意图，不移动文件。
  * @note 目标按 FAT 规则不区分 ASCII 大小写查重；组件、未知附加区和无效帧均拒绝。
  *       同名完全一致时 changed=false 且不创建日志；调用方应及时提交或清理日志。
  */
@@ -246,7 +256,8 @@ esp_err_t board_sd_rename_finish();
 bool board_sd_rename_journal_pending();
 
 /**
- * @brief 保存已完整校验的编码帧，临时文件写完并关闭后才改名为根目录帧。
+ * @brief 保存已完整校验的编码帧，临时文件写完并关闭后才改名为目标帧。
+ * @note 普通照片写入 image/，天气与 LF-* 组件写入 LumenFolio/；迁移前根目录同名文件仍优先原位替换。
  * @return ESP_ERR_INVALID_ARG 文件名非法，ESP_ERR_INVALID_STATE 卡未挂载，
  *         ESP_ERR_NOT_ALLOWED 已有同名条目，ESP_ERR_NO_MEM 卡空间不足，ESP_FAIL 其他 I/O 错误。
  */
@@ -259,7 +270,7 @@ esp_err_t board_sd_browse_read(uint8_t *data, size_t size);
 void board_sd_browse_close();
 
 /**
- * @brief 独立打开根目录帧并解码到调用方工作区，避免与浏览文件共享读位置。
+ * @brief 独立打开帧并解码到调用方工作区，避免与浏览文件共享读位置。
  * @note 两块工作区均至少为 EPD_FRAME_PIXEL_BYTES 字节；读取期间持有 SD 锁。
  */
 esp_err_t board_sd_decode_frame(const char *name, uint8_t *pixels, uint8_t *compressed);
@@ -296,13 +307,13 @@ esp_err_t board_sd_snapshot_system(const char *name, uint8_t *bytes, size_t limi
 /** @brief 删除固件自带的系统设置文件及其原子写入残留；文件本就不存在时返回 ESP_OK。 */
 esp_err_t board_sd_remove_system(const char *name);
 
-/** @brief 原子写入根目录天气帧 weather.bin，供轮播、手动翻页与图库统一访问。 */
+/** @brief 原子写入 LumenFolio/weather.bin，供轮播、手动翻页与图库统一访问。 */
 esp_err_t board_sd_save_weather(const void *bytes, size_t size);
-/** @brief 读取根目录文件至多 limit 字节，成功返回实际长度，失败返回 0。 */
+/** @brief 读取帧文件至多 limit 字节，成功返回实际长度，失败返回 0。 */
 size_t board_sd_read_root(const char *name, void *bytes, size_t limit);
 
 /**
- * @brief 扫描根目录 .bin 帧并按默认字典序返回，供轮播自定义排序与浏览复用。
+ * @brief 扫描 image/、LumenFolio/ 与旧根目录 .bin 帧并按默认字典序返回，供轮播自定义排序与浏览复用。
  * @param[out] names           输出文件名数组（至少 max_count 项）。
  * @param[out] revisions       可选的文件版本数组（可传 nullptr）。
  * @param[in]  max_count       数组容量。
@@ -316,7 +327,7 @@ int board_sd_scan_frames(char (*names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_fram
 
 /** @brief 读出组件单文件尾部，调用者提供 kWidgetLimit + 1 字节，失败返回零。 */
 size_t board_sd_widget(const char *name, uint8_t *data);
-/** @brief 判断根目录文件是否按内容或保留名称属于天气/LFW 组件。 */
+/** @brief 判断帧文件是否按内容或保留名称属于天气/LFW 组件。 */
 bool board_sd_is_component_frame(const char *name);
 
 /** @brief weather.bin 的只读运行状态。 */
@@ -357,7 +368,7 @@ struct board_sd_reset_counts {
 };
 
 /**
- * @brief 只读预检根目录，确认哪些条目是普通照片、组件或无法识别的文件。
+ * @brief 只读预检 image/、LumenFolio/ 与旧根目录，确认哪些条目是普通照片、组件或无法识别的文件。
  * @note 只把帧长完整且无附加区或仅含合法内嵌缩略图的普通文件归为照片；组件、未知附加区、
  *       损坏帧和非帧文件均保留。不修改卡内容；若恢复出厂暂存目录已有内容或重命名日志
  *       尚未恢复则拒绝。同时返回当前卡的完整 CID 身份，供持久标记绑定原卡。
@@ -367,7 +378,7 @@ esp_err_t board_sd_reset_preflight(board_sd_reset_counts &counts, board_sd_card_
 /**
  * @brief 将预检确认的普通照片原子移入 LumenFolio 内部暂存目录。
  * @note 整个过程持有 SD 锁并核对 card 与当前挂载卡一致；任一步失败会尽量移回原名并返回错误。
- *       成功后根目录不再出现普通照片，重启后由 board_sd_reset_finish_photos() 删除暂存文件。
+ *       成功后 image/ 与旧根目录不再出现普通照片，重启后由 board_sd_reset_finish_photos() 删除暂存文件。
  */
 esp_err_t board_sd_reset_stage_photos(const board_sd_card_id &card, board_sd_reset_counts &counts);
 
@@ -375,18 +386,19 @@ esp_err_t board_sd_reset_stage_photos(const board_sd_card_id &card, board_sd_res
 esp_err_t board_sd_reset_rollback_photos(const board_sd_card_id &card);
 
 /**
- * @brief 暂存组件与天气缓存原稿，并原子生成规范空白模板。
- * @note 原稿保留在内部组件事务目录直到重启收尾或普通失败回滚完成；缓存路径在提交方向
- *       立即移出，未知、损坏或无法重建的文件不移动。
+ * @brief 暂存组件与天气缓存原稿，并按组件类型各生成一个规范空白模板。
+ * @note 原稿保留在内部组件事务目录直到重启收尾或普通失败回滚完成；天气、日历、备忘、
+ *       倒数日分别收敛为 weather.bin、LF-calendar.bin、LF-memo.bin、LF-countdown.bin。
+ *       未知、损坏或无法重建的文件不移动。
  */
 esp_err_t board_sd_reset_stage_components(const board_sd_card_id &card, board_sd_reset_counts &counts);
 /** @brief 普通失败时精确恢复已暂存的组件与缓存原稿。 */
 esp_err_t board_sd_reset_rollback_components(const board_sd_card_id &card);
-/** @brief 重启后完成组件空模板重建、清理原稿与天气缓存；可重复执行。 */
+/** @brief 重启后完成组件单模板收敛、清理原稿与天气缓存；可重复执行。 */
 esp_err_t board_sd_reset_finish_components(const board_sd_card_id &card);
 
 /**
- * @brief 重启后完成恢复出厂：删除根目录和暂存区的普通照片，保留组件与未知文件。
+ * @brief 重启后完成恢复出厂：删除 image/、旧根目录和暂存区的普通照片，保留单模板与未知文件。
  * @note 仅删除 card 匹配且可确认的普通照片；暂存区未知文件会尽量移回根目录并报告。可重复执行。
  */
 esp_err_t board_sd_reset_finish_photos(const board_sd_card_id &card, board_sd_reset_counts &counts);

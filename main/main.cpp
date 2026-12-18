@@ -202,7 +202,17 @@ std::atomic<bool> s_serial_console_resume_pending{false};
 
 extern "C" bool storage_write_locked_for_ota()
 {
-    return app_storage_maintenance_active() || app_factory_reset_in_progress();
+    // OTA 在状态锁内复核；显示任务持存储锁读取 OTA 状态，反向只能尝试加锁。
+    std::unique_lock lock(s_storage_mutex, std::try_to_lock);
+    return !lock || s_going_to_sleep || s_display_state == display_state::busy ||
+           app_storage_maintenance_active() || app_factory_reset_in_progress();
+}
+
+bool ota_writing()
+{
+    otaStatus_t status = {};
+    otaUpdateGetStatus(&status);
+    return status.phase == otaReceiving || status.phase == otaRebootPending;
 }
 
 const char *display_state_name()
@@ -754,8 +764,13 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_onl
         }
     }
 
-    char path[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES];
-    snprintf(path, sizeof(path), "%s/%s", BOARD_SD_MOUNT_POINT, sd_name);
+    char path[BOARD_SD_FRAME_PATH_BYTES] = {};
+    const esp_err_t path_err = board_sd_resolve_frame_path(sd_name, path, sizeof(path));
+    if (path_err != ESP_OK) {
+        if (is_weather) weather_finish(nullptr);
+        playlist_shown(sd_name, false);
+        return path_err;
+    }
     const DisplayBusyLight busy_light;
     if (transfer_id != 0) {
         update_transfer(transfer_id, transfer_stage::spi, "正在读取并准备画面");
@@ -796,7 +811,7 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_onl
 /** @brief 把卡上第 index 张读进帧缓冲并刷上屏。 */
 bool show_card_frame(int index, int count)
 {
-    char path[sizeof(BOARD_SD_MOUNT_POINT) + BOARD_SD_FRAME_NAME_BYTES] = {};
+    char path[BOARD_SD_FRAME_PATH_BYTES] = {};
     if (playlist_frame_at(index, path, sizeof(path)) != ESP_OK) {
         return false;
     }
@@ -1381,7 +1396,7 @@ void display_task(void *)
                     continue;
                 }
                 storage_lock.lock();
-                if (app_factory_reset_in_progress()) {
+                if (app_factory_reset_in_progress() || ota_writing()) {
                     storage_lock.unlock();
                     vTaskDelay(pdMS_TO_TICKS(50));
                     continue;
@@ -1410,6 +1425,13 @@ void display_task(void *)
                 vTaskDelay(pdMS_TO_TICKS(50));
                 continue;
             }
+        }
+        // 不在写 Flash 或即将重启时启动面板。失败退出 OTA 后继续处理排队的请求。
+        if (ota_writing()) {
+            storage_lock.unlock();
+            vTaskDelay(pdMS_TO_TICKS(200));
+            app_wake_display();
+            continue;
         }
         // 刷新期间翻页键被锁定；HTTP/串口命令在这里合并成一个净步数，只刷一次。
         int step = 0;

@@ -159,6 +159,7 @@ Component({
         this.syncFromSession()
         return
       }
+      if (session.upgrading) return
       // 蓝牙通道繁忙或正在切换局域网时跳过定时轮询，避免争抢 GATT 串行队列和射频时隙。
       const queueBusy = Boolean(session.link && session.link.queue && session.link.queue.pending > 0)
       if (!manual && session.link.kind === "bluetooth" &&

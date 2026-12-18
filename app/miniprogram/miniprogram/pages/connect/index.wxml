@@ -30,6 +30,15 @@
     <view wx:if="{{!diskBusy}}" class="live-chevron"></view>
   </view>
 
+  <button wx:if="{{connected && firmwareHint}}" class="task-bar tone-yellow" bindtap="openFirmware">
+    <view class="check-circle solid"><view class="line-icon sm icon-flash"></view></view>
+    <view class="task-content">
+      <view class="task-title">{{firmwareHint}}</view>
+      <view class="task-meta">相框固件更新</view>
+    </view>
+    <view class="task-pill">查看</view>
+  </button>
+
   <view class="notice-banner home-wifi-message" wx:if="{{connected && wifi.connected && homeWifiMessage}}">{{homeWifiMessage}}</view>
 
   <button class="task-bar tone-blue" wx:if="{{connected && currentKind === 'bluetooth' && !wifiLoading && wifi && wifi.configured === false}}" bindtap="openDeviceWifi" disabled="{{busy}}">

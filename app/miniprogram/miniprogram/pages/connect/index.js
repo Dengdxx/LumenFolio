@@ -1,4 +1,5 @@
 const live = require("../../frame/live")
+const { updateInfo } = require("../../frame/firmware")
 const { FrameSession, rememberAddress, rememberedAddress } = require("../../frame/session")
 const { watchFrames } = require("../../frame/link")
 const workspace = require("../../frame/workspace")
@@ -39,6 +40,18 @@ Page({
     wifiMessage: "",
     homeWifiMessage: "",
     keyboardBottom: 0,
+  },
+
+  onFrameStatus(session, status) {
+    const update = updateInfo(status)
+    this.setData({ firmwareHint: update.available ? update.label : "" })
+  },
+
+  openFirmware() {
+    const session = workspace.current()
+    if (!session) return
+    session.openFirmware = true
+    wx.switchTab({ url: "/pages/firmware/index" })
   },
 
   onLoad() {

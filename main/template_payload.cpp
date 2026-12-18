@@ -56,6 +56,8 @@ WidgetKind filename_group(const char *name)
 {
     if (name == nullptr) return WidgetKind::none;
     if (lumenfolio::storage::same_name(name, "LF-calendar.bin")) return WidgetKind::calendar;
+    if (lumenfolio::storage::same_name(name, "LF-memo.bin")) return WidgetKind::memo;
+    if (lumenfolio::storage::same_name(name, "LF-countdown.bin")) return WidgetKind::countdown;
     if (name[0] != '\0' && name[1] != '\0' && name[2] == '-' &&
         (name[0] == 'L' || name[0] == 'l') && (name[1] == 'F' || name[1] == 'f')) {
         if (starts_with_kind(name, "memo")) return WidgetKind::memo;
@@ -173,5 +175,46 @@ bool build_blank_component(const uint8_t *source, size_t source_size, const char
         return false;
     }
     out_size = tail_offset + tail_bytes;
+    return true;
+}
+
+bool build_canonical_blank_component(WidgetKind kind, uint8_t *out, size_t capacity,
+                                     size_t &out_size)
+{
+    out_size = 0;
+    if (kind == WidgetKind::none) return false;
+    const uint8_t version = kind == WidgetKind::calendar ? 2 : kind == WidgetKind::countdown ? 3 : 1;
+    const char *metadata = blank_metadata(kind);
+    size_t prefix = kWidgetPrefix;
+    if (version == 2) prefix = kCalHeaderBytes + kCalDayBytes;
+    if (version == 3) prefix = kAnnivPrefixBytes;
+    const size_t tail_bytes = prefix + strlen(metadata);
+    if (tail_bytes > kWidgetLimit || capacity < kBlankEpdFrameBytes ||
+        tail_bytes > capacity - kBlankEpdFrameBytes) {
+        return false;
+    }
+    const size_t epd_bytes = build_blank_epd1(out, capacity);
+    if (epd_bytes == 0 || epd_bytes != kBlankEpdFrameBytes) return false;
+
+    uint8_t *dst = out + epd_bytes;
+    memset(dst, 0, tail_bytes);
+    if (version == 1) memcpy(dst, "LFW1", 4);
+    else if (version == 2) memcpy(dst, "LFW2", 4);
+    else memcpy(dst, "LFW3", 4);
+
+    if (version == 2) {
+        uint8_t *header = dst + kWidgetPrefix + kCalAtlasBytes + kCalQuotesBytes;
+        put_u16(header + 0, 20089);
+        put_u16(header + 2, 1);
+        memset(header + 4, 0, kCalDayBytes);
+    }
+    memcpy(dst + prefix, metadata, strlen(metadata));
+
+    WidgetPayloadInfo verified;
+    if (!widget_payload_inspect(dst, tail_bytes, &verified) || verified.kind != kind ||
+        verified.version != version) {
+        return false;
+    }
+    out_size = epd_bytes + tail_bytes;
     return true;
 }

@@ -147,6 +147,12 @@ bool has_exact_name(const fs::path &directory, const std::string &name)
     return std::find(names.begin(), names.end(), name) != names.end();
 }
 
+bool has_frame_anywhere(const std::string &name)
+{
+    return fs::exists(test_path("image/" + name)) || fs::exists(test_path("LumenFolio/" + name)) ||
+           fs::exists(test_path(name));
+}
+
 std::vector<uint8_t> photo_frame(size_t payload_bytes = 8)
 {
     std::vector<uint8_t> frame(EPD_FRAME_ZLIB_HEADER_BYTES + payload_bytes, 0);
@@ -165,10 +171,10 @@ std::vector<uint8_t> photo_frame(size_t payload_bytes = 8)
     return frame;
 }
 
-std::vector<uint8_t> component_photo_frame()
+std::vector<uint8_t> component_photo_frame(
+    const std::string &json = R"({"kind":"memo","title":"t","body":"b"})")
 {
     auto frame = photo_frame();
-    const std::string json = R"({"kind":"memo","title":"t","body":"b"})";
     const size_t old_size = frame.size();
     frame.resize(old_size + kWidgetPrefix + json.size(), 0);
     std::memcpy(frame.data() + old_size, "LFW1", 4);
@@ -803,7 +809,8 @@ void seed_reset_settings_and_files()
     write_bytes(test_path("weather.bin"), photo_frame());
     write_bytes(test_path("LF-calendar.bin"), photo_frame());
     write_bytes(test_path("LF-memo-123.bin"), photo_frame());
-    write_bytes(test_path("LF-countdown-abc.bin"), component_photo_frame());
+    write_bytes(test_path("LF-countdown-abc.bin"),
+                component_photo_frame(R"({"kind":"countdown","title":"t","body":"b","target":1})"));
     write_bytes(test_path("renamed-component.bin"), component_photo_frame());
     write_bytes(test_path("unknown.bin"), std::vector<uint8_t>{'b', 'a', 'd'});
     write_bytes(test_path("notes.txt"), std::vector<uint8_t>{'h', 'i'});
@@ -903,7 +910,7 @@ void verify_reset_playlist_defaults(bool expect_extensions = true)
 void verify_factory_rollback_state(const std::string &original_playlist)
 {
     check(!factory_reset_pending(), "failed reset clears marker after rollback");
-    check(has_exact_name(root_path, "photo one.bin") && has_exact_name(root_path, "照片.bin"),
+    check(has_frame_anywhere("photo one.bin") && has_frame_anywhere("照片.bin"),
           "failed reset restores both ordinary photos");
     check(!fs::exists(test_path("LumenFolio/factory-reset-photos")),
           "failed reset removes empty staging directory");
@@ -914,7 +921,9 @@ void verify_factory_rollback_state(const std::string &original_playlist)
               std::all_of(city_label.begin(), city_label.end(),
                           [](uint8_t byte) { return byte == 0x5a; }),
           "failed reset restores the city label bitmap");
-    check(has_exact_name(root_path, "weather.bin") && has_exact_name(root_path, "LF-calendar.bin") &&
+    check(has_frame_anywhere("weather.bin") && has_frame_anywhere("LF-calendar.bin") &&
+              has_frame_anywhere("LF-memo-123.bin") && has_frame_anywhere("LF-countdown-abc.bin") &&
+              has_frame_anywhere("renamed-component.bin") &&
               has_exact_name(root_path, "unknown.bin") && has_exact_name(root_path, "notes.txt"),
           "failed reset leaves components and unknown files untouched");
     check(hostNvsGetStr("wifi", "ssid") == "user-net" &&
@@ -999,21 +1008,25 @@ void test_factory_reset_full_and_card_binding()
     check(result.counts.photos == 2, "two ordinary photos staged");
     check(result.counts.components == 5, "components counted and preserved");
     check(result.counts.uncertain == 1, "unknown trailing frame retained");
-    check(!has_exact_name(root_path, "photo one.bin") && !has_exact_name(root_path, "照片.bin"),
-          "ordinary photos removed from root into staging");
-    check(has_exact_name(root_path, "weather.bin") && has_exact_name(root_path, "LF-calendar.bin") &&
-              has_exact_name(root_path, "LF-memo-123.bin") && has_exact_name(root_path, "LF-countdown-abc.bin") &&
-              has_exact_name(root_path, "renamed-component.bin"),
-          "all component variants preserved");
+    check(!has_frame_anywhere("photo one.bin") && !has_frame_anywhere("照片.bin"),
+          "ordinary photos removed from card");
+    check(has_exact_name(test_path("LumenFolio"), "weather.bin") &&
+              has_exact_name(test_path("LumenFolio"), "LF-calendar.bin") &&
+              has_exact_name(test_path("LumenFolio"), "LF-memo.bin") &&
+              has_exact_name(test_path("LumenFolio"), "LF-countdown.bin"),
+          "one canonical template per component type preserved");
+    check(!has_frame_anywhere("LF-memo-123.bin") && !has_frame_anywhere("LF-countdown-abc.bin") &&
+              !has_frame_anywhere("renamed-component.bin"),
+          "non-canonical component instances removed");
     check(has_exact_name(root_path, "unknown.bin") && has_exact_name(root_path, "notes.txt") &&
               has_exact_name(root_path, "LumenFolio-rename-0.tmp"),
           "unknown files and similar temporary names preserved");
     check(!fs::exists(test_path("LumenFolio/weather.cache")), "weather cache cleared");
     check(!fs::exists(test_path("LumenFolio/weather.city")), "weather city label cleared");
-    const auto blank = read_bytes(test_path("weather.bin"));
+    const auto blank = read_bytes(test_path("LumenFolio/weather.bin"));
     check(is_blank_epd1(blank.data(), blank.size()), "blank weather pixels");
-    for (const char *name : {"LF-calendar.bin", "LF-memo-123.bin", "LF-countdown-abc.bin", "renamed-component.bin"}) {
-        const auto bytes = read_bytes(test_path(name));
+    for (const char *name : {"LF-calendar.bin", "LF-memo.bin", "LF-countdown.bin"}) {
+        const auto bytes = read_bytes(test_path(std::string("LumenFolio/") + name));
         WidgetPayloadInfo info;
         check(bytes.size() > kBlankEpdFrameBytes && is_blank_epd1(bytes.data(), kBlankEpdFrameBytes) &&
               widget_payload_inspect(bytes.data() + kBlankEpdFrameBytes, bytes.size() - kBlankEpdFrameBytes, &info) &&
@@ -1032,21 +1045,25 @@ void test_factory_reset_full_and_card_binding()
     check(has_exact_name(test_path("LumenFolio/factory-reset-photos"), "photo one.bin") &&
               has_exact_name(test_path("LumenFolio/factory-reset-photos"), "unknown.tmp"),
           "near-CID card staging untouched");
-    check(has_exact_name(root_path, "weather.bin"), "near-CID card root untouched");
+    check(has_exact_name(test_path("LumenFolio"), "weather.bin"), "near-CID card templates untouched");
     board_sd_test_set_card_identity(kCards.second);
     check(!factory_reset_resume_sd(false), "mismatched card cannot resume reset");
     check(factory_reset_pending(), "mismatched card retains marker");
     check(has_exact_name(test_path("LumenFolio/factory-reset-photos"), "photo one.bin") &&
               has_exact_name(test_path("LumenFolio/factory-reset-photos"), "unknown.tmp"),
           "mismatched card staging untouched");
-    check(has_exact_name(root_path, "weather.bin"), "mismatched card root untouched");
+    check(has_exact_name(test_path("LumenFolio"), "weather.bin"), "mismatched card templates untouched");
 
     board_sd_test_set_card_identity(kCards.first);
     check(factory_reset_resume_sd(false), "original card resumes reset");
     check(!factory_reset_pending(), "marker cleared after resume");
     check(!fs::exists(test_path("LumenFolio/factory-reset-photos")), "staging directory removed");
     check(has_exact_name(root_path, "unknown.tmp"), "staging unknown moved back to root");
-    check(has_exact_name(root_path, "weather.bin") && has_exact_name(root_path, "LF-countdown-abc.bin"),
+    check(has_exact_name(test_path("LumenFolio"), "weather.bin") &&
+              has_exact_name(test_path("LumenFolio"), "LF-calendar.bin") &&
+              has_exact_name(test_path("LumenFolio"), "LF-memo.bin") &&
+              has_exact_name(test_path("LumenFolio"), "LF-countdown.bin") &&
+              !has_frame_anywhere("LF-countdown-abc.bin"),
           "components survive resume");
 
     Fixture preserve;
@@ -1170,9 +1187,13 @@ void test_factory_reset_rollback_and_resume_interruptions()
         check(factory_reset_pending(), "marker survives interrupted resume " + point);
         check(factory_reset_resume_sd(false), "retry completes interrupted resume " + point);
         check(!factory_reset_pending(), "marker clears after resumed reset " + point);
-        check(!has_exact_name(root_path, "photo one.bin") && !has_exact_name(root_path, "照片.bin"),
+        check(!has_frame_anywhere("photo one.bin") && !has_frame_anywhere("照片.bin"),
               "photos remain removed after interrupted resume " + point);
-        check(has_exact_name(root_path, "weather.bin") && has_exact_name(root_path, "unknown.bin"),
+        check(has_exact_name(test_path("LumenFolio"), "weather.bin") &&
+                  has_exact_name(test_path("LumenFolio"), "LF-calendar.bin") &&
+                  has_exact_name(test_path("LumenFolio"), "LF-memo.bin") &&
+                  has_exact_name(test_path("LumenFolio"), "LF-countdown.bin") &&
+                  has_exact_name(root_path, "unknown.bin"),
               "components survive interrupted resume " + point);
         verify_reset_nvs(false);
         verify_reset_playlist_defaults();
@@ -1201,9 +1222,12 @@ void test_factory_reset_power_loss_resume()
         check(factory_reset_pending(), "pending marker survives " + point);
         check(factory_reset_resume_sd(false), "reboot resume completes " + point);
         check(!factory_reset_pending(), "marker cleared after resume " + point);
-        check(!has_exact_name(root_path, "photo one.bin") && !has_exact_name(root_path, "照片.bin"),
+        check(!has_frame_anywhere("photo one.bin") && !has_frame_anywhere("照片.bin"),
               "user photos removed after resume " + point);
-        check(has_exact_name(root_path, "weather.bin") && has_exact_name(root_path, "LF-calendar.bin") &&
+        check(has_exact_name(test_path("LumenFolio"), "weather.bin") &&
+                  has_exact_name(test_path("LumenFolio"), "LF-calendar.bin") &&
+                  has_exact_name(test_path("LumenFolio"), "LF-memo.bin") &&
+                  has_exact_name(test_path("LumenFolio"), "LF-countdown.bin") &&
                   has_exact_name(root_path, "unknown.bin") && has_exact_name(root_path, "notes.txt"),
               "components and unknown files preserved after resume " + point);
         verify_reset_nvs(false);
