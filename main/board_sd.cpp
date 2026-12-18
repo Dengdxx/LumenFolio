@@ -71,6 +71,7 @@ constexpr const char *kFrameDirs[] = {kImageFolder, kSystemFolder, BOARD_SD_MOUN
 
 esp_err_t component_has_user_data_locked(const char *path, bool &has_user_data);
 bool canonical_blank_matches_locked(const char *name, bool weather, WidgetKind kind);
+bool file_matches_canonical_blank_locked(const char *path, const char *name, bool weather, WidgetKind kind);
 
 struct ResetCacheFile {
     const char *path;
@@ -358,6 +359,32 @@ esp_err_t unique_photo_name_locked(const char *folder, const char *name, char *o
     return ESP_FAIL;
 }
 
+/** @brief 为无法归入系统模板的旧组件生成 image/ 下可见的普通照片名。 */
+esp_err_t unique_legacy_component_photo_name_locked(const char *name, char *out, size_t size)
+{
+    const size_t length = strlen(name);
+    if (length < 5 || strcmp(name + length - 4, ".bin") != 0) return ESP_ERR_INVALID_ARG;
+    const char *stem = name;
+    size_t stem_length = length - 4;
+    if (stem_length > 3 && strncasecmp(stem, "LF-", 3) == 0) {
+        stem += 3;
+        stem_length -= 3;
+    }
+    if (stem_length == 0) return ESP_ERR_INVALID_ARG;
+    uint64_t seed = static_cast<uint64_t>(time(nullptr)) * 1000ULL;
+    if (seed < 1000000000000ULL) seed = 1790000000000ULL;
+    for (uint64_t candidate = seed; candidate < seed + 10000; ++candidate) {
+        const int written = snprintf(out, size, "%.*s-%013llu.bin",
+                                     static_cast<int>(stem_length), stem,
+                                     static_cast<unsigned long long>(candidate));
+        if (written < 0 || static_cast<size_t>(written) >= size) return ESP_ERR_INVALID_SIZE;
+        if (!lumenfolio::storage::valid_frame_name(out)) continue;
+        if (lumenfolio::storage::system_component_name(out)) continue;
+        if (!frame_name_exists_in_folder_locked(kImageFolder, out)) return ESP_OK;
+    }
+    return ESP_FAIL;
+}
+
 esp_err_t unique_widget_instance_name_locked(WidgetKind kind, char *out, size_t size)
 {
     if (kind != WidgetKind::memo && kind != WidgetKind::countdown) return ESP_ERR_INVALID_ARG;
@@ -398,6 +425,16 @@ esp_err_t move_legacy_file_locked(const char *source, const char *name,
 
     const WidgetKind kind = widget_filename_kind(name);
     if (kind == WidgetKind::memo || kind == WidgetKind::countdown) {
+        if (lumenfolio::storage::system_template_name(name)) {
+            bool source_user = false;
+            const esp_err_t inspect = component_has_user_data_locked(source, source_user);
+            if (inspect != ESP_OK) source_user = true;
+            if (!source_user) {
+                if (unlink(source) != 0 && errno != ENOENT) return ESP_FAIL;
+                moved = true;
+                return ESP_OK;
+            }
+        }
         char unique[BOARD_SD_FRAME_NAME_BYTES] = {};
         err = unique_widget_instance_name_locked(kind, unique, sizeof(unique));
         if (err != ESP_OK) return err;
@@ -431,13 +468,12 @@ esp_err_t move_legacy_file_locked(const char *source, const char *name,
                                       ? canonical_blank_matches_locked(kWeatherName, true, WidgetKind::none)
                                       : canonical_blank_matches_locked(kCalendarName, false, WidgetKind::calendar);
         bool source_user = false;
-        if (target_blank) {
-            if (weather) {
-                source_user = true;
-            } else {
-                const esp_err_t inspect = component_has_user_data_locked(source, source_user);
-                if (inspect != ESP_OK) return inspect;
-            }
+        if (weather) {
+            source_user = !file_matches_canonical_blank_locked(
+                source, kWeatherName, true, WidgetKind::none);
+        } else {
+            const esp_err_t inspect = component_has_user_data_locked(source, source_user);
+            if (inspect != ESP_OK) source_user = true;
         }
         if (target_blank && source_user) {
             char backup[kFramePathBytes + 8];
@@ -453,7 +489,21 @@ esp_err_t move_legacy_file_locked(const char *source, const char *name,
             ESP_LOGI(kTag, "系统模板冲突，已保留用户内容：%s", name);
             return ESP_OK;
         }
-        ESP_LOGW(kTag, "旧目录文件与系统模板冲突，保留原文件：%s", name);
+        if (!source_user) {
+            if (unlink(source) != 0 && errno != ENOENT) return ESP_FAIL;
+            moved = true;
+            return ESP_OK;
+        }
+        // 目标已有用户内容时，把旧根目录里的另一份用户内容保留为 image/ 下可见的普通照片。
+        char unique[BOARD_SD_FRAME_NAME_BYTES] = {};
+        err = unique_legacy_component_photo_name_locked(name, unique, sizeof(unique));
+        if (err != ESP_OK) return err;
+        char unique_path[kFramePathBytes];
+        err = frame_path_in_folder(kImageFolder, unique, unique_path, sizeof(unique_path));
+        if (err != ESP_OK) return err;
+        if (rename(source, unique_path) != 0) return ESP_FAIL;
+        moved = true;
+        ESP_LOGW(kTag, "系统模板冲突，已把旧文件保留为 %s", unique);
         return ESP_OK;
     }
 
@@ -539,9 +589,7 @@ esp_err_t migrate_legacy_frames_locked()
     }
     closedir(root);
     if (count == 0) {
-        err = cleanup_system_folder_locked();
-        if (err == ESP_OK) err = ensure_canonical_templates_locked();
-        return err;
+        return cleanup_system_folder_locked();
     }
     auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
         heap_caps_calloc(count, BOARD_SD_FRAME_NAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -590,7 +638,6 @@ esp_err_t migrate_legacy_frames_locked()
     }
     heap_caps_free(names);
     if (err == ESP_OK) err = cleanup_system_folder_locked();
-    if (err == ESP_OK) err = ensure_canonical_templates_locked();
     if (err == ESP_OK && rmdir(kResetComponents) != 0 && errno != ENOENT && errno != ENOTEMPTY) {
         err = ESP_FAIL;
     }
@@ -652,7 +699,13 @@ void recover_component_backups_locked()
                 if (stat(target, &info) != 0 && errno == ENOENT) {
                     rename(source, target);
                 } else if (S_ISREG(info.st_mode)) {
-                    if (valid_frame_file_locked(target, kWeatherName)) {
+                    bool keep_target = valid_frame_file_locked(target, kWeatherName);
+                    if (keep_target &&
+                        file_matches_canonical_blank_locked(target, kWeatherName, true, WidgetKind::none) &&
+                        !file_matches_canonical_blank_locked(source, kWeatherName, true, WidgetKind::none)) {
+                        keep_target = false;
+                    }
+                    if (keep_target) {
                         unlink(source);
                     } else {
                         unlink(target);
@@ -681,7 +734,25 @@ void recover_component_backups_locked()
             if (stat(target, &info) != 0 && errno == ENOENT) {
                 rename(source, target);
             } else if (S_ISREG(info.st_mode)) {
-                if (valid_frame_file_locked(target, target_name)) {
+                bool keep_target = valid_frame_file_locked(target, target_name);
+                if (keep_target && lumenfolio::storage::system_template_name(target_name)) {
+                    bool target_blank = false;
+                    bool source_blank = false;
+                    if (lumenfolio::storage::same_name(target_name, kWeatherName)) {
+                        target_blank = file_matches_canonical_blank_locked(
+                            target, target_name, true, WidgetKind::none);
+                        source_blank = file_matches_canonical_blank_locked(
+                            source, target_name, true, WidgetKind::none);
+                    } else {
+                        const WidgetKind kind = widget_filename_kind(target_name);
+                        target_blank = file_matches_canonical_blank_locked(
+                            target, target_name, false, kind);
+                        source_blank = file_matches_canonical_blank_locked(
+                            source, target_name, false, kind);
+                    }
+                    if (target_blank && !source_blank) keep_target = false;
+                }
+                if (keep_target) {
                     unlink(source);
                 } else {
                     unlink(target);
@@ -901,6 +972,12 @@ esp_err_t board_sd_mount()
     // FAT 覆盖需两次改名。掉电时优先保留已提交的文件，否则恢复最近一份有效组件。
     recover_component_backups_locked();
     recover_system_backups_locked();
+    if (!reset_transaction_present_locked()) {
+        const esp_err_t template_err = ensure_canonical_templates_locked();
+        if (template_err != ESP_OK) {
+            ESP_LOGW(kTag, "系统模板补齐未完成：%s", esp_err_to_name(template_err));
+        }
+    }
     s_card = card;
     sdmmc_card_print_info(stdout, card);
     ESP_LOGI(kTag, "已挂载到 %s", BOARD_SD_MOUNT_POINT);
@@ -2234,18 +2311,23 @@ bool canonical_component_name(bool weather, WidgetKind kind, const char *name)
     return false;
 }
 
-bool canonical_blank_matches_locked(const char *name, bool weather, WidgetKind kind)
+bool file_matches_canonical_blank_locked(const char *path, const char *name, bool weather, WidgetKind kind)
 {
     if (!canonical_component_name(weather, kind, name)) return false;
     uint8_t *bytes = nullptr;
     size_t size = 0;
     if (build_canonical_blank_for_kind(weather, kind, bytes, size) != ESP_OK) return false;
-    char target[kFramePathBytes];
     bool matches = false;
-    const esp_err_t err = frame_path_in_folder(kSystemFolder, name, target, sizeof(target));
-    if (err == ESP_OK) root_file_matches(target, bytes, size, matches);
+    root_file_matches(path, bytes, size, matches);
     heap_caps_free(bytes);
     return matches;
+}
+
+bool canonical_blank_matches_locked(const char *name, bool weather, WidgetKind kind)
+{
+    char target[kFramePathBytes];
+    if (frame_path_in_folder(kSystemFolder, name, target, sizeof(target)) != ESP_OK) return false;
+    return file_matches_canonical_blank_locked(target, name, weather, kind);
 }
 
 esp_err_t delete_canonical_blank_locked(const char *name, bool weather, WidgetKind kind)
@@ -2804,7 +2886,6 @@ esp_err_t delete_frame_locked(const char *name, bool allow_user_widget)
         allow_user_widget &&
         scan.kind == lumenfolio::storage::ResetEntryKind::component &&
         widget_filename_kind(name) != WidgetKind::none &&
-        strcmp(folder_for_path(path), kImageFolder) == 0 &&
         !lumenfolio::storage::system_template_name(name);
     if (scan.kind == lumenfolio::storage::ResetEntryKind::component ||
         (scan.kind == lumenfolio::storage::ResetEntryKind::uncertain && scan.frame_valid)) {
