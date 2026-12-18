@@ -730,10 +730,9 @@ function appendThumbTrailer(frameBuffer, lth2) {
   return out.buffer
 }
 
-/** 蓝牙上传时剥离尾部 LTHF 缩略图块，保持主帧最紧凑；未携带尾部时原样返回。 */
-function stripThumbTrailer(buffer) {
+function thumbOffset(buffer) {
   const bytes = new Uint8Array(buffer)
-  if (bytes.length < 16) return buffer
+  if (bytes.length < 16) return 0
   let frameBytes = 0
   if (bytes[0] === 0x45 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x31) {
     frameBytes = 12 + PANEL_WIDTH * PANEL_HEIGHT / 2
@@ -741,13 +740,26 @@ function stripThumbTrailer(buffer) {
     const payload = (bytes[12] | (bytes[13] << 8) | (bytes[14] << 16) | (bytes[15] << 24)) >>> 0
     frameBytes = 16 + payload
   }
-  if (!frameBytes || bytes.length <= frameBytes) return buffer
+  if (!frameBytes || bytes.length <= frameBytes) return 0
   if (bytes.length >= frameBytes + 8 &&
       bytes[bytes.length - 4] === 0x4c && bytes[bytes.length - 3] === 0x54 &&
       bytes[bytes.length - 2] === 0x48 && bytes[bytes.length - 1] === 0x46) {
-    return buffer.slice(0, frameBytes)
+    return frameBytes
   }
-  return buffer
+  return 0
+}
+
+/** 蓝牙仅发主帧，本地保留同一份 LTH2 供落盘后复用。 */
+function stripThumbTrailer(buffer) {
+  const offset = thumbOffset(buffer)
+  return offset ? buffer.slice(0, offset) : buffer
+}
+
+function frameThumbnail(buffer) {
+  const offset = thumbOffset(buffer)
+  const length = buffer.byteLength - offset - 8
+  if (!offset || length < 260 || new DataView(buffer).getUint32(buffer.byteLength - 8, true) !== length) return null
+  return new Uint8Array(buffer, offset, length)
 }
 
 function encode(indices, options = {}) {
@@ -800,6 +812,7 @@ module.exports = {
   encodeThumbLth2,
   appendThumbTrailer,
   stripThumbTrailer,
+  frameThumbnail,
   calibratedMix,
   nearestTwo,
   INK_NAMES,

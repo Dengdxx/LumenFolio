@@ -92,8 +92,34 @@ function decodePackBits(bytes, start, total) {
   return indices
 }
 
+// LTH3 将 RGB565 分成 G、R-G/2、B-G/2 三个差分平面，每行从零重新累加。
+function decodeCover(bytes, width, height) {
+  if (width !== 60 || height !== 80) throw new Error("封面尺寸与预期不一致")
+  const count = width * height
+  const delta = inflateZlib(bytes.subarray(4), count * 3)
+  if (delta.length !== count * 3) throw new Error("封面数据长度异常")
+  const raw = new Uint8Array(count * 2)
+  for (let row = 0; row < count; row += width) {
+    let green = 0, red = 0, blue = 0
+    for (let i = row; i < row + width; i++) {
+      green = (green + delta[i]) & 63
+      red = (red + delta[count + i]) & 31
+      blue = (blue + delta[2 * count + i]) & 31
+      const base = green >> 1
+      const pixel = (((red + base) & 31) << 11) | (green << 5) | ((blue + base) & 31)
+      raw[2 * i] = pixel & 255
+      raw[2 * i + 1] = pixel >> 8
+    }
+  }
+  return raw
+}
+
 function bmpFromThumb(data, width, height) {
   const bytes = new Uint8Array(data)
+  if (bytes.length < width * height * 2 && bytes[0] === 76 && bytes[1] === 84 &&
+      bytes[2] === 72 && bytes[3] === 51) {
+    return bmp(decodeCover(bytes, width, height), width, height)
+  }
   if (bytes.length >= 260 && bytes[0] === 0x4c && bytes[1] === 0x54 && bytes[2] === 0x48 &&
       (bytes[3] === 0x31 || bytes[3] === 0x32)) {
     const indices = bytes[3] === 0x32
@@ -117,6 +143,7 @@ function writeThumbnail(data) {
   })
 }
 
+const MAX_THUMB_CACHE = 48
 const THUMB_CACHE_STORAGE = "lumenfolio-thumb-cache-v1"
 
 function fileExists(path) {
@@ -211,7 +238,25 @@ function saveThumbIndex(map) {
       entries.push({ key, path })
     }
     wx.setStorageSync(THUMB_CACHE_STORAGE, entries)
-  } catch {}
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 图库下载和上传回填共用淘汰规则，提交成功后才回收被替换的文件。 */
+function cacheThumbnail(index, key, path, displayed) {
+  const next = new Map(index)
+  next.delete(key)
+  next.set(key, path)
+  while (next.size > MAX_THUMB_CACHE) next.delete(next.keys().next().value)
+  if (!saveThumbIndex(next)) return false
+  for (const [oldKey, oldPath] of index) {
+    if (next.get(oldKey) !== oldPath && oldPath !== displayed && oldPath !== path) removeFile(oldPath)
+  }
+  index.clear()
+  for (const [name, file] of next) index.set(name, file)
+  return true
 }
 
 function removeFile(path) {
@@ -234,4 +279,4 @@ function forgetDeviceThumbs(identity) {
   saveThumbIndex(index)
 }
 
-module.exports = { coverEntries, findThumb, findCover, saveCover, forgetDeviceThumbs, bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex }
+module.exports = { MAX_THUMB_CACHE, cacheThumbnail, coverEntries, findThumb, findCover, saveCover, forgetDeviceThumbs, bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex }

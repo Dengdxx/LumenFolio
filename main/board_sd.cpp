@@ -1502,6 +1502,17 @@ esp_err_t board_sd_browse_page(const char *after, int limit, board_sd_frame_page
     }
 }
 
+bool board_sd_frame_metadata(const char *name, board_sd_card_id &card, board_sd_frame_revision &revision)
+{
+    std::lock_guard lock(s_sd_mutex);
+    if (!is_frame_name(name) || !capture_card_identity_locked(s_card.load(), card)) return false;
+    size_t size = 0;
+    FILE *file = open_browse_frame(name, size, &revision);
+    if (!file) return false;
+    fclose(file);
+    return true;
+}
+
 esp_err_t board_sd_browse_open(const char *name, size_t &size)
 {
     if (!is_frame_name(name)) {

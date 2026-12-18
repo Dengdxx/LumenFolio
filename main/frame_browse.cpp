@@ -151,7 +151,19 @@ size_t packbits_row(const uint8_t *src, size_t len, uint8_t *dst)
     return out;
 }
 
-enum class thumb_format : uint8_t { raw, rle, lth2 };
+enum class thumb_format : uint8_t { raw, rle, lth2, lth3 };
+
+bool compress_thumb(const uint8_t *src, size_t bytes, uint8_t *dst, size_t &capacity)
+{
+    auto *comp = static_cast<tdefl_compressor *>(
+        heap_caps_malloc(sizeof(tdefl_compressor), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!comp) return false;
+    size_t consumed = bytes;
+    tdefl_init(comp, nullptr, nullptr, TDEFL_WRITE_ZLIB_HEADER | TDEFL_GREEDY_PARSING_FLAG | 8);
+    const auto status = tdefl_compress(comp, src, &consumed, dst, &capacity, TDEFL_FINISH);
+    heap_caps_free(comp);
+    return status == TDEFL_STATUS_DONE && consumed == bytes;
+}
 
 size_t write_thumb_palette_header(uint8_t *out, char version, uint16_t width, uint16_t height)
 {
@@ -219,18 +231,9 @@ bool make_thumbnail_lth2(const uint8_t *frame, uint8_t *out, size_t *out_bytes)
         if (!thumb_row_indices(frame, y, indices + y * width)) return false;
     }
 
-    auto *comp = static_cast<tdefl_compressor *>(
-        heap_caps_malloc(sizeof(tdefl_compressor), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (comp == nullptr) return make_thumbnail_rle(frame, out, out_bytes);
-
     write_thumb_palette_header(out, '2', width, height);
-    size_t in_len = pixel_count;
     size_t out_len = max_zbytes;
-    tdefl_init(comp, nullptr, nullptr, TDEFL_WRITE_ZLIB_HEADER | TDEFL_GREEDY_PARSING_FLAG | 8);
-    const tdefl_status status = tdefl_compress(comp, indices, &in_len, out + header_bytes, &out_len, TDEFL_FINISH);
-    heap_caps_free(comp);
-
-    if (status == TDEFL_STATUS_DONE && in_len == pixel_count) {
+    if (compress_thumb(indices, pixel_count, out + header_bytes, out_len)) {
         *out_bytes = header_bytes + out_len;
         return true;
     }
@@ -287,6 +290,38 @@ bool make_thumbnail(const uint8_t *frame, uint8_t *out, size_t scale)
         }
     }
     return true;
+}
+
+// LTH3 仅用于 60×80 封面。分离亮度相近的绿色和两个色差，再按行差分。
+// 原图、差分和压缩结果分区复用解码工作区，压缩失败或无收益时保留 RGB565。
+void compress_cover(uint8_t *scratch, size_t &bytes)
+{
+    constexpr size_t width = EPD_FRAME_WIDTH / 20;
+    constexpr size_t count = width * (EPD_FRAME_HEIGHT / 20);
+    constexpr size_t raw = count * 2;
+    static_assert(raw * 2 + count * 3 <= EPD_FRAME_PIXEL_BYTES);
+    uint8_t *delta = scratch + raw;
+    uint8_t *encoded = delta + count * 3;
+    int prev_green = 0, prev_red = 0, prev_blue = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (i % width == 0) prev_green = prev_red = prev_blue = 0;
+        const int pixel = scratch[i * 2] | (scratch[i * 2 + 1] << 8);
+        const int green = (pixel >> 5) & 63;
+        const int red = (pixel >> 11) - (green >> 1);
+        const int blue = (pixel & 31) - (green >> 1);
+        delta[i] = static_cast<uint8_t>(green - prev_green);
+        delta[count + i] = static_cast<uint8_t>(red - prev_red);
+        delta[count * 2 + i] = static_cast<uint8_t>(blue - prev_blue);
+        prev_green = green;
+        prev_red = red;
+        prev_blue = blue;
+    }
+    size_t length = raw - 5;
+    if (compress_thumb(delta, count * 3, encoded, length)) {
+        memcpy(scratch, "LTH3", 4);
+        memcpy(scratch + 4, encoded, length);
+        bytes = length + 4;
+    }
 }
 
 int hex_digit(char ch)
@@ -516,6 +551,13 @@ esp_err_t save_sd_upload(httpd_req_t *request, const char *name, const uint8_t *
     return err;
 }
 
+void format_revision(char (&out)[64], uint32_t manufacturer, uint32_t serial,
+                     const board_sd_frame_revision &file)
+{
+    snprintf(out, sizeof(out), "%" PRIx32 ":%" PRIx32 ":%zu:%" PRId64,
+             manufacturer, serial, file.bytes, file.modified);
+}
+
 /** @brief 接收并校验完整帧，保存至 SD 后返回送屏回执。 */
 esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = false)
 {
@@ -620,9 +662,19 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = 
     app_gallery_changed();
     const bool visible = playlist_frame_visible(sd_name);
     const uint32_t id = visible ? app_post_transfer_display(display_cmd::pick_sd, sd_name) : 0;
-    char body[64];
-    snprintf(body, sizeof(body), "{\"id\":%" PRIu32 ",\"queued\":%s}", id,
-             visible ? "true" : "false");
+    char body[224];
+    board_sd_card_id card{};
+    board_sd_frame_revision file{};
+    if (!component && visible && board_sd_frame_metadata(sd_name, card, file)) {
+        char revision[64];
+        format_revision(revision, card.mfg_id, card.serial, file);
+        snprintf(body, sizeof(body), "{\"id\":%" PRIu32 ",\"queued\":true,\"revision\":\"%s\","
+                 "\"card_id\":%" PRIu32 ",\"usb_revision\":%" PRIu32 ",\"gallery_version\":%" PRIu32 "}",
+                 id, revision, card.serial, app_usb_revision(), app_gallery_version());
+    } else {
+        snprintf(body, sizeof(body), "{\"id\":%" PRIu32 ",\"queued\":%s}", id,
+                 visible ? "true" : "false");
+    }
     httpd_resp_set_status(request, "202 Accepted");
     httpd_resp_set_type(request, "application/json");
     return httpd_resp_sendstr(request, body);
@@ -787,8 +839,7 @@ esp_err_t handle_frame_list(httpd_req_t *request)
             char revision[64];
             if (page.limit != 0) {
                 const auto &file = s_sd_page.revisions[i];
-                snprintf(revision, sizeof(revision), "%" PRIx32 ":%" PRIx32 ":%zu:%" PRId64,
-                         s_sd_page.card_manufacturer, s_sd_page.card_serial, file.bytes, file.modified);
+                format_revision(revision, s_sd_page.card_manufacturer, s_sd_page.card_serial, file);
             }
             const int n = format_list_item(buf + used, kListBufCap - used, name, name, i == 0,
                                            page.limit != 0 ? revision : nullptr);
@@ -827,8 +878,7 @@ esp_err_t handle_frame_list(httpd_req_t *request)
         char revision[64];
         if (page.limit != 0) {
             const auto &file = s_sd_page.revisions[i];
-            snprintf(revision, sizeof(revision), "%" PRIx32 ":%" PRIx32 ":%zu:%" PRId64,
-                     s_sd_page.card_manufacturer, s_sd_page.card_serial, file.bytes, file.modified);
+            format_revision(revision, s_sd_page.card_manufacturer, s_sd_page.card_serial, file);
         }
         if (send_list_item(request, name, name, i == 0, page.limit != 0 ? revision : nullptr) != ESP_OK) {
             return ESP_FAIL;
@@ -987,6 +1037,7 @@ void send_thumbnail(const thumbnail_request &job)
             built = make_thumbnail_rle(pixels, scratch, &bytes);
         } else {
             built = make_thumbnail(pixels, scratch, job.scale);
+            if (built && job.scale == 20 && job.format == thumb_format::lth3) compress_cover(scratch, bytes);
         }
     }
     const int64_t t2 = esp_timer_get_time();
@@ -1071,7 +1122,8 @@ esp_err_t handle_frame_thumbnail(httpd_req_t *request)
             else return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "缩略图 scale 必须是 2、4、10 或 20");
         }
         if (httpd_query_key_value(query, "format", format_text, sizeof(format_text)) == ESP_OK) {
-            if (strcmp(format_text, "lth2") == 0) format = thumb_format::lth2;
+            if (strcmp(format_text, "lth3") == 0) format = thumb_format::lth3;
+            else if (strcmp(format_text, "lth2") == 0) format = thumb_format::lth2;
             else if (strcmp(format_text, "rle") == 0) format = thumb_format::rle;
         }
     }

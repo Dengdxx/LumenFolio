@@ -822,7 +822,17 @@ class FrameSession {
     const receipt = json(response.body)
     if (widget && receipt.queued === false && receipt.id === 0) return { queued: false }
     if (!receipt.id) throw new Error("相框已接收画面，但没有返回写屏回执")
-    return this.waitTransfer(receipt.id)
+    const result = await this.waitTransfer(receipt.id)
+    if (!widget && source === "sd" && receipt.revision) {
+      // 缓存失败不能把已确认的上传误报为失败，避免重复写卡。
+      try {
+        await require("./gallery-cache").cacheUpload(this, query.id, receipt, frame)
+        this.notifyState()
+      } catch (error) {
+        console.warn("[thumb] 上传预览缓存失败", error.message)
+      }
+    }
+    return result
   }
 
   async waitTransfer(id) {

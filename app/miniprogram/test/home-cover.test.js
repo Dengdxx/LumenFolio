@@ -13,7 +13,7 @@ test("首页按设备、日期与版本复用组件图，只记录刷完的画�
   }
   const item = { id: "LF-countdown-1797348706855.bin", revision: "1" }
   const status = { card_id: "1", usb_revision: 5, gallery_version: 10, current_frame: "old.bin" }
-  const session = { identity: "A", lastStatus: status }
+  const session = { identity: "A", lastStatus: status, link: { kind: "bluetooth" } }
   saveGallery(session, { pictures: [item] })
   const key = thumbCacheKey(session, item)
   assert.match(key, /:\d{4}-\d{2}-\d{2}:usb5$/)
@@ -58,7 +58,7 @@ test("缺图只通过当前蓝牙读取，离页后迟到的图片失效", async
       request(method, path, options) {
         assert.equal(method, "GET")
         assert.equal(path, "/frame/thumb")
-        assert.deepEqual(options.query, { source: "sd", id: "test.bin", scale: "20" })
+        assert.deepEqual(options.query, { source: "sd", id: "test.bin", scale: "20", format: "lth3" })
         return new Promise(resolve => { reply = resolve })
       },
     },
@@ -158,6 +158,92 @@ test("首页最多保留 16 张小图，写入失败保留旧文件，重置只�
     assert.equal(findCover("1"), path(1))
     assert.ok(!removed.includes(path(1)))
   } finally {
+    delete global.wx
+  }
+})
+
+test("LTH3 行差分无损恢复 RGB565，损坏的压缩流拒绝显示", () => {
+  const { deflateSync } = require("node:zlib")
+  const { bmpFromThumb } = require("../miniprogram/frame/thumb")
+  const count = 60 * 80
+  const raw = Buffer.alloc(count * 2)
+  const delta = Buffer.alloc(count * 3)
+  for (let row = 0; row < count; row += 60) {
+    let previous = [0, 0, 0]
+    for (let x = 0; x < 60; x++) {
+      const i = row + x
+      const r = (i * 3) % 32, g = (i * 17) % 64, b = (i * 11) % 32
+      raw.writeUInt16LE((r << 11) | (g << 5) | b, i * 2)
+      const next = [g, r - (g >> 1), b - (g >> 1)]
+      next.forEach((value, plane) => { delta[i + plane * count] = value - previous[plane] })
+      previous = next
+    }
+  }
+  const encoded = Buffer.concat([Buffer.from("LTH3"), deflateSync(delta)])
+  assert.deepEqual(bmpFromThumb(encoded, 60, 80), bmpFromThumb(raw, 60, 80))
+  encoded[encoded.length - 1] ^= 1
+  assert.throws(() => bmpFromThumb(encoded, 60, 80))
+})
+
+test("首页复用已有 Wi-Fi，连接失败后走蓝牙", async () => {
+  const calls = []
+  const session = {
+    identity: "A", lastStatus: { current_frame: "a.bin", gallery_version: 1 },
+    lanSession: { identity: "A", link: { async request() { calls.push("wifi"); throw Error("offline") } } },
+    lastLanOkAt: Date.now(), lanIdleWindowMs: () => 6000, setWifiWarmState() {},
+    link: { kind: "bluetooth", async request() { calls.push("ble"); return { status: 503 } } },
+  }
+  const page = { data: {}, setData(patch) { Object.assign(this.data, patch) } }
+  observe(page, { current: () => session }, true)
+  await new Promise(resolve => setTimeout(resolve, 300))
+  detach(page)
+  assert.deepEqual(calls, ["wifi", "ble"])
+  assert.equal(session.lanSession, null)
+  assert.equal(page.data.coverRetry, true)
+})
+
+test("蓝牙只发送主帧，送屏回执成功后首页和图库共享原帧预览", async () => {
+  const { FrameSession } = require("../miniprogram/frame/session")
+  const { encode, stripThumbTrailer } = require("../miniprogram/frame/dither")
+  const { loadThumbIndex } = require("../miniprogram/frame/thumb")
+  const storage = {}
+  let file
+  global.wx = {
+    env: { USER_DATA_PATH: "local" },
+    getStorageSync: key => storage[key],
+    setStorageSync: (key, value) => { storage[key] = value },
+    getFileSystemManager: () => ({ writeFile(options) { file = options; options.success() } }),
+  }
+  const frame = encode(new Uint8Array(1200 * 1600), { thumb: true, compress: true })
+  const id = "Film 2.bin"
+  const receipt = { id: 7, revision: "2:1:123:4", card_id: 1, usb_revision: 3, gallery_version: 9 }
+  const session = new FrameSession({
+    kind: "bluetooth",
+    async request(method, path, options) {
+      assert.equal(path, "/frame/transfer")
+      assert.equal(file, undefined)
+      if (method === "POST") {
+        assert.equal(options.query.id, id)
+        assert.equal(options.body.byteLength, stripThumbTrailer(frame).byteLength)
+        return { status: 202, body: Buffer.from(JSON.stringify(receipt)) }
+      }
+      return { status: 200, body: Buffer.from('{"stage":"done","message":"ok"}') }
+    },
+  })
+  session.identity = "frame"
+  session.lastStatus = { ...receipt, pending_frame: id, display_state: "busy" }
+  const page = { data: {}, setData(patch) { Object.assign(this.data, patch) } }
+  try {
+    observe(page, { current: () => session, subscribe(sync) { session.onTransferState = sync } }, true)
+    assert.equal(page.data.liveImage, "")
+    assert.equal(await session.sendFrame(frame, "sd", id, null, false, { exactName: true }), "ok")
+    const key = thumbCacheKey(session, { id, revision: receipt.revision })
+    assert.equal(loadThumbIndex().get(key), file.filePath)
+    assert.equal(page.data.liveImage, file.filePath)
+    assert.equal(new DataView(file.data).getUint32(18, true), 600)
+    assert.equal(new DataView(file.data).getUint32(22, true), 800)
+  } finally {
+    detach(page)
     delete global.wx
   }
 })

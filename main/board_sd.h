@@ -63,6 +63,9 @@ bool board_sd_mounted();
 /** @brief 已挂载卡的 CID 序列号，未挂载返回 0。 */
 uint32_t board_sd_serial();
 
+/** @brief 同锁读取单张已保存照片的卡号与图库版本字段。 */
+bool board_sd_frame_metadata(const char *name, board_sd_card_id &card, board_sd_frame_revision &revision);
+
 /** @brief 读取当前挂载卡的完整 CID 身份；未挂载返回 ESP_ERR_INVALID_STATE。 */
 esp_err_t board_sd_card_identity(board_sd_card_id &identity);
 

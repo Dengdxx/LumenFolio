@@ -1,11 +1,9 @@
 const live = require("../../frame/live")
 const { durationLabel, chooseDuration } = require("../../frame/duration")
-const { bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex } = require("../../frame/thumb")
+const { MAX_THUMB_CACHE, cacheThumbnail, bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
 const { normalizeFrameName, isProtectedFrameName } = require("../../frame/protocol")
 const { userMessage } = require("../../frame/errors")
-
-const MAX_THUMB_CACHE = 48
 
 const { readGallery, saveGallery, sessionScope, thumbCacheKey } = require("../../frame/gallery-cache")
 
@@ -57,6 +55,12 @@ Page({
 
   onFrameStatus(session, status, wasLocked) {
     if (!status || !session) return
+    // 上传结束时图库可能已经打开，避免把旧索引写回并覆盖取景页的预览。
+    const uploadKey = session.readState?.uploadKey
+    if (uploadKey !== this.uploadKey) {
+      this.uploadKey = uploadKey
+      if (session === this.cachedSession) this.thumbCache = loadThumbIndex()
+    }
     const version = status.gallery_version
     const changed = (this.version != null && version !== this.version) ||
       (this.unmounted && status.mounted === true)
@@ -413,17 +417,10 @@ Page({
 
   saveThumbCache(key, path) {
     if (!this.thumbCache) this.hydrateThumbCache()
-    const previous = this.thumbCache.get(key)
-    if (previous && previous !== path) removeFile(previous)
-    this.thumbCache.delete(key)
-    this.thumbCache.set(key, path)
-    while (this.thumbCache.size > MAX_THUMB_CACHE) {
-      const oldestKey = this.thumbCache.keys().next().value
-      const oldestPath = this.thumbCache.get(oldestKey)
-      this.thumbCache.delete(oldestKey)
-      if (oldestPath && oldestPath !== this.thumbPath) removeFile(oldestPath)
+    if (!cacheThumbnail(this.thumbCache, key, path, this.thumbPath)) {
+      this.thumbCache.set(key, path)
+      this.prefetchFull = true
     }
-    saveThumbIndex(this.thumbCache)
   },
 
   noop() {},

@@ -1,4 +1,4 @@
-const { readGallery, readCurrent, thumbCacheKey } = require("./gallery-cache")
+const { uploadedPicture, readGallery, readCurrent, thumbCacheKey } = require("./gallery-cache")
 const { findThumb, findCover, saveCover, bmpFromThumb, writeThumbnail, removeFile } = require("./thumb")
 
 function diskBusy(status) {
@@ -48,13 +48,15 @@ function portrait(page, session, status) {
   const version = status ? status.gallery_version : last.version
   const key = JSON.stringify([thumbCacheKey({ identity, usb }, { id }), card, version])
   // 同一页收到电量或进度通知时，复用已解析的图库项，避免反复读取整份清单。
-  if (page.portrait?.key === key) return page.portrait
+  const uploadKey = session?.readState?.uploadKey
+  if (page.portrait?.key === key && page.portrait.uploadKey === uploadKey) return page.portrait
   const saved = readGallery(identity)
   const compatible = saved && saved.card === card && saved.usb === usb && saved.version === version
-  const picture = compatible && saved.pictures.find(item => item.id === id)
+  const picture = (compatible && saved.pictures.find(item => item.id === id)) ||
+    uploadedPicture(identity, id, card, usb, version)
   const title = picture?.title || frameName(id)
-  const image = picture ? findThumb(thumbCacheKey(saved, picture)) : ""
-  page.portrait = { id, title, key, image }
+  const image = picture ? findThumb(thumbCacheKey({ identity, usb }, picture)) : ""
+  page.portrait = { id, title, key, image, uploadKey }
   return page.portrait
 }
 
@@ -67,7 +69,28 @@ function cancelCover(page) {
   }
 }
 
-/** 缺少缓存时只走当前主通道，不唤醒 Wi-Fi。离页、切图或电脑占卡后丢弃旧结果。 */
+/** 复用已核验且未超时的局域网会话，失败时沿用主通道。首页不主动拉起无线网络。 */
+async function fetchCover(session, id, signal) {
+  const query = { source: "sd", id, scale: "20", format: "lth3" }
+  const lan = session.lanSession
+  if (lan && !lan.closed && lan.identity === session.identity &&
+      Date.now() - session.lastLanOkAt < session.lanIdleWindowMs()) {
+    try {
+      const response = await lan.link.request("GET", "/frame/thumb", { query, timeout: 2500, signal })
+      if (response.status === 200) session.lastLanOkAt = Date.now()
+      return response
+    } catch (error) {
+      if (signal.aborted || error.cancelled || session.closed || session.lanSession !== lan) throw error
+      session.lanSession = null
+      session.lastLanOkAt = 0
+      session.setWifiWarmState("idle")
+    }
+  }
+  if (signal.aborted) return
+  return session.link.request("GET", "/frame/thumb", { query, timeout: 12000, signal })
+}
+
+/** 离页、切图或电脑占卡后丢弃旧结果。 */
 function syncCover(page, session, status, card, patch) {
   const { id, key } = card
   const blocked = !id || patch.diskBusy || status?.mounted === false
@@ -93,9 +116,7 @@ function syncCover(page, session, status, card, patch) {
   const signal = page.coverSignal = { key, aborted: false }
   page.coverTimer = setTimeout(async () => {
     try {
-      const response = await session.link.request("GET", "/frame/thumb", {
-        query: { source: "sd", id, scale: "20" }, timeout: 12000, signal,
-      })
+      const response = await fetchCover(session, id, signal)
       if (signal.aborted) return
       if (response.status !== 200) throw new Error("缩略图读取失败 " + response.status)
       const file = await writeThumbnail(bmpFromThumb(response.body, 60, 80))
@@ -119,7 +140,7 @@ function syncCover(page, session, status, card, patch) {
         page.setData({ coverLoading: false, coverRetry: !page.data.liveImage })
       }
     }
-  }, 550)
+  }, session.link.kind === "wifi" || session.lanSession ? 100 : 350)
 }
 
 /** 每页只监听可见期间的会话。秒数在本地递减，状态刷新由公共状态栏负责。 */

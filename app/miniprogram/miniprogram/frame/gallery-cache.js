@@ -21,6 +21,7 @@ function revisionTag(usb) {
   return usb ? ":usb" + usb : ""
 }
 
+const uploadedPrefix = "lf-uploaded-v1:"
 const prefix = "lf-gallery-v1:"
 const currentPrefix = "lf-current-v1:"
 
@@ -75,10 +76,40 @@ function rememberCurrent(identity, status) {
   } catch {}
 }
 
+// 刚上传时图库可能尚未读取，或新照片在后续分页。只为最近一次上传保留版本映射。
+async function cacheUpload(session, id, receipt, frame) {
+  const { identity } = session
+  if (!identity || !receipt.revision || receipt.gallery_version == null || receipt.card_id == null ||
+      receipt.usb_revision == null || session.closed) return
+  const data = require("./dither").frameThumbnail(frame)
+  if (!data) return
+  const { bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, cacheThumbnail } = require("./thumb")
+  const path = await writeThumbnail(bmpFromThumb(data, 600, 800))
+  const picture = { id, revision: receipt.revision }
+  const key = thumbCacheKey({ identity, usb: receipt.usb_revision }, picture)
+  if (session.closed || session.identity !== identity || !cacheThumbnail(loadThumbIndex(), key, path)) {
+    removeFile(path)
+    return
+  }
+  if (session.readState) session.readState.uploadKey = key
+  wx.setStorageSync(uploadedPrefix + identity, {
+    ...picture, version: receipt.gallery_version, card: receipt.card_id, usb: receipt.usb_revision,
+  })
+}
+
+function uploadedPicture(identity, id, card, usb, version) {
+  try {
+    const saved = wx.getStorageSync(uploadedPrefix + identity)
+    if (saved && saved.id === id && saved.card === card && saved.usb === usb && saved.version === version) return saved
+  } catch {}
+  return null
+}
+
 function forgetGallery(identity) {
   if (!identity) return
+  try { wx.removeStorageSync(uploadedPrefix + identity) } catch {}
   try { wx.removeStorageSync(prefix + identity) } catch {}
   try { wx.removeStorageSync(currentPrefix + identity) } catch {}
 }
 
-module.exports = { thumbCacheKey, sessionScope, readGallery, readCurrent, saveGallery, rememberCurrent, forgetGallery }
+module.exports = { cacheUpload, uploadedPicture, thumbCacheKey, sessionScope, readGallery, readCurrent, saveGallery, rememberCurrent, forgetGallery }
