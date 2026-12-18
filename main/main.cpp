@@ -2276,13 +2276,14 @@ extern "C" void app_main(void)
     // 身份在任何网络初始化之前定下来；状态里再带上电池与温湿度。
     deviceStatusInit();
     otaServiceSetStatusExtra(deviceStatusJson);
-    esp_err_t ret = nvs_flash_init();
-    if ((ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) &&
-        !otaServicePendingVerification()) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ret = nvs_flash_init();
+    const esp_err_t nvs = nvs_flash_init();
+    if (nvs != ESP_OK) {
+        ESP_LOGE(kTag, "NVS 初始化失败，保留分区并停止启动：%s", esp_err_to_name(nvs));
+        (void)led_event_post(LED_EV_ANOMALY, 0);
+        // 待确认镜像交给引导程序回滚，正常镜像停留在诊断状态。
+        if (otaServicePendingVerification()) esp_restart();
+        return;
     }
-    ESP_ERROR_CHECK(ret);
     s_nvs_ready = true;
     s_gallery_version.store(esp_random());
     s_usb_revision.store(static_cast<uint32_t>(power_nvs_read("usb_rev", 0)));
@@ -2348,7 +2349,7 @@ extern "C" void app_main(void)
         const int entries = board_sd_list(BOARD_SD_MOUNT_POINT, 20);
         ESP_LOGI(kTag, "根目录共 %d 个条目", entries);
     }
-    const bool storage_recovery_pending = reset_pending || rename_recovery_pending;
+    bool storage_recovery_pending = reset_pending || rename_recovery_pending;
     if (storage_recovery_pending) {
         ESP_LOGE(kTag, "启动存储恢复尚未完成，冻结写入并保留恢复日志；重启后继续");
         app_storage_hold_boot_pending(preserve_power_screen);
@@ -2359,7 +2360,16 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     otaServiceSetMaintenanceCheck(storage_write_locked_for_ota);
     ESP_ERROR_CHECK(otaServiceStart());
-    ESP_ERROR_CHECK(playlist_init(!storage_recovery_pending));
+    esp_err_t load_error = ESP_OK;
+    const esp_err_t playlist = playlist_init(!storage_recovery_pending, &load_error);
+    if (load_error != ESP_OK || playlist != ESP_OK) {
+        ESP_LOGE(kTag, "播放列表初始化异常，冻结写入：%s",
+                 esp_err_to_name(load_error != ESP_OK ? load_error : playlist));
+        storage_recovery_pending = true;
+        s_boot_reset_pending.store(true);
+        (void)led_event_post(LED_EV_ANOMALY, 0);
+        if (playlist != ESP_OK) return;
+    }
     if (!storage_recovery_pending) resume_frame();
     const bool factory_screen_pending =
         !storage_recovery_pending && factory_reset_screen_pending();

@@ -21,8 +21,9 @@ struct PhotoRule {
 /**
  * @brief 挂卡后加载设置。自动任务沿用深睡前的剩余时间。
  * @param load_saved 恢复出厂尚未完成时传 false，只用内存默认值，禁止加载旧 playlist.json。
+ * @param load_error 接收原始读取结果。提供此参数时可降级到内存默认值，调用方须冻结写入。
  */
-esp_err_t playlist_init(bool load_saved = true);
+esp_err_t playlist_init(bool load_saved = true, esp_err_t *load_error = nullptr);
 /**
  * @brief SD 卡自动重挂后重新读取 playlist.json；不同卡时先清除旧卡恢复游标。
  * @param same_card 是否仍为拔卡前的同一张 CID 卡。

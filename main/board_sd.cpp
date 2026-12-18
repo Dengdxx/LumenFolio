@@ -2778,7 +2778,7 @@ esp_err_t board_sd_save_weather(const void *bytes, size_t size)
     constexpr char backup[] = BOARD_SD_MOUNT_POINT "/LumenFolio-weather.bak";
     FILE *out = fopen(temp, "wb");
     if (!out) return errno == ENOSPC ? ESP_ERR_NO_MEM : ESP_FAIL;
-    const bool written = fwrite(bytes, 1, size, out) == size;
+    const bool written = fwrite(bytes, 1, size, out) == size && sync_file(out);
     if (fclose(out) || !written) {
         unlink(temp);
         return errno == ENOSPC ? ESP_ERR_NO_MEM : ESP_FAIL;
@@ -2790,6 +2790,9 @@ esp_err_t board_sd_save_weather(const void *bytes, size_t size)
             unlink(temp);
             return ESP_FAIL;
         }
+    } else if (errno != ENOENT) {
+        unlink(temp);
+        return ESP_FAIL;
     }
     if (rename(temp, path) != 0) {
         rename(backup, path);

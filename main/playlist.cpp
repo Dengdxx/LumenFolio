@@ -1133,25 +1133,40 @@ namespace {
 
 esp_err_t load_playlist_settings(bool load_saved)
 {
-    std::unique_ptr<char, decltype(&free)> data(static_cast<char *>(heap_caps_calloc(kLimit + 1, 1, MALLOC_CAP_SPIRAM)), free);
     {
         std::lock_guard lock(config_lock);
         bool had_saved_config = false;
-        if (load_saved && data && board_sd_read_system("playlist.json", data.get(), kLimit)) {
-            config.reset(cJSON_ParseWithOpts(data.get(), nullptr, true));
-            had_saved_config = valid_rule(config.get(), false) &&
-                               cJSON_IsObject(field(config.get(), "photos"));
+        Json next(nullptr, cJSON_Delete);
+        if (load_saved && board_sd_mounted()) {
+            std::unique_ptr<uint8_t, decltype(&free)> data(
+                static_cast<uint8_t *>(heap_caps_malloc(kLimit + 1, MALLOC_CAP_SPIRAM)), free);
+            if (!data) return ESP_ERR_NO_MEM;
+            size_t length = 0;
+            const esp_err_t read = board_sd_snapshot_system("playlist.json", data.get(), kLimit,
+                                                            length, had_saved_config);
+            if (read != ESP_OK) return read;
+            if (had_saved_config) {
+                data.get()[length] = 0;
+                const char *text = reinterpret_cast<const char *>(data.get());
+                const char *end = nullptr;
+                next.reset(cJSON_ParseWithLengthOpts(text, length + 1, &end, true));
+                if (!next || end != text + length || !cJSON_IsObject(next.get()) ||
+                    !valid_rule(next.get(), false) || !cJSON_IsObject(field(next.get(), "photos"))) {
+                    return ESP_ERR_INVALID_RESPONSE;
+                }
+            }
         }
-        if (!load_saved || !had_saved_config) {
-            config.reset(cJSON_Parse(R"({"enabled":false,"minutes":60,"photos":{}})"));
+        if (!had_saved_config) {
+            next.reset(cJSON_Parse(R"({"enabled":false,"minutes":60,"photos":{}})"));
+            if (!next) return ESP_ERR_NO_MEM;
             deadline = 0;
             displayed_day = 0;
             midnight_refresh = false;
             current[0] = '\0';
             cursor[0] = '\0';
         }
-        if (!config) return ESP_ERR_NO_MEM;
-        if (load_saved) {
+        config.swap(next);
+        if (load_saved && board_sd_mounted()) {
             const bool weather_changed = normalize_weather_config(config.get());
             weather_snapshot_ready = weather_ensure_file(weather_options_locked());
             bool registered = false;
@@ -1180,9 +1195,12 @@ esp_err_t load_playlist_settings(bool load_saved)
 
 }  // namespace
 
-esp_err_t playlist_init(bool load_saved)
+esp_err_t playlist_init(bool load_saved, esp_err_t *load_error)
 {
-    const esp_err_t load = load_playlist_settings(load_saved);
+    esp_err_t load = load_playlist_settings(load_saved);
+    if (load_error) *load_error = load;
+    // 仅在启动方能冻结写入时提供内存默认值，绝不对损坏的清单执行迁移。
+    if (load != ESP_OK && load_saved && load_error) load = load_playlist_settings(false);
     if (load != ESP_OK) return load;
     for (auto method : {HTTP_GET, HTTP_POST}) {
         httpd_uri_t route = {.uri = "/playlist", .method = method, .handler = handle_playlist, .user_ctx = nullptr};
