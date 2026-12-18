@@ -59,6 +59,7 @@
 #include "esp_sleep.h"
 #include "esp_pm.h"
 #include "esp_system.h"
+#include "esp_private/sleep_cpu.h"
 #include "factory_reset.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -480,6 +481,31 @@ int s_charging_floor_percent = -1;
 // 由 s_sensor_mutex 串行保护。只复用最近一次空载样本，充电边沿始终重新采集。
 int64_t s_quiet_sample_us = 0;
 esp_pm_lock_handle_t s_sampling_lock = nullptr;
+
+#if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
+esp_pm_lock_handle_t s_awake_lock = nullptr;
+
+// 浅睡的 CPU 上下文要求连续的 retention DMA 内存，须在无线和任务栈分配前预留。
+// 启动阶段持有满频锁，守护任务接管后才允许自动浅睡。
+esp_err_t init_auto_sleep()
+{
+    esp_err_t err = esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "frame", &s_awake_lock);
+    if (err != ESP_OK) return err;
+    err = esp_pm_lock_acquire(s_awake_lock);
+    if (err == ESP_OK) {
+        esp_pm_config_t config = {};
+        config.max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
+        config.min_freq_mhz = 40;
+        config.light_sleep_enable = true;
+        err = esp_pm_configure(&config);
+        if (err == ESP_OK) return ESP_OK;
+        esp_pm_lock_release(s_awake_lock);
+    }
+    esp_pm_lock_delete(s_awake_lock);
+    s_awake_lock = nullptr;
+    return err;
+}
+#endif
 
 /** @brief 基于 TP4056 插拔压差自学习结果修正充电期间电量百分比，不写死电池容量。 */
 void apply_charge_compensation(board_power_sample_t &sample, bool quiet)
@@ -960,23 +986,11 @@ void power_guard_task(void *)
     bool was_standby = false;
     TickType_t wait_ticks = 0;
 #if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
-    esp_pm_lock_handle_t awake = nullptr;
+    const auto awake = s_awake_lock;
     bool speed_released = false;
     esp_pm_lock_handle_t panel_lock = nullptr;
     bool panel_locked = false;
     (void)esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "panel", &panel_lock);
-    if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "frame", &awake) == ESP_OK) {
-        esp_pm_lock_acquire(awake);
-        esp_pm_config_t config = {};
-        config.max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
-        config.min_freq_mhz = 40;
-        config.light_sleep_enable = true;
-        if (esp_pm_configure(&config) != ESP_OK) {
-            esp_pm_lock_release(awake);
-            esp_pm_lock_delete(awake);
-            awake = nullptr;
-        }
-    }
 #endif
     for (;;) {
         (void)ulTaskNotifyTake(pdTRUE, wait_ticks);
@@ -2145,6 +2159,12 @@ void app_describe(char *buf, size_t size)
         append(buf, size, &used, "wifi rssi=%ddBm ch=%d ps=%d ble=%d\n",
                rssi, ch, ps, board_ble_active() ? 1 : 0);
     }
+#if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
+    append(buf, size, &used, "auto_sleep=%d ", s_awake_lock != nullptr);
+#if CONFIG_PM_ESP_SLEEP_POWER_DOWN_CPU
+    append(buf, size, &used, "cpu_pd=%d ", cpu_domain_pd_allowed());
+#endif
+#endif
     append(buf, size, &used, "heap=%u/%u psram=%u largest=%u psram_min=%u alloc_fail=%u\n",
            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
            static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
@@ -2272,6 +2292,19 @@ extern "C" void app_main(void)
         }
     }
 
+    bool sleep_ready = true;
+#if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
+    const esp_err_t sleep_init = init_auto_sleep();
+    sleep_ready = sleep_init == ESP_OK;
+    if (!sleep_ready) ESP_LOGE(kTag, "自动浅睡初始化失败：%s", esp_err_to_name(sleep_init));
+#if CONFIG_PM_ESP_SLEEP_POWER_DOWN_CPU
+    // IDF 6.1 的 esp_pm_configure 未向上传递 CPU 保持内存分配失败。
+    if (!cpu_domain_pd_allowed()) {
+        sleep_ready = false;
+        ESP_LOGE(kTag, "浅睡 CPU 断电所需的保持内存不可用");
+    }
+#endif
+#endif
     const esp_err_t led = led_fsm_init();
     if (led != ESP_OK) {
         ESP_LOGW(kTag, "LED 不可用：%s，继续运行", esp_err_to_name(led));
@@ -2482,7 +2515,7 @@ extern "C" void app_main(void)
     }
 
     // 未通过自检时仍提供维修接口，待验证镜像由 OTA 超时回滚。
-    if (s_power_task && s_guard_task && s_hotplug_task && !storage_recovery_pending &&
+    if (sleep_ready && s_power_task && s_guard_task && s_hotplug_task && !storage_recovery_pending &&
         browse == ESP_OK && wifi_config == ESP_OK && factory_reset == ESP_OK) {
         report_startup_success();
     } else {

@@ -2,11 +2,12 @@
 #include "request_auth.h"
 
 #include <atomic>
-#include <mutex>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <new>
 
 #include "board_sd.h"
 #include "playlist.h"
@@ -30,9 +31,12 @@ namespace {
 
 enum class frame_source { invalid, sd };
 
-// 同步 HTTP handler 独占，保留 4 KiB 以节省内部 SRAM。
-board_sd_frame_page s_sd_page;
-uint8_t s_chunk[4096];
+// 仅同步 HTTP 处理函数访问，异步缩略图任务使用独立缓冲。
+struct BrowseBuffers {
+    board_sd_frame_page page;
+    uint8_t chunk[4096];
+};
+BrowseBuffers *s_browse = nullptr;
 std::atomic<int> s_thumb_outstanding{0};
 
 /** @brief 在一次有效的画面浏览请求中暂停自动深睡，所有返回路径都会恢复空闲计时。 */
@@ -491,9 +495,10 @@ bool receive_multipart_prefix(httpd_req_t *request, size_t *consumed, uint8_t *t
 
 void drain_request(httpd_req_t *request, size_t remaining)
 {
+    auto &chunk = s_browse->chunk;
     while (remaining != 0) {
-        const size_t bytes = remaining < sizeof(s_chunk) ? remaining : sizeof(s_chunk);
-        const int received = httpd_req_recv(request, reinterpret_cast<char *>(s_chunk), bytes);
+        const size_t bytes = remaining < sizeof(chunk) ? remaining : sizeof(chunk);
+        const int received = httpd_req_recv(request, reinterpret_cast<char *>(chunk), bytes);
         if (received <= 0) return;
         remaining -= static_cast<size_t>(received);
     }
@@ -810,9 +815,10 @@ esp_err_t handle_frame_list(httpd_req_t *request)
     if (app_storage_maintenance_active()) return send_maintenance_busy(request);
     bool available = true;
     int count = 0;
-    const esp_err_t err = page.limit != 0 ? playlist_browse_page(page.after, page.limit, s_sd_page)
-                                         : playlist_browse_frames(s_sd_page.names, s_sd_page.count);
-    count = s_sd_page.count;
+    auto &entries = s_browse->page;
+    const esp_err_t err = page.limit != 0 ? playlist_browse_page(page.after, page.limit, entries)
+                                         : playlist_browse_frames(entries.names, entries.count);
+    count = entries.count;
     available = err != ESP_ERR_INVALID_STATE;
     if (err == ESP_ERR_INVALID_ARG) {
         return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "SD 卡分页游标非法");
@@ -836,11 +842,11 @@ esp_err_t handle_frame_list(httpd_req_t *request)
         else used = static_cast<size_t>(head_len);
 
         for (int i = 0; fits && i < count; ++i) {
-            const char *name = s_sd_page.names[i];
+            const char *name = entries.names[i];
             char revision[64];
             if (page.limit != 0) {
-                const auto &file = s_sd_page.revisions[i];
-                format_revision(revision, s_sd_page.card_manufacturer, s_sd_page.card_serial, file);
+                const auto &file = entries.revisions[i];
+                format_revision(revision, entries.card_manufacturer, entries.card_serial, file);
             }
             const int n = format_list_item(buf + used, kListBufCap - used, name, name, i == 0,
                                            page.limit != 0 ? revision : nullptr);
@@ -853,7 +859,7 @@ esp_err_t handle_frame_list(httpd_req_t *request)
         if (fits) {
             if (page.limit != 0) {
                 char escaped[BOARD_SD_FRAME_NAME_BYTES * 6] = {};
-                if (s_sd_page.more) escape_json(escaped, s_sd_page.names[count - 1]);
+                if (entries.more) escape_json(escaped, entries.names[count - 1]);
                 const int n = snprintf(buf + used, kListBufCap - used, "],\"next\":\"%s\"}", escaped);
                 if (n < 0 || static_cast<size_t>(n) >= kListBufCap - used) fits = false;
                 else used += static_cast<size_t>(n);
@@ -875,11 +881,11 @@ esp_err_t handle_frame_list(httpd_req_t *request)
         return ESP_FAIL;
     }
     for (int i = 0; i < count; ++i) {
-        const char *name = s_sd_page.names[i];
+        const char *name = entries.names[i];
         char revision[64];
         if (page.limit != 0) {
-            const auto &file = s_sd_page.revisions[i];
-            format_revision(revision, s_sd_page.card_manufacturer, s_sd_page.card_serial, file);
+            const auto &file = entries.revisions[i];
+            format_revision(revision, entries.card_manufacturer, entries.card_serial, file);
         }
         if (send_list_item(request, name, name, i == 0, page.limit != 0 ? revision : nullptr) != ESP_OK) {
             return ESP_FAIL;
@@ -887,7 +893,7 @@ esp_err_t handle_frame_list(httpd_req_t *request)
     }
     if (page.limit != 0) {
         char escaped[BOARD_SD_FRAME_NAME_BYTES * 6] = {};
-        if (s_sd_page.more) escape_json(escaped, s_sd_page.names[count - 1]);
+        if (entries.more) escape_json(escaped, entries.names[count - 1]);
         char tail[sizeof(escaped) + 16];
         snprintf(tail, sizeof(tail), "],\"next\":\"%s\"}", escaped);
         if (httpd_resp_sendstr_chunk(request, tail) != ESP_OK) return ESP_FAIL;
@@ -953,12 +959,13 @@ esp_err_t handle_frame_download(httpd_req_t *request)
     const TransferLight transfer_light(request);
     httpd_resp_set_type(request, "application/octet-stream");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    auto &chunk = s_browse->chunk;
     for (size_t offset = 0; offset < frame_bytes;) {
         const size_t remaining = frame_bytes - offset;
-        const size_t count = remaining < sizeof(s_chunk) ? remaining : sizeof(s_chunk);
-        err = board_sd_browse_read(s_chunk, count);
+        const size_t count = remaining < sizeof(chunk) ? remaining : sizeof(chunk);
+        err = board_sd_browse_read(chunk, count);
         if (err != ESP_OK ||
-            httpd_resp_send_chunk(request, reinterpret_cast<const char *>(s_chunk), count) != ESP_OK) {
+            httpd_resp_send_chunk(request, reinterpret_cast<const char *>(chunk), count) != ESP_OK) {
             err = ESP_FAIL;
             break;
         }
@@ -1363,6 +1370,11 @@ bool app_frame_worker_busy()
 
 esp_err_t app_register_frame_browse()
 {
+    if (!s_browse) {
+        void *buffer = heap_caps_malloc(sizeof(BrowseBuffers), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!buffer) return ESP_ERR_NO_MEM;
+        s_browse = new (buffer) BrowseBuffers{};
+    }
     static const httpd_uri_t routes[] = {
         {.uri = "/widget", .method = HTTP_GET, .handler = handle_widget, .user_ctx = nullptr},
         {.uri = "/widget", .method = HTTP_POST, .handler = handle_widget, .user_ctx = nullptr},
