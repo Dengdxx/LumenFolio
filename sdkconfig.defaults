@@ -22,6 +22,8 @@ CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 # SD 卡文件名原样用于 App 列表和预览请求，统一用 UTF-8 保留中文名称。
 CONFIG_FATFS_LFN_HEAP=y
 CONFIG_FATFS_API_ENCODING_UTF_8=y
+CONFIG_FATFS_USE_LABEL=y
+CONFIG_FATFS_CODEPAGE_936=y
 
 # 蓝牙只作 GATT 外设，连接期间可与 Wi-Fi 共用射频；NimBLE 动态内存放到外部 PSRAM，避免挤占内部 DMA 内存。
 CONFIG_BT_ENABLED=y

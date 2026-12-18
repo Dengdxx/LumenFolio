@@ -55,7 +55,8 @@ Page({
   },
 
   onLoad() {
-    const address = rememberedAddress()
+    const saved = wx.getStorageSync("lastFrame") || {}
+    const address = rememberedAddress(saved.identity)
     this.setData({ address, targetLabel: targetLabel(address) })
   },
 
@@ -64,11 +65,18 @@ Page({
     this.hidden = false
     if (!this.unsubscribe) {
       this.unsubscribe = workspace.subscribe((session) => {
-        if (this.owner === session) return
+        if (this.owner === session) {
+          if (session) {
+            const currentLabel = session.label()
+            if (currentLabel !== this.data.currentLabel) this.setData({ currentLabel })
+          }
+          return
+        }
         this.owner = session
         this.wifiToken = (this.wifiToken || 0) + 1
         if (!session) this.attempted = false
-        const address = rememberedAddress()
+        const saved = wx.getStorageSync("lastFrame") || {}
+        const address = rememberedAddress(session?.identity || saved.identity)
         this.setData({
           connected: !!session, currentKind: session ? session.link.kind : "",
           currentLabel: session ? session.label() : "", address, targetLabel: targetLabel(address),
@@ -101,7 +109,7 @@ Page({
     this.stopWatch()
     this.setData({ busy: true, error: "", message: "正在连接…" })
     const saved = wx.getStorageSync("lastFrame") || {}
-    const address = rememberedAddress()
+    const address = rememberedAddress(saved.identity)
     const targets = []
     const current = workspace.current()
     if (current) targets.push(() => current)
@@ -196,7 +204,7 @@ Page({
       session = FrameSession.wifi(address)
       await session.status(3500)
       if (request !== this.addressRequest || previous !== workspace.current()) return
-      rememberAddress(address)
+      rememberAddress(session.identity, address)
       workspace.open(session)
       this.setData({ step: "", keyboardBottom: 0 })
       wx.switchTab({ url: "/pages/compose/index" })
@@ -518,7 +526,7 @@ Page({
 function bluetoothError(error) {
   const message = error.errMsg || error.message || ""
   if (/Unreachable|Could not (read|write) characteristic|Could not pair/i.test(message)) {
-    return "蓝牙通道不可用。若刚恢复出厂，请先在系统蓝牙中移除 LumenFolio，再长按重刷键 2 秒并重新查找。"
+    return "蓝牙通道不可用。若刚恢复出厂，请先在系统蓝牙中移除旧相框设备，再长按重刷键 2 秒并重新查找。"
   }
   if (message.includes("auth deny") || message.includes("authorize")) return "请允许使用蓝牙后再查找相框"
   if (message.includes("location")) return "请打开定位后再查找相框"

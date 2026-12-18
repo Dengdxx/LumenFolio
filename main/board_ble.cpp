@@ -2,6 +2,7 @@
 #include "power_policy.h"
 #include "board_wifi.h"
 #include "app.h"
+#include "device_name.h"
 
 #include <algorithm>
 #include <atomic>
@@ -32,7 +33,6 @@ extern "C" void ble_store_config_init(void);
 namespace {
 
 constexpr char kTag[] = "ble";
-constexpr char kName[] = "LumenFolio";
 constexpr uint32_t kWindowMs = 60000;
 constexpr uint32_t kResumeMarker = 0x4c46424c;
 constexpr uint16_t kPreferredMtu = 517;
@@ -65,6 +65,7 @@ std::atomic<bool> s_stopping;
 std::atomic<bool> s_bonded;
 bool s_public;
 uint16_t s_adv_interval;
+uint32_t s_adv_name_revision = UINT32_MAX;
 std::atomic<uint32_t> s_awake_until_s;
 std::atomic<uint32_t> s_fast_until_ms;
 RTC_NOINIT_ATTR uint32_t s_resume_marker;
@@ -351,8 +352,10 @@ void update_advertising()
     if (level == lumenfolio::power::Level::shutdown) return;
     const uint16_t interval = lumenfolio::power::interval(
         board_wifi_standby_mode(), level, pairing, app_external_power());
+    const uint32_t name_revision = device_name_revision();
     if (ble_gap_adv_active()) {
-        if (s_public == pairing && s_adv_interval == interval) return;
+        if (s_public == pairing && s_adv_interval == interval &&
+            s_adv_name_revision == name_revision) return;
         if (ble_gap_adv_stop() != 0) return;
     }
     led_state_set(LED_STATE_PAIR_WAIT, false);
@@ -370,9 +373,11 @@ void update_advertising()
     adv.uuids128 = &kService;
     adv.num_uuids128 = 1;
     adv.uuids128_is_complete = 1;
+    char name[kDeviceNameTextBytes] = {};
+    device_name_copy(name, sizeof(name));
     ble_hs_adv_fields response = {};
-    response.name = reinterpret_cast<const uint8_t *>(kName);
-    response.name_len = sizeof(kName) - 1;
+    response.name = reinterpret_cast<const uint8_t *>(name);
+    response.name_len = strlen(name);
     response.name_is_complete = 1;
 
     ble_gap_adv_params params = {};
@@ -385,6 +390,7 @@ void update_advertising()
     if (result == 0) result = ble_gap_adv_start(s_addr_type, nullptr, BLE_HS_FOREVER, &params, on_gap_event, nullptr);
     if (result == 0) {
         s_adv_failures = 0;
+        s_adv_name_revision = name_revision;
         led_state_set(LED_STATE_PAIR_WAIT, pairing);
         ESP_LOGI(kTag, "BLE %s (%d) interval=%dms", pairing ? "pair" : "bonded", count, interval * 5 / 8);
     } else {
@@ -511,7 +517,11 @@ void open_window(ble_npl_event *)
 
 void refresh_advertising(ble_npl_event *)
 {
-    if (!s_stopping) update_advertising();
+    if (s_stopping) return;
+    char name[kDeviceNameTextBytes] = {};
+    device_name_copy(name, sizeof(name));
+    (void)ble_svc_gap_device_name_set(name);
+    update_advertising();
 }
 
 void run_host(void *)
@@ -540,7 +550,9 @@ bool start_host()
 
     ble_svc_gap_init();
     ble_svc_gatt_init();
-    int result = ble_svc_gap_device_name_set(kName);
+    char name[kDeviceNameTextBytes] = {};
+    device_name_copy(name, sizeof(name));
+    int result = ble_svc_gap_device_name_set(name);
     if (result == 0) result = ble_att_set_preferred_mtu(kPreferredMtu);
     if (result == 0) result = ble_gatts_count_cfg(kServices);
     if (result == 0) result = ble_gatts_add_svcs(kServices);

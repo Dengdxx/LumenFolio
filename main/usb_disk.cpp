@@ -1,4 +1,5 @@
 #include "usb_disk.h"
+#include "device_name.h"
 
 #include <algorithm>
 #include <atomic>
@@ -236,6 +237,7 @@ bool try_takeover()
     s_maintenance_held = true;
 
     const esp_err_t err = board_sd_unmount();
+    if (err == ESP_OK) device_name_on_usb_disk_enter();
     if (err != ESP_OK || !init_raw_sd()) {
         if (err != ESP_OK) set_error("sd_unmount");
         release_storage();
@@ -258,6 +260,7 @@ void release_storage()
     clear_disk_led();
     deinit_raw_sd();
     if (s_maintenance_held) {
+        device_name_on_usb_disk_exit();
         if (!app_restore_usb_storage()) set_error("sd_remount");
         s_maintenance_held = false;
         app_storage_maintenance_end();

@@ -449,7 +449,7 @@ class FrameLink {
           await releaseBridgeSlot(this.deviceId, info.session, this)
           throw new Error("蓝牙会话已关闭")
         }
-        this.name = "LumenFolio (Windows BLE)"
+        if (!this.name) this.name = "相框 (Windows BLE)"
         this.maxWrite = Math.min(512, info.mtu - 3)
         this.canBurst = true
         this.bridgeSession = info.session
@@ -494,7 +494,7 @@ class FrameLink {
         "读取蓝牙服务超时",
       )
       const service = (services.services || []).find((item) => item.uuid.toUpperCase() === SERVICE)
-      if (!service) throw new Error("这台设备没有 LumenFolio 服务")
+      if (!service) throw new Error("这台设备没有相框服务")
       this.serviceId = service.uuid
       const found = await withTimeout(
         promisify("getBLEDeviceCharacteristics", {
@@ -950,14 +950,21 @@ function watchFrames(onFound) {
     let changed = false
     ;(devices || []).forEach((device) => {
       const name = device.name || device.localName || ""
-      if (name && !/^LumenFolio/i.test(name)) return
-      if (seen.has(device.deviceId)) return
-      seen.set(device.deviceId, { name: name || "LumenFolio", deviceId: device.deviceId })
+      const existing = seen.get(device.deviceId)
+      if (existing) {
+        if (!existing.name && name) {
+          existing.name = name
+          changed = true
+        }
+        return
+      }
+      seen.set(device.deviceId, { name, deviceId: device.deviceId })
       changed = true
     })
     if (changed) {
-      console.log("[ble] devices", [...seen.values()])
-      onFound([...seen.values()])
+      const list = [...seen.values()].map((item) => ({ ...item, name: item.name || "未命名相框" }))
+      console.log("[ble] devices", list)
+      onFound(list)
     }
   }
   const ready = (async () => {
@@ -975,7 +982,7 @@ function watchFrames(onFound) {
       try {
         id = JSON.parse(decodeText(response.body)).id || ""
       } catch {}
-      deliver([{ name: "LumenFolio (本地仿真)", deviceId: bluetoothIdFromBaseMac(id) }])
+      deliver([{ name: "相框 (本地仿真)", deviceId: bluetoothIdFromBaseMac(id) }])
       return
     }
     console.log("[ble] scan")

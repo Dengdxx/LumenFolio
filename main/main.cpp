@@ -31,6 +31,8 @@
 #include "weather.h"
 #include "board_sleep.h"
 #include "board_wifi.h"
+#include "device_name.h"
+#include "device_name_http.h"
 #include "device_status.h"
 #include "display_reference.h"
 #include "embedded_frame.h"
@@ -750,7 +752,8 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_onl
         return ESP_ERR_NOT_FOUND;
     }
     const PendingDisplay pending(sd_name);
-    const bool is_weather = !local_only && strcasecmp(sd_name, kWeatherFile) == 0;
+    const bool is_weather = !local_only &&
+                            lumenfolio::storage::same_name(sd_name, kWeatherFile);
     if (is_weather) {
         if (!weather_busy() && !weather_begin()) {
             playlist_shown(sd_name, false);
@@ -1464,7 +1467,8 @@ void display_task(void *)
             } else if (request.cmd == display_cmd::prev) {
                 --step;
             } else if (request.cmd != display_cmd::refresh) {
-                if (picked.cmd == display_cmd::pick_sd && strcasecmp(picked.sd_name, kWeatherFile) == 0) {
+                if (picked.cmd == display_cmd::pick_sd &&
+                    lumenfolio::storage::same_name(picked.sd_name, kWeatherFile)) {
                     weather_finish("已切换到其他画面");
                 }
                 update_transfer(picked.transfer_id, transfer_stage::failed, "显示请求被后续命令替代");
@@ -1527,7 +1531,8 @@ void display_task(void *)
         char current[BOARD_SD_FRAME_NAME_BYTES] = {};
         playlist_current(current, sizeof(current));
         if (picked.cmd != display_cmd::refresh) {
-            const bool is_weather = strcasecmp(picked.sd_name, kWeatherFile) == 0;
+            const bool is_weather =
+                lumenfolio::storage::same_name(picked.sd_name, kWeatherFile);
             const esp_err_t err = show_picked_frame(picked);
             if (automatic && s_wake.timer && s_frame_transfer_count.load() == 0) {
                 s_idle_since_us = esp_timer_get_time() - int64_t(kTimerAutoSleepMs) * 1000;
@@ -1810,6 +1815,7 @@ bool has_mounted_card = false;
 /** @brief 在释放存储所有权之前恢复播放列表和图库代次。调用方持有 s_storage_mutex。 */
 bool finish_remount(const board_sd_card_id &card)
 {
+    device_name_on_usb_disk_exit();
     const bool same_card = has_mounted_card && same_card_id(card, mounted_card);
     const esp_err_t recovered = playlist_recover_rename();
     const esp_err_t reloaded = recovered == ESP_OK ? playlist_reload_after_remount(same_card) : recovered;
@@ -1824,6 +1830,10 @@ bool finish_remount(const board_sd_card_id &card)
         std::lock_guard frame_lock(s_frame_mutex);
         s_last_frame = {};
         s_frame_index = 0;
+    }
+    const esp_err_t name_sync = device_name_sync_with_card(card);
+    if (name_sync != ESP_OK) {
+        ESP_LOGW(kTag, "设备名称与卷标同步未完成：%s", esp_err_to_name(name_sync));
     }
     if (s_visible_screen.load() == StorageNotice && playlist_frame_count() > 0) {
         s_restore_requested.store(true);
@@ -1886,6 +1896,7 @@ void storage_hotplug_task(void *)
         const uint32_t delay_ms = irq == ESP_OK ? board_sd_hotplug_wait_ms(now_ms) : 50;
         wait = pdMS_TO_TICKS(delay_ms + portTICK_PERIOD_MS - 1);
         if (result.event == board_sd_hotplug_event::removed) {
+            device_name_on_usb_disk_enter();
             mounted_card = result.card;
             has_mounted_card = true;
             app_gallery_changed();
@@ -2365,6 +2376,10 @@ extern "C" void app_main(void)
         return;
     }
     s_nvs_ready = true;
+    const esp_err_t name_init = device_name_init();
+    if (name_init != ESP_OK) {
+        ESP_LOGW(kTag, "设备名称初始化失败：%s", esp_err_to_name(name_init));
+    }
     s_gallery_version.store(esp_random());
     s_usb_revision.store(static_cast<uint32_t>(power_nvs_read("usb_rev", 0)));
     const Screen runtime_screen = s_screen;
@@ -2415,6 +2430,13 @@ extern "C" void app_main(void)
     bool reset_pending = factory_reset_pending();
     bool rename_recovery_pending = false;
     if (board_sd_mount() == ESP_OK) {
+        board_sd_card_id card = {};
+        if (board_sd_card_identity(card) == ESP_OK) {
+            const esp_err_t name_sync = device_name_sync_with_card(card);
+            if (name_sync != ESP_OK) {
+                ESP_LOGW(kTag, "设备名称与卷标同步未完成：%s", esp_err_to_name(name_sync));
+            }
+        }
         if (reset_pending) {
             (void)factory_reset_resume_sd(preserve_power_screen);
             reset_pending = factory_reset_pending();
@@ -2470,6 +2492,10 @@ extern "C" void app_main(void)
     const esp_err_t wifi_config = app_register_wifi_config();
     if (wifi_config != ESP_OK) {
         ESP_LOGE(kTag, "Wi-Fi 配置接口注册失败：%s", esp_err_to_name(wifi_config));
+    }
+    const esp_err_t device_name = app_register_device_name();
+    if (device_name != ESP_OK) {
+        ESP_LOGE(kTag, "设备改名接口注册失败：%s", esp_err_to_name(device_name));
     }
     const esp_err_t factory_reset = app_register_factory_reset();
     if (factory_reset != ESP_OK) {

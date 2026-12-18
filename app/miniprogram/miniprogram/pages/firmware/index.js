@@ -1,6 +1,7 @@
 const live = require("../../frame/live")
 const { durationLabel, chooseDuration } = require("../../frame/duration")
 const { forgetDeviceThumbs } = require("../../frame/thumb")
+const { forgetAddress } = require("../../frame/session")
 const workspace = require("../../frame/workspace")
 const { inspectFirmware } = require("../../frame/protocol")
 const { release, updateInfo, loadFirmware } = require("../../frame/firmware")
@@ -48,6 +49,12 @@ Page({
     resetError: "",
     busy: false,
     openSection: "",
+    deviceName: "",
+    deviceNameDraft: "",
+    deviceNameEditing: false,
+    deviceNameBusy: false,
+    deviceNameError: "",
+    deviceNameMessage: "",
     footerText: "Rev 0.4.0 Designed by HankW & Dengdxx",
   },
 
@@ -180,14 +187,15 @@ Page({
   },
 
   onFrameStatus(session, status, wasLocked) {
-    this.setData({ currentVersion: status?.version || "", update: updateInfo(status) })
+    const deviceName = status?.device_name || status?.project || "LumenFolio"
+    const nameUpdate = this.data.deviceNameEditing ? {} : { deviceNameDraft: deviceName }
+    this.setData({ currentVersion: status?.version || "", update: updateInfo(status), deviceName, ...nameUpdate })
     if (session && wasLocked && !this.data.diskBusy && session === this.pageSession) this.syncPlaylist()
     if (!status) {
       this.setData({ deviceInfo: [] })
       return
     }
     const deviceInfo = [
-      ["设备", status.project || "LumenFolio"],
       ["固件版本", status.version || "未知"],
       ["屏幕", "1200 × 1600 · 六色电子纸"],
       ["连接", session.link.kind === "bluetooth" ? "蓝牙" : "Wi-Fi"],
@@ -196,6 +204,57 @@ Page({
       ["存储", this.data.diskBusy ? "电脑占用" : status.mounted === false ? "未挂载" : status.mounted ? "已挂载" : "未知"],
     ]
     this.setData({ deviceInfo })
+  },
+
+  editDeviceName() {
+    if (this.data.connectionKind !== "bluetooth") {
+      this.setData({ deviceNameError: "设备改名需通过蓝牙连接相框" })
+      return
+    }
+    this.setData({
+      deviceNameEditing: true,
+      deviceNameDraft: this.data.deviceName,
+      deviceNameError: "",
+      deviceNameMessage: "",
+    })
+  },
+
+  changeDeviceName(event) {
+    this.setData({ deviceNameDraft: event.detail.value, deviceNameError: "" })
+  },
+
+  cancelDeviceName() {
+    this.setData({
+      deviceNameEditing: false,
+      deviceNameDraft: this.data.deviceName,
+      deviceNameError: "",
+    })
+  },
+
+  async saveDeviceName() {
+    const session = this.pageSession
+    if (!session || this.data.deviceNameBusy) return
+    const name = String(this.data.deviceNameDraft || "").trim()
+    if (!name) {
+      this.setData({ deviceNameError: "设备名称不能为空" })
+      return
+    }
+    this.setData({ deviceNameBusy: true, deviceNameError: "", deviceNameMessage: "" })
+    try {
+      const saved = await session.renameDevice(name)
+      if (session !== this.pageSession) return
+      this.setData({
+        deviceName: saved,
+        deviceNameDraft: saved,
+        deviceNameEditing: false,
+        deviceNameMessage: "设备名称已更新，蓝牙名称与 TF 卷标已同步。",
+      })
+    } catch (error) {
+      if (session !== this.pageSession) return
+      this.setData({ deviceNameError: userMessage(error, "修改设备名称失败，请检查相框连接后重试。") })
+    } finally {
+      if (session === this.pageSession) this.setData({ deviceNameBusy: false })
+    }
   },
 
   copyDiagnostics() {
@@ -517,6 +576,7 @@ Page({
     try {
       await session.factoryReset()
       forgetDeviceThumbs(session.identity)
+      forgetAddress(session.identity)
       require("../../frame/gallery-cache").forgetGallery(session.identity)
       // 只有设备明确回复 rebooting 才清理记忆；页面离开不应阻止清理。
       const saved = wx.getStorageSync("lastFrame")

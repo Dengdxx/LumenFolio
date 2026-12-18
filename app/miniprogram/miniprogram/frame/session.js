@@ -202,8 +202,21 @@ class FrameSession {
     this.lastStatus = status
     this.lastStatusAt = Date.now()
     this.statusError = this.link.kind === "bluetooth" && this.link.connected === false
+    this.syncDeviceName(status)
     this.notifyState()
     return status
+  }
+
+  /** 状态接口的 device_name 是设备独立名称；旧固件没有该字段时继续用链路名称。 */
+  syncDeviceName(status) {
+    const name = status && typeof status.device_name === "string" ? status.device_name.trim() : ""
+    if (!name) return
+    if (this.link.kind === "bluetooth") this.link.name = name
+    if (!this.identity || typeof wx === "undefined" || !wx.getStorageSync) return
+    const saved = wx.getStorageSync("lastFrame")
+    if (saved && saved.identity === this.identity && saved.name !== name) {
+      wx.setStorageSync("lastFrame", { ...saved, name })
+    }
   }
 
   /** 读取最新状态；SD 重新挂载导致代次变化时返回 true，并已失效图库缓存。 */
@@ -260,12 +273,15 @@ class FrameSession {
   static bluetooth(device) {
     return new FrameSession(new FrameLink("bluetooth", {
       host: "127.0.0.1",
-      name: device.name,
+      name: device.name || "相框",
       deviceId: device.deviceId,
     }))
   }
 
   label() {
+    const name = this.lastStatus && typeof this.lastStatus.device_name === "string"
+      ? this.lastStatus.device_name.trim() : ""
+    if (name) return name
     return this.link.kind === "bluetooth" ? this.link.name : this.link.host
   }
 
@@ -291,6 +307,34 @@ class FrameSession {
     if (this.identity && this.identity !== reported) throw new Error("相框地址已变化，请重新连接")
     this.identity = reported
     return this.recordStatus({ ...status, summary: formatStatus(status), identity: reported })
+  }
+
+  /** 可信蓝牙改名；固件返回 device_name，并同步到当前会话和历史记录。 */
+  async renameDevice(name) {
+    const nextName = String(name || "").trim()
+    if (!nextName) throw new Error("设备名称不能为空")
+    const bleHeaders = this.link.kind === "bluetooth" ? { "X-Lumen-BLE": "1" } : {}
+    let response = await this.link.request("POST", "/device/name", {
+      headers: { "Content-Type": "application/x-www-form-urlencoded", ...bleHeaders },
+      body: textBytes(`name=${encodeURIComponent(nextName)}`),
+    })
+    if (response.status === 400 || response.status === 415) {
+      // 兼容以 JSON 解析请求体的固件实现。
+      response = await this.link.request("POST", "/device/name", {
+        headers: { "Content-Type": "application/json", ...bleHeaders },
+        body: textBytes(JSON.stringify({ name: nextName })),
+      })
+    }
+    if (response.status === 404) throw new Error("请升级相框固件以支持设备改名")
+    if (response.status === 403) throw new Error("只能通过蓝牙修改设备名称")
+    if (response.status !== 200) throw fail(response.status, response.body, "设备改名失败")
+    const result = json(response.body)
+    const deviceName = result && typeof result.device_name === "string" && result.device_name.trim()
+      ? result.device_name.trim() : nextName
+    if (this.lastStatus) this.lastStatus = { ...this.lastStatus, device_name: deviceName }
+    this.syncDeviceName({ device_name: deviceName })
+    this.notifyState()
+    return deviceName
   }
 
   /** 读取设备当前 Wi-Fi 配置；该接口只允许 BLE 回环访问。 */
@@ -341,7 +385,7 @@ class FrameSession {
         wifi = await this.wireless("action=wake", 3500)
       } catch (error) {
         if (this.closed || this.link.closed || !this.identity || error.status) throw error
-        const address = rememberedAddress()
+        const address = rememberedAddress(this.identity)
         if (!address) throw error
         const candidate = FrameSession.wifi(address)
         const status = await candidate.status(1200).catch(() => null)
@@ -373,7 +417,7 @@ class FrameSession {
         status = await next.status(2500)
       }
       const lan = this.acceptLan(next, status)
-      rememberAddress(wifi.ip)
+      rememberAddress(this.identity, wifi.ip)
       return lan
     } catch (error) {
       if (!this.closed && !this.link.closed) this.setWifiWarmState("unavailable")
@@ -1018,12 +1062,55 @@ class FrameSession {
   }
 }
 
-function rememberedAddress() {
-  return wx.getStorageSync(STORAGE) || ""
+const ADDRESSES = "lumenfolio-frame-addresses"
+
+function readAddressMap() {
+  try {
+    const saved = wx.getStorageSync(ADDRESSES)
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) return saved
+  } catch {}
+  return {}
 }
 
-function rememberAddress(address) {
-  wx.setStorageSync(STORAGE, address)
+function rememberedAddress(identity = "") {
+  const key = String(identity || "")
+  const map = readAddressMap()
+  if (key) {
+    if (typeof map[key] === "string" && map[key]) return map[key]
+    // 旧版本只存过一个地址，无法归属到具体设备；已有按设备记录时不再借用。
+    if (Object.keys(map).length) return ""
+  }
+  const legacy = wx.getStorageSync(STORAGE)
+  return typeof legacy === "string" ? legacy : ""
+}
+
+function rememberAddress(identity, address) {
+  if (address === undefined) {
+    wx.setStorageSync(STORAGE, String(identity || ""))
+    return
+  }
+  const key = String(identity || "")
+  const value = String(address || "").trim()
+  if (!value) return
+  if (!key) {
+    wx.setStorageSync(STORAGE, value)
+    return
+  }
+  const map = readAddressMap()
+  map[key] = value
+  try { wx.setStorageSync(ADDRESSES, map) } catch {}
+  wx.setStorageSync(STORAGE, value)
+}
+
+function forgetAddress(identity) {
+  const key = String(identity || "")
+  if (!key) return
+  const map = readAddressMap()
+  const previous = map[key]
+  if (previous === undefined) return
+  delete map[key]
+  try { wx.setStorageSync(ADDRESSES, map) } catch {}
+  if (wx.getStorageSync(STORAGE) === previous) wx.removeStorageSync(STORAGE)
 }
 
 function writeUploadFile(path, data) {
@@ -1041,4 +1128,4 @@ function removeUploadFile(path) {
   wx.getFileSystemManager().unlink({ filePath: path, fail: () => {} })
 }
 
-module.exports = { FrameSession, rememberedAddress, rememberAddress }
+module.exports = { FrameSession, rememberedAddress, rememberAddress, forgetAddress }

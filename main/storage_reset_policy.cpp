@@ -114,6 +114,9 @@ bool reset_nvs_entry(const char *namespace_name, const char *key, bool preserve_
     if (strcmp(namespace_name, "nvs.net80211") == 0) {
         return strncmp(key, "sta.", 4) == 0;
     }
+    if (strcmp(namespace_name, "device") == 0) {
+        return strcmp(key, "state") == 0;
+    }
     return false;
 }
 

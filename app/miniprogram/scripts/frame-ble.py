@@ -24,7 +24,26 @@ HOST = '127.0.0.1'
 PORT = 17863
 
 
-async def _find_os_connected(target_address=None):
+async def _has_frame_service(address):
+    """确认系统已连接设备确实暴露相框服务，不依赖广播名称。"""
+    if not BluetoothLEDevice:
+        return False
+    try:
+        addr_int = int(address.replace(':', ''), 16)
+        dev = await BluetoothLEDevice.from_bluetooth_address_async(addr_int)
+        if not dev:
+            return False
+        try:
+            result = await asyncio.wait_for(dev.get_gatt_services_async(), timeout=2.0)
+            services = getattr(result, 'services', result)
+            return any(str(service.uuid).lower() == SERVICE for service in services)
+        finally:
+            dev.close()
+    except Exception:
+        return False
+
+
+async def _find_os_connected(target_address=None, known_addresses=None):
     """查询 Windows 系统已维持连接的相框句柄，避免已连接停止广播后扫不到设备。"""
     if not BluetoothLEDevice or not BluetoothConnectionStatus:
         return {}
@@ -35,7 +54,7 @@ async def _find_os_connected(target_address=None):
             dev = await BluetoothLEDevice.from_bluetooth_address_async(addr_int)
             try:
                 if dev and dev.connection_status == BluetoothConnectionStatus.CONNECTED:
-                    found[target_address] = BLEDevice(target_address, dev.name or 'LumenFolio', None)
+                    found[target_address] = BLEDevice(target_address, dev.name or '相框', None)
             finally:
                 if dev:
                     dev.close()
@@ -47,12 +66,19 @@ async def _find_os_connected(target_address=None):
     try:
         selector = BluetoothLEDevice.get_device_selector_from_connection_status(BluetoothConnectionStatus.CONNECTED)
         infos = await DeviceInformation.find_all_async_aqs_filter(selector)
+        known = {address.lower() for address in (known_addresses or ())}
+        candidates = []
         for info in infos:
-            if not (info.name or '').startswith('LumenFolio'):
-                continue
             addr = info.id.rsplit('-', 1)[-1].lower()
-            if len(addr) == 17 and ':' in addr:
-                found[addr] = BLEDevice(addr, info.name, None)
+            if len(addr) != 17 or ':' not in addr:
+                continue
+            candidates.append((addr, info.name or '相框'))
+        unknown = [addr for addr, _ in candidates if addr not in known]
+        results = await asyncio.gather(*(_has_frame_service(addr) for addr in unknown))
+        matched = set(known) | {addr for addr, ok in zip(unknown, results) if ok}
+        for addr, name in candidates:
+            if addr in matched:
+                found[addr] = BLEDevice(addr, name, None)
     except Exception:
         pass
     return found
@@ -73,7 +99,7 @@ class FrameBridge:
     async def scan(self, target_address=None, timeout=10.0, force=False):
         found = dict(self.devices)
         if not force and target_address and target_address in found:
-            return [{'deviceId': target_address, 'name': 'LumenFolio (Windows BLE)'}]
+            return [{'deviceId': target_address, 'name': found[target_address].name or '相框'}]
 
         discovered = {}
         first_seen = asyncio.Event()
@@ -106,12 +132,13 @@ class FrameBridge:
                     pass
 
         if not discovered or (target_address and target_address not in discovered):
-            discovered.update(await _find_os_connected(target_address))
+            discovered.update(await _find_os_connected(target_address, self.devices.keys()))
         self.devices = discovered
         addresses = set(self.devices)
         if self.client and self.client.is_connected:
             addresses.add(self.client.address.lower())
-        return [{'deviceId': address, 'name': 'LumenFolio (Windows BLE)'}
+        return [{'deviceId': address,
+                 'name': (self.devices.get(address).name if self.devices.get(address) else None) or '相框'}
                 for address in sorted(addresses)]
 
     async def close(self):
@@ -149,7 +176,7 @@ class FrameBridge:
                     await self.client.connect()
                     service = self.client.services.get_service(SERVICE)
                     if not service:
-                        raise ValueError('相框蓝牙当前被系统占线或加密通道异常，请在系统蓝牙中断开或移除 LumenFolio 后重试')
+                        raise ValueError('相框蓝牙当前被系统占线或加密通道异常，请在系统蓝牙中断开或移除旧相框设备后重试')
                     if not service.get_characteristic(WRITE) or not service.get_characteristic(READ):
                         raise ValueError('相框 GATT 服务不完整')
                     # Windows 可在加密完成前报告连接成功。新连接尚未 OPEN，此时读状态不消费业务报文。

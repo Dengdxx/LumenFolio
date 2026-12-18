@@ -7,6 +7,7 @@
 #include "board_ble.h"
 #include "board_sd.h"
 #include "board_wifi.h"
+#include "device_name.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -20,6 +21,18 @@
 #include "reset_marker.h"
 #include "storage_fault_hooks.h"
 #include "storage_reset_policy.h"
+
+#ifdef LUMEN_STORAGE_HOST_TEST
+esp_err_t device_name_init()
+{
+    return ESP_OK;
+}
+
+esp_err_t device_name_factory_reset()
+{
+    return ESP_OK;
+}
+#endif
 
 namespace {
 
@@ -42,6 +55,7 @@ constexpr char kWifiNamespace[] = "wifi";
 constexpr char kBleNamespace[] = "nimble_bond";
 constexpr char kPowerNamespace[] = "power";
 constexpr char kWifiDriverNamespace[] = "nvs.net80211";
+constexpr char kDeviceNamespace[] = "device";
 
 struct BackedEntry {
     char namespace_name[NVS_NS_NAME_MAX_SIZE];
@@ -235,6 +249,7 @@ esp_err_t capture_backup(Backup &backup, bool preserve_power_screen)
     if (err == ESP_OK) err = capture_namespace(backup, kBleNamespace, preserve_power_screen);
     if (err == ESP_OK) err = capture_namespace(backup, kPowerNamespace, preserve_power_screen);
     if (err == ESP_OK) err = capture_namespace(backup, kWifiDriverNamespace, preserve_power_screen);
+    if (err == ESP_OK) err = capture_namespace(backup, kDeviceNamespace, preserve_power_screen);
     if (err != ESP_OK) clear_backup(backup);
     return err;
 }
@@ -377,6 +392,7 @@ esp_err_t erase_user_settings(bool preserve_power_screen)
     if (err == ESP_OK) err = erase_matching_namespace(kBleNamespace, false);
     if (err == ESP_OK) err = erase_power_restore_state(preserve_power_screen);
     if (err == ESP_OK) err = erase_matching_namespace(kWifiDriverNamespace, false);
+    if (err == ESP_OK) err = erase_matching_namespace(kDeviceNamespace, false);
     return err;
 }
 
@@ -402,6 +418,7 @@ bool restore_backup(const Backup &backup)
     if (err == ESP_OK) err = restore_entries(backup, kBleNamespace);
     if (err == ESP_OK) err = restore_entries(backup, kPowerNamespace);
     if (err == ESP_OK) err = restore_entries(backup, kWifiDriverNamespace);
+    if (err == ESP_OK) err = restore_entries(backup, kDeviceNamespace);
     return err == ESP_OK;
 }
 
@@ -697,6 +714,7 @@ esp_err_t apply_factory_reset(bool preserve_power_screen, ResetApplyResult &resu
             result.counts.photos = photo_counts.photos;
             result.counts.deleted = photo_counts.deleted;
             result.counts.components = component_counts.components;
+            result.counts.templates = component_counts.templates;
             result.counts.uncertain = component_counts.uncertain;
         }
     }
@@ -704,6 +722,7 @@ esp_err_t apply_factory_reset(bool preserve_power_screen, ResetApplyResult &resu
     if (err == ESP_OK) {
         nvs_touched = true;
         err = erase_user_settings(preserve_power_screen);
+        if (err == ESP_OK) err = device_name_factory_reset();
         if (err == ESP_OK) LUMEN_STORAGE_FAULT_POINT("factory.after_settings");
     }
     if (err == ESP_OK) {
@@ -734,6 +753,11 @@ esp_err_t apply_factory_reset(bool preserve_power_screen, ResetApplyResult &resu
     if (nvs_touched) {
         if (!restore_backup(*backup)) {
             ESP_LOGE(kTag, "回滚用户设置失败");
+            rollback_ok = false;
+        }
+        const esp_err_t name_restore = device_name_init();
+        if (name_restore != ESP_OK) {
+            ESP_LOGE(kTag, "回滚设备名称失败：%s", esp_err_to_name(name_restore));
             rollback_ok = false;
         }
         board_wifi_load_config();
@@ -861,7 +885,7 @@ esp_err_t handle_factory_reset(httpd_req_t *request)
              "{\"ok\":true,\"state\":\"rebooting\",\"reboot_in_ms\":%u,"
              "\"photos_removed\":%u,\"components_preserved\":%u,\"uncertain_files_preserved\":%u}",
              static_cast<unsigned>(kRebootDelayMs), static_cast<unsigned>(result.counts.photos),
-             static_cast<unsigned>(result.counts.components),
+             static_cast<unsigned>(result.counts.templates),
              static_cast<unsigned>(result.counts.uncertain));
     httpd_resp_set_status(request, "200 OK");
     httpd_resp_set_type(request, "application/json");
@@ -895,6 +919,10 @@ bool factory_reset_resume_pending(bool preserve_power_screen)
     ESP_LOGW(kTag, "检测到未完成的恢复出厂设置，启动早期再次清理用户设置");
     const esp_err_t err = erase_user_settings(preserve_power_screen);
     if (err == ESP_OK) {
+        const esp_err_t name_err = device_name_factory_reset();
+        if (name_err != ESP_OK) {
+            ESP_LOGE(kTag, "启动早期重置设备名称失败：%s", esp_err_to_name(name_err));
+        }
         board_wifi_load_config();
         ESP_LOGI(kTag, "启动早期用户设置已清理，等待挂载 SD 卡完成照片与轮播清理");
     } else {
@@ -920,6 +948,7 @@ bool factory_reset_resume_sd(bool preserve_power_screen)
     }
 
     esp_err_t err = erase_user_settings(preserve_power_screen);
+    if (err == ESP_OK) err = device_name_factory_reset();
     if (err == ESP_OK) board_wifi_load_config();
     board_sd_reset_counts counts = {};
     if (err == ESP_OK) err = board_sd_reset_finish_components(card);

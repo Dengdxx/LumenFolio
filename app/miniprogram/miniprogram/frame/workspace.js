@@ -42,7 +42,10 @@ function open(next) {
     const previous = wx.getStorageSync("lastFrame") || {}
     const deviceId = next.link.kind === "bluetooth" ? next.link.deviceId :
       (previous.identity === next.identity ? previous.deviceId : "")
-    wx.setStorageSync("lastFrame", { identity: next.identity, deviceId, name: next.link.name })
+    const deviceName = next.lastStatus && typeof next.lastStatus.device_name === "string" && next.lastStatus.device_name.trim()
+      ? next.lastStatus.device_name.trim()
+      : next.link.name
+    wx.setStorageSync("lastFrame", { identity: next.identity, deviceId, name: deviceName })
   }
   notify()
 }

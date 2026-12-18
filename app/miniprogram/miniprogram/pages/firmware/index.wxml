@@ -340,6 +340,26 @@
       <view wx:for="{{deviceInfo}}" wx:key="0" class="row-between">
         <view class="muted">{{item[0]}}</view><view>{{item[1]}}</view>
       </view>
+      <view class="stack" wx:if="{{connected}}">
+        <view class="row-between">
+          <view class="muted">设备名称</view>
+          <view class="row">
+            <view>{{deviceName}}</view>
+            <button wx:if="{{connectionKind === 'bluetooth' && !deviceNameEditing}}" class="quiet" bindtap="editDeviceName">修改</button>
+          </view>
+        </view>
+        <view class="muted" wx:if="{{connectionKind !== 'bluetooth'}}">设备改名需通过蓝牙连接相框。</view>
+        <view class="stack" wx:if="{{deviceNameEditing}}">
+          <input class="field" placeholder-class="field-placeholder" value="{{deviceNameDraft}}" placeholder="最多 11 个卷标字节（约 5 个汉字）" maxlength="-1" bindinput="changeDeviceName" disabled="{{deviceNameBusy}}" />
+          <view class="error-banner" wx:if="{{deviceNameError}}">{{deviceNameError}}</view>
+          <view class="row">
+            <button class="quiet" bindtap="cancelDeviceName" disabled="{{deviceNameBusy}}">取消</button>
+            <button class="primary" bindtap="saveDeviceName" disabled="{{deviceNameBusy}}">{{deviceNameBusy ? '正在保存…' : '保存名称'}}</button>
+          </view>
+        </view>
+        <view class="notice-banner" wx:if="{{deviceNameMessage}}">{{deviceNameMessage}}</view>
+        <view class="error-banner" wx:if="{{deviceNameError && !deviceNameEditing}}">{{deviceNameError}}</view>
+      </view>
       <button wx:if="{{connected}}" class="quiet" bindtap="copyDiagnostics">复制诊断信息</button>
       <button wx:else class="quiet" bindtap="goConnect">连接相框</button>
     </view>
