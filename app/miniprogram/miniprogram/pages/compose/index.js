@@ -3,6 +3,7 @@ const workspace = require("../../frame/workspace")
 const dither = require("../../frame/dither")
 const gesture = require("../../frame/gesture")
 const { userMessage } = require("../../frame/errors")
+const { normalizeFrameName, frameNameError } = require("../../frame/protocol")
 
 const PANEL_WIDTH = dither.PANEL_WIDTH
 const PANEL_HEIGHT = dither.PANEL_HEIGHT
@@ -66,6 +67,8 @@ Page({
     busy: false,
     canCancel: false,
     checkGallery: false,
+    photoName: "",
+    photoNameError: "",
   },
 
   onLoad() {
@@ -115,6 +118,11 @@ Page({
     if (this.data.progress || this.data.error || this.data.checkGallery) {
       this.setData({ progress: "", percent: -1, error: "", checkGallery: false })
     }
+  },
+
+  editPhotoName(event) {
+    const photoName = event.detail.value
+    this.setData({ photoName, photoNameError: frameNameError(photoName) })
   },
 
   choosePicture() {
@@ -313,6 +321,13 @@ Page({
   async upload() {
     const session = workspace.current()
     if (!session || this.data.diskBusy || !this.data.picture || this.data.busy) return
+    const customName = this.data.photoName.trim()
+    const exactName = customName ? normalizeFrameName(customName) : ""
+    const nameError = frameNameError(customName)
+    if (customName && (!exactName || nameError)) {
+      this.setData({ photoNameError: nameError || "请输入有效名称，不能包含路径或非法字符", error: "照片名称无效，请修改后重试。" })
+      return
+    }
     const token = this.token
     const signal = {
       aborted: false, cancel: null, sent: false,
@@ -347,7 +362,11 @@ Page({
       const started = Date.now()
       this.setData({ percent: 70, progress: "正在上传 0% · 正在估算剩余时间" })
       await yieldToPage()
-      const message = await session.uploadFrame(frame, "sd", "Film 1.bin", (sent, total) => {
+      const uploadName = exactName || "Film 1.bin"
+      const uploadOptions = exactName
+        ? { signal, exactName: true }
+        : { signal, film: true, exactName: true }
+      const message = await session.uploadFrame(frame, "sd", uploadName, (sent, total) => {
         if (signal.aborted) return
         const fraction = Math.max(0, Math.min(1, total > 0 ? sent / total : 0))
         const uploaded = Math.min(99, Math.floor(fraction * 100))
@@ -361,7 +380,7 @@ Page({
           percent: 70 + Math.floor(fraction * 29),
           progress: `正在上传 ${uploaded}%${remaining}`,
         })
-      }, { signal, film: true, exactName: true })
+      }, uploadOptions)
       const progress = !message || message === "画面已送达面板"
         ? "照片已保存，屏幕刷新约需 35 秒。期间闪烁属于正常现象。"
         : message

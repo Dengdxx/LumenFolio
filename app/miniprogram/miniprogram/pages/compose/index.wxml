@@ -99,7 +99,20 @@
 
     <block wx:if="{{connected}}">
       <view class="muted" wx:if="{{!sdMounted && !diskBusy}}">请确认相框已装入 SD 卡，再重新连接。</view>
-      <button class="task-bar tone-mint" bindtap="upload" disabled="{{busy || diskBusy || liveBusy || !picture || !sdMounted}}">
+      <view class="stack">
+        <view class="muted">照片名称（可选）</view>
+        <input
+          class="field"
+          placeholder-class="field-placeholder"
+          value="{{photoName}}"
+          placeholder="留空自动命名 Film N"
+          maxlength="40"
+          bindinput="editPhotoName"
+          disabled="{{busy || diskBusy || liveBusy}}"
+        />
+        <view class="error-banner" wx:if="{{photoNameError}}">{{photoNameError}}</view>
+      </view>
+      <button class="task-bar tone-mint" bindtap="upload" disabled="{{busy || diskBusy || liveBusy || !picture || !sdMounted || photoNameError}}">
         <view class="check-circle solid">
           <view class="line-icon sm icon-upload"></view>
         </view>

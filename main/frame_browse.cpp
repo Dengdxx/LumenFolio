@@ -596,6 +596,9 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = 
     if (!board_sd_mounted()) {
         return send_text(request, "503 Service Unavailable", "SD 卡未挂载\n");
     }
+    if (!widget && lumenfolio::storage::system_component_name(sd_name)) {
+        return send_text(request, "409 Conflict", "该名称已保留给相框组件\n");
+    }
 
     const TransferLight transfer_light(request);
     const FrameTransfer transfer;

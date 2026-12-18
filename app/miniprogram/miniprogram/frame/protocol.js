@@ -131,6 +131,10 @@ function normalizeFrameName(value) {
   if (!/\.bin$/i.test(source)) source += ".bin"
   const base = source.slice(0, source.length - 4)
   if (!base || /[\\/:*?"<>|]/.test(base) || /[\u0000-\u001f\u007f]/.test(base)) return ""
+  if (Array.from(source).some((char) => {
+    const code = char.codePointAt(0)
+    return code >= 0xd800 && code <= 0xdfff
+  })) return ""
   if (/^[. ]|[. ]$/.test(base)) return ""
   if (/^(?:lumenfolio-upload\.tmp|\.+)$/i.test(base)) return ""
   if (/^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|com[1-9]|lpt[1-9])(?:\.|$)/i.test(base)) return ""
@@ -138,11 +142,20 @@ function normalizeFrameName(value) {
   return source
 }
 
-/** 相框端动态组件与天气画面禁止作为重命名源或目标。 */
+/** 相框端动态组件与天气画面禁止作为重命名源或目标；LF- 前缀整体保留给组件。 */
 function isProtectedFrameName(value) {
   const source = String(value || "")
-  return source.toLowerCase() === "weather.bin" ||
-  /^LF-(?:calendar|memo|countdown)(?:-\d+)?\.bin$/i.test(source)
+  return source.toLowerCase() === "weather.bin" || /^LF-/i.test(source)
+}
+
+/** 返回照片名称的用户可读错误；空名称表示沿用自动命名。 */
+function frameNameError(value) {
+  const source = String(value || "").trim()
+  if (!source) return ""
+  const name = normalizeFrameName(source)
+  if (!name) return "请缩短名称，并去掉特殊字符"
+  if (isProtectedFrameName(name)) return "这个名称已保留给相框组件"
+  return ""
 }
 
 function utf8Length(value) {
@@ -169,4 +182,5 @@ module.exports = {
   nextFilmName,
   normalizeFrameName,
   isProtectedFrameName,
+  frameNameError,
 }

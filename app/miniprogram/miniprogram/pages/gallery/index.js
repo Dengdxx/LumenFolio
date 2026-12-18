@@ -2,7 +2,7 @@ const live = require("../../frame/live")
 const { durationLabel, chooseDuration } = require("../../frame/duration")
 const { MAX_THUMB_CACHE, cacheThumbnail, bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
-const { normalizeFrameName, isProtectedFrameName } = require("../../frame/protocol")
+const { normalizeFrameName, isProtectedFrameName, frameNameError } = require("../../frame/protocol")
 const { userMessage } = require("../../frame/errors")
 
 const { readGallery, saveGallery, sessionScope, thumbCacheKey } = require("../../frame/gallery-cache")
@@ -829,10 +829,8 @@ Page({
 
   editRename(event) {
     const renameValue = event.detail.value
-    const name = normalizeFrameName(renameValue)
-    const error = !renameValue.trim() ? "" : !name ? "请缩短名称，并去掉特殊字符" :
-      isProtectedFrameName(name) ? "这个名称已保留给相框组件" : ""
-    this.setData({ renameValue, canRename: !!name && !error, error })
+    const error = frameNameError(renameValue)
+    this.setData({ renameValue, canRename: !error && !!normalizeFrameName(renameValue), error })
   },
 
   openRename() {
@@ -860,7 +858,7 @@ Page({
       return
     }
     if (!name || isProtectedFrameName(name)) {
-      this.setData({ error: name ? "这个名称已保留给相框组件" : "请输入有效名称，不能包含路径或非法字符" })
+      this.setData({ error: frameNameError(this.data.renameValue) || "请输入有效名称，不能包含路径或非法字符" })
       return
     }
     if (name.toLowerCase() === picture.id.toLowerCase()) {
