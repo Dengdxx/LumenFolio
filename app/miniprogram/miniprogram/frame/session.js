@@ -194,6 +194,9 @@ class FrameSession {
         previousGeneration !== nextGeneration)) {
       this.invalidateReads()
     }
+    if (status?.current_frame && status.current_frame !== this.lastStatus?.current_frame) {
+      require("./gallery-cache").rememberCurrent(this.identity, status)
+    }
     this.lastStatus = status
     this.lastStatusAt = Date.now()
     this.statusError = this.link.kind === "bluetooth" && this.link.connected === false

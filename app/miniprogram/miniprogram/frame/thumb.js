@@ -138,8 +138,14 @@ function loadThumbIndex() {
   try {
     const raw = wx.getStorageSync(THUMB_CACHE_STORAGE)
     if (!Array.isArray(raw)) return map
+    const fs = wx.getFileSystemManager?.()
+    const root = wx.env?.USER_DATA_PATH
+    let files
+    if (root && fs?.readdirSync) {
+      try { files = new Set(fs.readdirSync(root).map(name => root + "/" + name)) } catch {}
+    }
     for (const entry of raw) {
-      if (entry && typeof entry.key === "string" && typeof entry.path === "string" && fileExists(entry.path)) {
+      if (entry && typeof entry.key === "string" && typeof entry.path === "string" && (files ? files.has(entry.path) : fileExists(entry.path))) {
         map.set(entry.key, entry.path)
       }
     }

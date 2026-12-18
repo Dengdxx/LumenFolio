@@ -7,27 +7,7 @@ const { userMessage } = require("../../frame/errors")
 
 const MAX_THUMB_CACHE = 48
 
-function localDateTag() {
-  const now = new Date()
-  const y = now.getFullYear()
-  const m = String(now.getMonth() + 1).padStart(2, "0")
-  const d = String(now.getDate()).padStart(2, "0")
-  return `${y}-${m}-${d}`
-}
-
-function sessionScope(session) {
-  return session ? String(session.identity || session.label() || "default") : ""
-}
-
-function thumbCacheKey(session, picture) {
-  const id = picture && picture.id ? picture.id : ""
-  const rev = picture && picture.revision ? picture.revision : ""
-  const day = picture && picture.isWidget ? `:${localDateTag()}` : ""
-  const usb = session?.lastStatus?.usb_revision || session?.usb
-  return `${sessionScope(session)}::${id}::${rev}${day}${revisionTag(usb)}`
-}
-
-const { readGallery, saveGallery, revisionTag } = require("../../frame/gallery-cache")
+const { readGallery, saveGallery, sessionScope, thumbCacheKey } = require("../../frame/gallery-cache")
 
 Page({
   data: {
@@ -78,7 +58,9 @@ Page({
   onFrameStatus(session, status, wasLocked) {
     if (!status || !session) return
     const version = status.gallery_version
-    const changed = this.version != null && version !== this.version
+    const changed = (this.version != null && version !== this.version) ||
+      (this.unmounted && status.mounted === true)
+    this.unmounted = status.mounted === false
     this.version = version
     if (this.data.diskBusy || status.mounted === false) {
       this.cancelPrefetch()
@@ -88,11 +70,19 @@ Page({
     }
     if (!wasLocked && !changed) return
     if (session !== this.cachedSession || this.pageHidden) return
-    this.setData({ selected: "", preview: "", previewLoading: false, snapshot: true })
-    this.previewRequest++
-    if (this.refreshPending) this.storageRefreshPending = true
-    else if (!this.data.orderBusy && !this.data.busy) this.refresh(false, true)
-    else this.storageRefreshPending = true
+    this.queueRefresh(session)
+  },
+
+  queueRefresh(session) {
+    clearTimeout(this.refreshTimer)
+    if (this.pageHidden || session !== workspace.current() || this.data.diskBusy) return
+    if (this.refreshPending) {
+      this.storageRefreshPending = true
+    } else if (this.data.busy || this.data.orderBusy || this.savingRule || this.dragActive) {
+      this.refreshTimer = setTimeout(() => this.queueRefresh(session), 250)
+    } else {
+      this.refresh(false, true)
+    }
   },
 
   async checkStorageGeneration(session = workspace.current()) {
@@ -101,7 +91,7 @@ Page({
       const changed = await session.checkStorageGeneration(2500)
       if (session !== workspace.current() || this.pageHidden) return
       if (this.data.busy || this.data.orderBusy) {
-        if (changed) this.storageRefreshPending = true
+        if (changed) this.queueRefresh(session)
         return
       }
       if (changed) await this.refresh(false, true)
@@ -161,11 +151,32 @@ Page({
     const id = session.focusFrame
     if (!id || this.pageHidden) return
     const index = this.data.pictures.findIndex(item => item.id === id)
-    if (index < 0) return
+    if (index < 0) {
+      if (this.data.snapshot || this.data.busy) return
+      if (this.data.next) this.more()
+      else session.focusFrame = ""
+      return
+    }
     if (this.data.snapshot && !this.thumbCache?.has(thumbCacheKey(session, this.data.pictures[index]))) return
     session.focusFrame = ""
     if (id !== this.data.selected) this.openPicture({ currentTarget: { dataset: { id } } })
-    wx.nextTick(() => wx.pageScrollTo({ selector: "#pic-" + index, duration: 200 }))
+    // tab 入场动画和快照替换都可能重置滚动位置，在布局稳定后复核一次。
+    const active = () => !this.pageHidden && session === workspace.current() && this.data.selected === id
+    const align = () => {
+      if (!active()) return
+      const row = this.data.pictures.findIndex(item => item.id === id)
+      if (row < 0) return
+      const query = wx.createSelectorQuery().in(this)
+      query.select("#pic-" + row).boundingClientRect()
+      query.selectViewport().scrollOffset()
+      query.exec(([rect, viewport]) => {
+        if (!active() || !rect || !viewport || Math.abs(rect.top - 12) < 2) return
+        wx.pageScrollTo({ scrollTop: Math.max(0, viewport.scrollTop + rect.top - 12), duration: 0 })
+      })
+    }
+    wx.nextTick(align)
+    clearTimeout(this.alignTimer)
+    this.alignTimer = setTimeout(align, 380)
   },
 
   enlarge() {
@@ -316,6 +327,9 @@ Page({
 
   onHide() {
     live.detach(this)
+    clearTimeout(this.alignTimer)
+    clearTimeout(this.refreshTimer)
+    if (this.cachedSession) this.cachedSession.focusFrame = ""
     this.pageHidden = true
     this.storageRefreshPending = false
     this.cancelPrefetch()
@@ -613,7 +627,9 @@ Page({
       if (this.refreshPending === refreshKey) this.refreshPending = false
       if (shouldForceRefresh && !this.pageHidden && session === workspace.current()) {
         this.storageRefreshPending = false
-        this.refresh(false, true)
+        this.queueRefresh(session)
+      } else if (!this.listFailed && session === workspace.current() && !this.pageHidden && !this.data.diskBusy) {
+        this.focusCurrent(session)
       }
     }
   },
@@ -635,7 +651,7 @@ Page({
       force ? session.refreshStorage() : session.storage(),
       force ? session.refreshPictures(this.data.source) : session.pictures(this.data.source),
     ])
-    if (owner !== workspace.current() || key !== this.refreshPending) return
+    if (owner !== workspace.current() || key !== this.refreshPending || this.data.diskBusy || this.unmounted) return
     const pictures = page.pictures.map((picture) => present(picture, this.data.source))
     if (!page.next) this.pruneThumbCache(owner, pictures)
     this.setData({
@@ -654,7 +670,7 @@ Page({
    */
   async refreshBluetooth(session, force = false) {
     const key = this.refreshPending
-    const active = () => session === workspace.current() && key === this.refreshPending
+    const active = () => session === workspace.current() && key === this.refreshPending && !this.data.diskBusy && !this.unmounted
     const page = force
       ? await session.refreshPictures(this.data.source)
       : await session.pictures(this.data.source)
@@ -678,22 +694,24 @@ Page({
 
   async more() {
     const session = workspace.current()
-    if (!session || !this.data.next || this.data.busy || this.data.orderBusy) return
+    if (!session || this.data.diskBusy || this.unmounted || !this.data.next || this.data.busy || this.data.orderBusy) return
     const { source, next } = this.data
     const original = this.data.pictures
     const active = () => session === workspace.current() && this.data.source === source && this.data.pictures === original
     this.setData({ busy: true })
     try {
       const page = await session.pictures(source, next)
-      if (!active() || this.data.next !== next) return
+      if (!active() || this.data.diskBusy || this.unmounted || this.data.next !== next) return
       this.setData({ pictures: this.data.pictures.concat(page.pictures.map((picture) => present(picture, source))), next: page.next })
       saveGallery(session, this.data)
+      if (page.next === next) session.focusFrame = ""
     } catch (error) {
       if (active()) this.setData({ error: userMessage(error, "加载更多图片失败，请检查相框连接后重试。") })
     } finally {
       if (session === workspace.current() && !this.refreshPending) {
         this.setData({ busy: false })
-        this.prefetchThumbs()
+        if (!this.data.error && !this.data.diskBusy && !this.unmounted) this.focusCurrent(session)
+        if (!session.focusFrame) this.prefetchThumbs()
       }
     }
   },

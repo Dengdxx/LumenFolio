@@ -1,4 +1,5 @@
 #include "app.h"
+#include "request_auth.h"
 
 #include <atomic>
 #include <cinttypes>
@@ -661,9 +662,12 @@ esp_err_t handle_clock(httpd_req_t *request)
         strspn(body, "0123456789") != 10) return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "时间无效");
     const time_t now = strtoll(body, nullptr, 10);
     if (now < 1735689600 || now >= 4102444800LL) return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "日期超界");
-    if (!widget_day()) {
+    // 无有效时钟时沿用首次校时；已有时间仅允许受信蓝牙修正明显偏差。
+    if (!widget_day() || (std::abs(now - time(nullptr)) > 60 && app_request_is_trusted_ble(request))) {
         const timeval tv = {now, 0};
         if (settimeofday(&tv, nullptr)) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "校时失败");
+        app_wake_display();
+        app_status_changed();
     }
     return httpd_resp_sendstr(request, "{}");
 }
@@ -1063,7 +1067,8 @@ esp_err_t handle_frame_thumbnail(httpd_req_t *request)
             if (strcmp(scale_text, "2") == 0) scale = 2;
             else if (strcmp(scale_text, "4") == 0) scale = 4;
             else if (strcmp(scale_text, "10") == 0) scale = 10;
-            else return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "缩略图 scale 必须是 2、4 或 10");
+            else if (strcmp(scale_text, "20") == 0) scale = 20;
+            else return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "缩略图 scale 必须是 2、4、10 或 20");
         }
         if (httpd_query_key_value(query, "format", format_text, sizeof(format_text)) == ESP_OK) {
             if (strcmp(format_text, "lth2") == 0) format = thumb_format::lth2;

@@ -1,5 +1,5 @@
-const { readGallery, revisionTag } = require("./gallery-cache")
-const { loadThumbIndex } = require("./thumb")
+const { readGallery, thumbCacheKey } = require("./gallery-cache")
+const { loadThumbIndex, bmpFromThumb, writeThumbnail, removeFile } = require("./thumb")
 
 function diskBusy(status) {
   return !!status && ["connected", "ejecting"].includes(status.usb_state)
@@ -36,18 +36,79 @@ function activity(status, age) {
   return "相框已连接"
 }
 
-/** 首页只读本地缩略图，避免为状态卡拉起网络。 */
+/** 首页与图库按相同的组件日期和文件版本查找缓存。 */
 function portrait(session, status) {
   const saved = readGallery(session?.identity)
-  const id = status ? status.current_frame : saved?.current
-  const picture = saved?.pictures.find(item => item.id === id)
+  const id = status ? status.pending_frame || status.current_frame : saved?.current
+  const compatible = !status || (saved?.card === status.card_id && saved?.usb === status.usb_revision &&
+    saved?.version === status.gallery_version)
+  const picture = compatible && saved?.pictures.find(item => item.id === id)
   const title = picture?.title || frameName(id)
   let image = ""
-  if (picture && saved && (!status || (saved.card === status.card_id && saved.usb === status.usb_revision))) {
-    const key = saved.identity + "::" + id + "::" + (picture.revision || "") + revisionTag(saved.usb)
-    image = loadThumbIndex().get(key) || ""
+  if (picture) {
+    image = loadThumbIndex().get(thumbCacheKey(saved, picture)) || ""
   }
-  return { title, image }
+  return { id, title, image }
+}
+
+function cancelCover(page) {
+  clearTimeout(page.coverTimer)
+  if (page.coverSignal) {
+    page.coverSignal.aborted = true
+    page.coverSignal.cancel?.()
+    page.coverSignal = null
+  }
+}
+
+/** 缺少缓存时只走当前主通道，不唤醒 Wi-Fi。离页、切图或电脑占卡后丢弃旧结果。 */
+function syncCover(page, session, status, card, patch) {
+  const id = card.id
+  const key = [session?.identity, status?.card_id, status?.usb_revision, status?.gallery_version, id].join("|")
+  const blocked = !id || patch.diskBusy || status?.mounted === false
+  const cache = page.coverCache
+  const cached = cache?.key === key && cache.path
+  const path = card.image === page.brokenImage ? "" : card.image
+  patch.liveImage = blocked ? "" : path || cached || ""
+  if (page.coverKey !== key || page.coverSession !== session) {
+    cancelCover(page)
+    page.coverKey = key
+    page.coverSession = session
+    page.coverFailures = 0
+  }
+  const shouldFetch = page.coverFailures < 2 && session && !blocked && !patch.liveBusy && !patch.liveImage && status?.gallery_version != null
+  patch.coverLoading = !!shouldFetch
+  if (page.coverSignal?.key === key && shouldFetch) return
+  cancelCover(page)
+  if (!shouldFetch) return
+  const signal = page.coverSignal = { key, aborted: false }
+  page.coverTimer = setTimeout(async () => {
+    try {
+      const response = await session.link.request("GET", "/frame/thumb", {
+        query: { source: "sd", id, scale: "20" }, timeout: 12000, signal,
+      })
+      if (signal.aborted) return
+      if (response.status !== 200) throw new Error("缩略图读取失败 " + response.status)
+      const file = await writeThumbnail(bmpFromThumb(response.body, 60, 80))
+      if (signal.aborted) {
+        removeFile(file)
+        return
+      }
+      if (page.coverCache) removeFile(page.coverCache.path)
+      page.coverFailures = 0
+      page.coverCache = { key, path: file }
+      page.setData({ liveImage: file })
+    } catch (error) {
+      if (!signal.aborted) {
+        page.coverFailures++
+        console.warn("[cover]", error.message)
+      }
+    } finally {
+      if (page.coverSignal === signal) {
+        page.coverSignal = null
+        page.setData({ coverLoading: false })
+      }
+    }
+  }, 550)
 }
 
 /** 每页只监听可见期间的会话。秒数在本地递减，状态刷新由公共状态栏负责。 */
@@ -67,8 +128,9 @@ function observe(page, workspace, home = false) {
     }
     if (home) {
       const card = portrait(session, status)
-      patch.liveTitle = locked ? "已连接电脑" : frameName(status?.pending_frame) || card.title || "我的相框"
-      patch.liveImage = locked || status?.pending_frame ? "" : card.image
+      patch.liveTitle = locked ? "已连接电脑" : card.title || "我的相框"
+      patch.nextTitle = status?.next_frame && status.next_frame !== card.id ? frameName(status.next_frame) : ""
+      syncCover(page, session, status, card, patch)
       patch.hasLast = Boolean(card.title)
       patch.liveActivity = session ? detail : "上次显示 · 等待连接"
     }
@@ -88,6 +150,8 @@ function observe(page, workspace, home = false) {
 }
 
 function detach(page) {
+  cancelCover(page)
+  page.coverSession = null
   clearInterval(page.liveClock)
   if (page.stopLive) page.stopLive()
   page.stopLive = null

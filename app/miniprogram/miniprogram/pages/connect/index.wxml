@@ -9,14 +9,17 @@
   </view>
 
   <view wx:if="{{connected || hasLast}}" class="task-bar live-card {{diskBusy ? 'disk-notice' : 'tone-mint'}}" bindtap="locateCurrent">
-    <image wx:if="{{liveImage}}" class="live-photo" src="{{liveImage}}" mode="aspectFit" />
-    <view wx:else class="check-circle solid"><view class="line-icon sm icon-sparkles"></view></view>
+    <view class="live-mat" wx:if="{{!diskBusy}}">
+      <image wx:if="{{liveImage}}" data-path="{{liveImage}}" class="live-photo" src="{{liveImage}}" mode="aspectFit" catchtap="enlargeCurrent" binderror="coverError" />
+      <view wx:else class="line-icon {{coverLoading ? 'icon-refresh' : 'icon-crop'}}"></view>
+    </view>
     <view class="task-content">
       <view class="task-meta">{{diskBusy ? '移动磁盘' : (liveBusy ? '画面更新中' : (connected ? '当前画面' : '上次连接'))}}</view>
       <view class="task-title">{{liveTitle}}</view>
       <view class="live-detail">{{liveActivity}}</view>
+      <view class="live-next" wx:if="{{connected && nextTitle && !diskBusy && !liveBusy}}">下一张 · {{nextTitle}}</view>
     </view>
-    <view class="task-pill" wx:if="{{!diskBusy}}">图库 ›</view>
+    <view wx:if="{{!diskBusy}}" class="live-chevron"></view>
   </view>
 
   <view class="notice-banner home-wifi-message" wx:if="{{connected && wifi.connected && homeWifiMessage}}">{{homeWifiMessage}}</view>

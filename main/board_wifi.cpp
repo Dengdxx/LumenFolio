@@ -247,6 +247,10 @@ void on_got_ip(void *, esp_event_base_t base, int32_t id, void *data)
     static bool syncing;
     if (!syncing) {
         esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("ntp.aliyun.com");
+        cfg.sync_cb = [](struct timeval *) {
+            app_wake_display();
+            app_status_changed();
+        };
         syncing = esp_netif_sntp_init(&cfg) == ESP_OK;
     }
     led_event_post(LED_EV_WIFI_CONNECTED, 0);

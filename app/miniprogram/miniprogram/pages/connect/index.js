@@ -201,6 +201,7 @@ Page({
   },
 
   onUnload() {
+    if (this.coverCache) require("../../frame/thumb").removeFile(this.coverCache.path)
     this.onHide()
     if (this.unsubscribe) this.unsubscribe()
   },
@@ -457,6 +458,19 @@ Page({
   resumeCurrent() {
     this.stopWatch()
     wx.switchTab({ url: "/pages/compose/index" })
+  },
+
+  enlargeCurrent() {
+    const path = this.data.liveImage
+    if (path) wx.previewImage({ current: path, urls: [path] })
+  },
+
+  coverError(event) {
+    if (event.currentTarget.dataset.path !== this.data.liveImage) return
+    this.brokenImage = this.data.liveImage
+    if (this.coverCache?.path === this.brokenImage) this.coverCache = null
+    this.setData({ liveImage: "" })
+    if (!this.hidden) live.observe(this, workspace, true)
   },
 
   locateCurrent() {
