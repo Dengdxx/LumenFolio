@@ -873,6 +873,7 @@ class FrameSession {
     const uploaded = json(response.body)
     progress("固件已上传，等待相框重启")
     const deadline = Date.now() + 120000
+    let awaitingVerification = false
     while (Date.now() < deadline) {
       const status = await this.status().catch(() => null)
       if (status && status.phase === "rollback_failed") throw new Error("相框回退失败，请改用 USB 重新烧录")
@@ -881,7 +882,13 @@ class FrameSession {
       if (matches && status.ready && (status.project !== firmware.project || status.image_id !== firmware.imageId)) {
         throw new Error("运行中的固件与所选文件不一致，已停止确认，请等待相框回退")
       }
-      if (matches && status.ready && status.pending_verify) {
+      if (matches && status.pending_verify && status.display_state === "dead") {
+        throw new Error("新固件显示初始化失败，已停止确认。请保持供电，等待相框自动回退")
+      }
+      if (matches && status.pending_verify && (!status.ready || status.display_state === "starting")) {
+        if (!awaitingVerification) progress("正在等待相框完成启动自检")
+        awaitingVerification = true
+      } else if (matches && status.ready && status.pending_verify) {
         await this.confirm(status.running_partition, firmware.version, firmware.imageId).catch(() => {})
       } else if (matches && status.ready && !status.pending_verify && status.phase === "idle") {
         return firmware.version

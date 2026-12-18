@@ -25,7 +25,7 @@ test("恢复出厂第二次确认前切换相框，两个设备都不写入", ()
   assert.equal(writes, 0)
 })
 
-test("OTA 同版本不同构建不得确认", async () => {
+function otaImage() {
   const image = new ArrayBuffer(288)
   const data = Buffer.from(image)
   data[0] = 233
@@ -33,6 +33,21 @@ test("OTA 同版本不同构建不得确认", async () => {
   data.write("same", 48)
   data.write("LumenFolio", 80)
   data.fill(0xaa, 176, 208)
+  return image
+}
+
+test("OTA 显示初始化失败时即使旧固件上报就绪也停止确认", async () => {
+  const session = new FrameSession({ kind: "wifi", request: async () => ({ status: 200, body: Buffer.from("{}") }) })
+  session.status = async () => ({
+    update_partition: "ota_0", running_partition: "ota_0", project: "LumenFolio",
+    version: "same", ready: true, image_id: "aa".repeat(32), pending_verify: true, display_state: "dead",
+  })
+  session.confirm = () => assert.fail("确认了显示初始化失败的固件")
+  await assert.rejects(session.sendFirmware(otaImage(), () => {}), /显示初始化失败/)
+})
+
+test("OTA 同版本不同构建不得确认", async () => {
+  const image = otaImage()
   const session = new FrameSession({ kind: "wifi", request: async () => ({ status: 200, body: Buffer.from("{}") }) })
   session.status = async () => ({
     update_partition: "ota_0", running_partition: "ota_0", project: "LumenFolio",

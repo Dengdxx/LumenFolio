@@ -1278,6 +1278,13 @@ bool recovery_power_ready()
     return sample.percent > 5 && power::current() != power::Level::shutdown;
 }
 
+// 启动任务和显示任务各报告一次成功，后到的一方开放 OTA 确认。
+void report_startup_success()
+{
+    static std::atomic<bool> first_ready{false};
+    if (first_ready.exchange(true)) otaServiceReady();
+}
+
 /** @brief 只在有未完成刷新或关机画面时补刷；普通开机保留双稳态画面。 */
 void display_task(void *)
 {
@@ -1314,6 +1321,7 @@ void display_task(void *)
 
     s_idle_since_us = esp_timer_get_time();
     s_display_state = display_state::idle;
+    report_startup_success();
 
     // 按键队列可能为 NULL（按键初始化失败），照样要能刷屏，所以先取出来判空。
     QueueHandle_t keys = board_keys_queue();
@@ -2454,8 +2462,10 @@ extern "C" void app_main(void)
         ESP_LOGW(kTag, "USB 串口驱动安装失败，串口命令不可用");
     }
 
-    if (xTaskCreate(display_task, "display", 20480, nullptr, 5, nullptr) != pdPASS) {
+    if (!s_cmds || !s_display_signal ||
+        xTaskCreate(display_task, "display", 20480, nullptr, 5, nullptr) != pdPASS) {
         s_display_state = display_state::dead;
+        s_last_result = "display-start-failed";
         ESP_LOGE(kTag, "显示任务创建失败");
     }
 
@@ -2471,6 +2481,11 @@ extern "C" void app_main(void)
         ESP_LOGE(kTag, "USB 移动磁盘任务创建失败");
     }
 
-    // 放在最后：未调用则新镜像 60 s 后被回滚。
-    otaServiceReady();
+    // 未通过自检时仍提供维修接口，待验证镜像由 OTA 超时回滚。
+    if (s_power_task && s_guard_task && s_hotplug_task && !storage_recovery_pending &&
+        browse == ESP_OK && wifi_config == ESP_OK && factory_reset == ESP_OK) {
+        report_startup_success();
+    } else {
+        ESP_LOGE(kTag, "启动自检未通过，暂停 OTA 确认");
+    }
 }
