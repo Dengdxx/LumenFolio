@@ -2144,8 +2144,25 @@ extern "C" void ota_transfer_light(bool on, bool bluetooth)
     led_state_set(bluetooth ? LED_STATE_BLE_XFER : LED_STATE_WIFI_XFER, on);
 }
 
+namespace {
+
+void *cjson_psram_malloc(size_t size)
+{
+    return heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
+void cjson_psram_free(void *ptr)
+{
+    heap_caps_free(ptr);
+}
+
+}  // namespace
+
 extern "C" void app_main(void)
 {
+    cJSON_Hooks hooks = {cjson_psram_malloc, cjson_psram_free};
+    cJSON_InitHooks(&hooks);
+
     // 深睡会锁住一部分脚的保持位，开机第一件事先解开，否则 LED / ADC_CTL 可能一直是死的。
     lumenfolio::board_sleep::release_holds();
 
