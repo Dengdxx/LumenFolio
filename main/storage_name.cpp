@@ -90,15 +90,26 @@ bool valid_frame_name(const char *name)
     return !reserved_dos_name(name, stem_length);
 }
 
+int compare_name(const char *left, const char *right)
+{
+    if (left == nullptr || right == nullptr) {
+        return left == right ? 0 : (left == nullptr ? -1 : 1);
+    }
+    for (;;) {
+        const unsigned char a = static_cast<unsigned char>(*left);
+        const unsigned char b = static_cast<unsigned char>(*right);
+        const unsigned char la = ascii_lower(a);
+        const unsigned char lb = ascii_lower(b);
+        if (la != lb) return la < lb ? -1 : 1;
+        if (a == 0) return 0;
+        ++left;
+        ++right;
+    }
+}
+
 bool same_name(const char *left, const char *right)
 {
-    if (left == nullptr || right == nullptr) return false;
-    while (*left != '\0' && *right != '\0') {
-        const unsigned char a = ascii_lower(static_cast<unsigned char>(*left++));
-        const unsigned char b = ascii_lower(static_cast<unsigned char>(*right++));
-        if (a != b) return false;
-    }
-    return *left == *right;
+    return left != nullptr && right != nullptr && compare_name(left, right) == 0;
 }
 
 bool system_component_name(const char *name)

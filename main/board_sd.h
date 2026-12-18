@@ -369,6 +369,7 @@ esp_err_t board_sd_append_thumb(const char *name, const uint8_t *lth2, size_t lt
 struct board_sd_reset_counts {
     size_t photos;
     size_t components;
+    size_t templates;
     size_t uncertain;
     size_t deleted;
 };

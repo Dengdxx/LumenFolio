@@ -160,7 +160,8 @@ Page({
             if (hasUserContent || missing) weatherState = state
             continue
           }
-          if (!hasUserContent && !missing) continue
+          const template = /^(?:LF-calendar|LF-memo|LF-countdown)\.bin$/i.test(id)
+          if (!hasUserContent && !missing && (template || !state.registered)) continue
           if (session !== this.pageSession || ticket !== this.listTicket) return
           let model = null
           if (state.exists) {
@@ -181,6 +182,7 @@ Page({
             items.push({
               ...model, id, label: type.name, icon: type.icon, rule,
               registered: Boolean(state.registered), carousel: Boolean(state.carousel),
+              template,
             })
           }
         }
@@ -210,7 +212,8 @@ Page({
             const rule = typeof picture.enabled === "boolean"
               ? { id, enabled: picture.enabled, minutes: picture.minutes, label: durationLabel(picture.minutes) }
               : null
-            if (type) items.push({ ...model, id, label: type.name, icon: type.icon, rule })
+            const template = /^(?:LF-calendar|LF-memo|LF-countdown)\.bin$/i.test(id)
+            if (type) items.push({ ...model, id, label: type.name, icon: type.icon, rule, template })
           }
           after = page.next
         } while (after && session === this.pageSession && ticket === this.listTicket)
@@ -277,6 +280,7 @@ Page({
       previewError: "", memoLines: 0, previewReady: false,
       kind, heading: type.name, title: item ? item.title : (kind === "calendar" ? "月历" : type.name), body: item ? item.body : "",
       editing: item ? item.id : "", editingRule: item && item.rule ? item.rule : null, error: "", progress: "",
+      template: Boolean(item && item.template),
       date, dateRelation: kind === "countdown" ? describeDate(date) : "",
       editingPlace: false, locating: false, searchingCity: false,
       cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1,

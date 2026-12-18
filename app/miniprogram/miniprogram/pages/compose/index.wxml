@@ -105,8 +105,8 @@
           class="field"
           placeholder-class="field-placeholder"
           value="{{photoName}}"
-          placeholder="留空自动命名 Film N"
-          maxlength="40"
+          placeholder="留空自动命名 Film N（最多 95 字节，约 31 个汉字）"
+          maxlength="-1"
           bindinput="editPhotoName"
           disabled="{{busy || diskBusy || liveBusy}}"
         />

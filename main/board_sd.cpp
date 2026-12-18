@@ -27,6 +27,8 @@
 #include "esp_vfs_fat.h"
 #include "sdmmc_cmd.h"
 #include "storage_reset_policy.h"
+#include "playlist.h"
+#include "weather.h"
 #include "weather_policy.h"
 #include "storage_name.h"
 #include "storage_fault_hooks.h"
@@ -67,11 +69,13 @@ constexpr char kRenameJournalNew[] = BOARD_SD_MOUNT_POINT "/LumenFolio/rename.jo
 constexpr size_t kResetLogNames = 8;
 constexpr size_t kFramePathBytes =
     sizeof(BOARD_SD_MOUNT_POINT) + sizeof("/LumenFolio") + BOARD_SD_FRAME_NAME_BYTES + 2;
+constexpr size_t kResetPathBytes = kFramePathBytes + sizeof("/factory-reset-photos") + 2;
 constexpr const char *kFrameDirs[] = {kImageFolder, kSystemFolder, BOARD_SD_MOUNT_POINT};
 
 esp_err_t component_has_user_data_locked(const char *path, bool &has_user_data);
 bool canonical_blank_matches_locked(const char *name, bool weather, WidgetKind kind);
 bool file_matches_canonical_blank_locked(const char *path, const char *name, bool weather, WidgetKind kind);
+bool valid_frame_file_locked(const char *path, const char *name);
 
 struct ResetCacheFile {
     const char *path;
@@ -185,14 +189,16 @@ bool frame_entry_is_canonical(const char *folder, const char *name)
     return !frame_exists_in_folder(target, name);
 }
 
-/** @brief 恢复出厂需要看到 image/ 与 LumenFolio/ 的全部条目，旧根目录仅在目标缺失时兼容。 */
+/** @brief 恢复出厂需要看到全部目录条目，包括旧根目录与目标目录中的同名重复文件。 */
 bool reset_entry_visible(const char *folder, const char *name)
 {
-    if (strcmp(folder, kImageFolder) == 0 || strcmp(folder, kSystemFolder) == 0) return true;
-    return frame_entry_is_canonical(folder, name);
+    (void)folder;
+    (void)name;
+    return true;
 }
 
 std::atomic<sdmmc_card_t *> s_card = nullptr;
+std::atomic<bool> s_legacy_migration_incomplete = false;
 // 只在访问卡时持锁，避免深睡卸载与读卡交错，网络发送在锁外进行。
 std::mutex s_sd_mutex;
 FILE *s_browse_file = nullptr;
@@ -338,7 +344,7 @@ bool legacy_migration_name(const char *name)
 
 bool frame_name_exists_in_folder_locked(const char *folder, const char *name)
 {
-    char path[kFramePathBytes];
+    char path[kResetPathBytes];
     if (frame_path_in_folder(folder, name, path, sizeof(path)) != ESP_OK) return true;
     struct stat info = {};
     return stat(path, &info) == 0;
@@ -348,12 +354,32 @@ esp_err_t unique_photo_name_locked(const char *folder, const char *name, char *o
 {
     const size_t length = strlen(name);
     if (length < 5 || strcmp(name + length - 4, ".bin") != 0) return ESP_ERR_INVALID_ARG;
-    const size_t stem_length = length - 4;
+    const char *stem = name;
+    size_t stem_length = length - 4;
+    if (stem_length > 3 && strncasecmp(stem, "LF-", 3) == 0) {
+        stem += 3;
+        stem_length -= 3;
+    }
+    if (stem_length == 0) return ESP_ERR_INVALID_ARG;
     for (unsigned attempt = 1; attempt < 1000; ++attempt) {
-        const int written = snprintf(out, size, "%.*s-%u.bin",
-                                     static_cast<int>(stem_length), name, attempt);
+        char suffix[16] = {};
+        const int suffix_length = snprintf(suffix, sizeof(suffix), "-%u.bin", attempt);
+        if (suffix_length <= 0 || static_cast<size_t>(suffix_length) >= sizeof(suffix)) return ESP_FAIL;
+        const size_t max_stem = lumenfolio::storage::kFrameNameMaxBytes -
+                                static_cast<size_t>(suffix_length);
+        size_t cut = stem_length < max_stem ? stem_length : max_stem;
+        while (cut > 0 && (static_cast<unsigned char>(stem[cut]) & 0xc0) == 0x80) --cut;
+        while (cut > 0 && (stem[cut - 1] == ' ' || stem[cut - 1] == '.')) --cut;
+        const char *base = stem;
+        size_t base_length = cut;
+        if (base_length == 0) {
+            base = "photo";
+            base_length = 5;
+        }
+        const int written = snprintf(out, size, "%.*s%s", static_cast<int>(base_length), base, suffix);
         if (written < 0 || static_cast<size_t>(written) >= size) return ESP_ERR_INVALID_SIZE;
         if (!lumenfolio::storage::valid_frame_name(out)) continue;
+        if (lumenfolio::storage::system_component_name(out)) continue;
         if (!frame_name_exists_in_folder_locked(folder, out)) return ESP_OK;
     }
     return ESP_FAIL;
@@ -374,8 +400,19 @@ esp_err_t unique_legacy_component_photo_name_locked(const char *name, char *out,
     uint64_t seed = static_cast<uint64_t>(time(nullptr)) * 1000ULL;
     if (seed < 1000000000000ULL) seed = 1790000000000ULL;
     for (uint64_t candidate = seed; candidate < seed + 10000; ++candidate) {
+        constexpr size_t kTimestampSuffixBytes = 1 + 13 + 4;
+        const size_t max_stem = lumenfolio::storage::kFrameNameMaxBytes - kTimestampSuffixBytes;
+        size_t cut = stem_length < max_stem ? stem_length : max_stem;
+        while (cut > 0 && (static_cast<unsigned char>(stem[cut]) & 0xc0) == 0x80) --cut;
+        while (cut > 0 && (stem[cut - 1] == ' ' || stem[cut - 1] == '.')) --cut;
+        const char *base = stem;
+        size_t base_length = cut;
+        if (base_length == 0) {
+            base = "photo";
+            base_length = 5;
+        }
         const int written = snprintf(out, size, "%.*s-%013llu.bin",
-                                     static_cast<int>(stem_length), stem,
+                                     static_cast<int>(base_length), base,
                                      static_cast<unsigned long long>(candidate));
         if (written < 0 || static_cast<size_t>(written) >= size) return ESP_ERR_INVALID_SIZE;
         if (!lumenfolio::storage::valid_frame_name(out)) continue;
@@ -474,6 +511,18 @@ esp_err_t move_legacy_file_locked(const char *source, const char *name,
         } else {
             const esp_err_t inspect = component_has_user_data_locked(source, source_user);
             if (inspect != ESP_OK) source_user = true;
+        }
+        if (target_blank && source_user && !valid_frame_file_locked(source, name)) {
+            char unique[BOARD_SD_FRAME_NAME_BYTES] = {};
+            err = unique_legacy_component_photo_name_locked(name, unique, sizeof(unique));
+            if (err != ESP_OK) return err;
+            char unique_path[kFramePathBytes];
+            err = frame_path_in_folder(kImageFolder, unique, unique_path, sizeof(unique_path));
+            if (err != ESP_OK) return err;
+            if (rename(source, unique_path) != 0) return ESP_FAIL;
+            moved = true;
+            ESP_LOGW(kTag, "旧文件损坏，已保留为 %s", unique);
+            return ESP_OK;
         }
         if (target_blank && source_user) {
             char backup[kFramePathBytes + 8];
@@ -621,6 +670,7 @@ esp_err_t migrate_legacy_frames_locked()
         return err;
     }
 
+    bool incomplete = false;
     for (size_t index = 0; index < used; ++index) {
         const char *name = names[index];
         const char *folder = migration_folder(name);
@@ -633,6 +683,7 @@ esp_err_t migrate_legacy_frames_locked()
         err = move_legacy_file_locked(source, name, folder, moved);
         if (err != ESP_OK) {
             ESP_LOGW(kTag, "旧根目录文件迁移失败，保留原文件：%s", name);
+            incomplete = true;
             err = ESP_OK;
         }
     }
@@ -641,6 +692,7 @@ esp_err_t migrate_legacy_frames_locked()
     if (err == ESP_OK && rmdir(kResetComponents) != 0 && errno != ENOENT && errno != ENOTEMPTY) {
         err = ESP_FAIL;
     }
+    if (err == ESP_OK && incomplete) err = ESP_FAIL;
     return err;
 }
 
@@ -774,12 +826,27 @@ bool valid_system_file_locked(const char *path, const char *name)
 {
     struct stat info = {};
     if (stat(path, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0) return false;
+    const size_t expected = static_cast<size_t>(info.st_size);
     if (strcmp(name, "weather.city") == 0 || strcmp(name, "weather.city2") == 0) {
-        return static_cast<size_t>(info.st_size) == kWeatherCityBitmapBytes;
+        if (expected != kWeatherCityBitmapBytes) return false;
+        auto *bytes = static_cast<uint8_t *>(
+            heap_caps_malloc(kWeatherCityBitmapBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!bytes) return false;
+        FILE *file = fopen(path, "rb");
+        if (!file) {
+            heap_caps_free(bytes);
+            return false;
+        }
+        const size_t size = fread(bytes, 1, kWeatherCityBitmapBytes, file);
+        const bool complete = fgetc(file) == EOF && !ferror(file);
+        fclose(file);
+        const bool valid = size == kWeatherCityBitmapBytes && complete &&
+                           weather_city_bitmap_crc(bytes, kWeatherCityBitmapBytes) != 0;
+        heap_caps_free(bytes);
+        return valid;
     }
     if (strcmp(name, "playlist.json") == 0) {
-        if (info.st_size > 32768) return false;
-        const size_t expected = static_cast<size_t>(info.st_size);
+        if (expected > 32768) return false;
         auto *buf = static_cast<char *>(
             heap_caps_malloc(expected + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!buf) return false;
@@ -796,25 +863,36 @@ bool valid_system_file_locked(const char *path, const char *name)
             return false;
         }
         buf[size] = '\0';
-        cJSON *root = cJSON_ParseWithLength(buf, size);
-        const bool valid = root != nullptr && cJSON_IsObject(root);
-        cJSON_Delete(root);
+        const bool valid = playlist_json_valid(buf, size);
         heap_caps_free(buf);
         return valid;
     }
     if (strcmp(name, "weather.cache") == 0) {
-        if (info.st_size < 8) return false;
+        if (expected > 4096) return false;
+        auto *buf = static_cast<uint8_t *>(
+            heap_caps_malloc(expected, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!buf) return false;
         FILE *file = fopen(path, "rb");
-        if (!file) return false;
-        uint8_t header[8] = {};
-        const bool read = fread(header, 1, sizeof(header), file) == sizeof(header);
+        if (!file) {
+            heap_caps_free(buf);
+            return false;
+        }
+        const size_t size = fread(buf, 1, expected, file);
+        const bool complete = fgetc(file) == EOF && !ferror(file);
         fclose(file);
-        if (!read) return false;
-        const uint32_t version = static_cast<uint32_t>(header[4]) |
-                                 (static_cast<uint32_t>(header[5]) << 8) |
-                                 (static_cast<uint32_t>(header[6]) << 16) |
-                                 (static_cast<uint32_t>(header[7]) << 24);
-        return version == 3;
+#ifdef LUMEN_STORAGE_HOST_TEST
+        const uint32_t version = size >= 8
+                                     ? static_cast<uint32_t>(buf[4]) |
+                                           (static_cast<uint32_t>(buf[5]) << 8) |
+                                           (static_cast<uint32_t>(buf[6]) << 16) |
+                                           (static_cast<uint32_t>(buf[7]) << 24)
+                                     : 0;
+        const bool valid = size == expected && complete && version == 3;
+#else
+        const bool valid = size == expected && complete && weather_cache_valid(buf, size);
+#endif
+        heap_caps_free(buf);
+        return valid;
     }
     return true;
 }
@@ -840,13 +918,14 @@ void recover_system_backups_locked()
         char target[kFramePathBytes];
         if (frame_path_in_folder(kSystemFolder, name, backup, sizeof(backup)) != ESP_OK) continue;
         if (frame_path_in_folder(kSystemFolder, target_name, target, sizeof(target)) != ESP_OK) continue;
+        const bool backup_valid = valid_system_file_locked(backup, target_name);
         struct stat info = {};
         if (stat(target, &info) != 0 && errno == ENOENT) {
-            rename(backup, target);
+            if (backup_valid) rename(backup, target);
         } else if (S_ISREG(info.st_mode)) {
             if (valid_system_file_locked(target, target_name)) {
                 unlink(backup);
-            } else {
+            } else if (backup_valid) {
                 unlink(target);
                 rename(backup, target);
             }
@@ -922,6 +1001,7 @@ esp_err_t board_sd_unmount()
     }
     const esp_err_t err = esp_vfs_fat_sdcard_unmount(BOARD_SD_MOUNT_POINT, s_card);
     s_card = nullptr;
+    s_legacy_migration_incomplete = false;
     return err;
 }
 
@@ -965,6 +1045,7 @@ esp_err_t board_sd_mount()
     }
 
     const esp_err_t migrate_err = migrate_legacy_frames_locked();
+    s_legacy_migration_incomplete = migrate_err != ESP_OK;
     if (migrate_err != ESP_OK) {
         ESP_LOGW(kTag, "旧根目录文件迁移未完成：%s，继续兼容根目录读取",
                  esp_err_to_name(migrate_err));
@@ -972,7 +1053,7 @@ esp_err_t board_sd_mount()
     // FAT 覆盖需两次改名。掉电时优先保留已提交的文件，否则恢复最近一份有效组件。
     recover_component_backups_locked();
     recover_system_backups_locked();
-    if (!reset_transaction_present_locked()) {
+    if (!reset_transaction_present_locked() && migrate_err == ESP_OK) {
         const esp_err_t template_err = ensure_canonical_templates_locked();
         if (template_err != ESP_OK) {
             ESP_LOGW(kTag, "系统模板补齐未完成：%s", esp_err_to_name(template_err));
@@ -1203,7 +1284,8 @@ int count_or_find_frame(const char *name)
         struct dirent *entry = nullptr;
         while ((entry = readdir(dir)) != nullptr) {
             if (!frame_entry(entry) || !frame_entry_is_canonical(folder, entry->d_name)) continue;
-            const int order = name == nullptr ? -1 : strcasecmp(entry->d_name, name);
+            const int order = name == nullptr ? -1
+                                              : lumenfolio::storage::compare_name(entry->d_name, name);
             if (order < 0) ++count;
             if (order == 0) found = true;
         }
@@ -1214,7 +1296,8 @@ int count_or_find_frame(const char *name)
 
 bool name_before(const char *a, const char *b, bool reverse)
 {
-    return reverse ? strcasecmp(a, b) > 0 : strcasecmp(a, b) < 0;
+    const int order = lumenfolio::storage::compare_name(a, b);
+    return reverse ? order > 0 : order < 0;
 }
 
 /** @brief 全目录扫描只保留游标之后最近的一批文件名，调用者持有 SD 锁。 */
@@ -1269,14 +1352,14 @@ int collect_frames(board_sd_frame_names &names)
             }
             bool duplicate = false;
             for (int index = 0; index < count; ++index) {
-                if (strcasecmp(names[index], name) == 0) {
+                if (lumenfolio::storage::compare_name(names[index], name) == 0) {
                     duplicate = true;
                     break;
                 }
             }
             if (duplicate) continue;
             int at = count;
-            while (at > 0 && strcasecmp(names[at - 1], name) > 0) {
+            while (at > 0 && lumenfolio::storage::compare_name(names[at - 1], name) > 0) {
                 memcpy(names[at], names[at - 1], BOARD_SD_FRAME_NAME_BYTES);
                 --at;
             }
@@ -1679,12 +1762,19 @@ esp_err_t replace_root_file_locked(const char *name, const uint8_t *bytes, size_
 }
 
 struct ResetRootList {
-    char (*photos)[BOARD_SD_FRAME_NAME_BYTES] = nullptr;
-    char (*components)[BOARD_SD_FRAME_NAME_BYTES] = nullptr;
+    char (*photos)[kFramePathBytes] = nullptr;
+    char (*components)[kFramePathBytes] = nullptr;
     size_t photo_count = 0;
     size_t component_count = 0;
     size_t uncertain_count = 0;
 };
+
+const char *path_basename(const char *path)
+{
+    if (path == nullptr) return "";
+    const char *slash = strrchr(path, '/');
+    return slash == nullptr ? path : slash + 1;
+}
 
 void free_reset_root_list(ResetRootList &list)
 {
@@ -1733,13 +1823,20 @@ esp_err_t scan_root_reset_locked(ResetRootList &list, bool collect_entries)
                            !lumenfolio::storage::system_template_name(name)) {
                     scan.kind = lumenfolio::storage::ResetEntryKind::ordinary_photo;
                 }
+                if (strcmp(folder, BOARD_SD_MOUNT_POINT) == 0 &&
+                    scan.kind == lumenfolio::storage::ResetEntryKind::component &&
+                    frame_exists_in_folder(frame_folder(name), name)) {
+                    // 目标目录已有同名组件时，旧根目录这份属于重复用户文件；
+                    // 恢复出厂应删除它，而不是再次按组件名暂存造成冲突。
+                    scan.kind = lumenfolio::storage::ResetEntryKind::ordinary_photo;
+                }
                 if (scan.kind == lumenfolio::storage::ResetEntryKind::ordinary_photo) {
                     if (pass == 1) {
                         if (photos >= list.photo_count) {
                             err = ESP_FAIL;
                             break;
                         }
-                        strlcpy(list.photos[photos], name, BOARD_SD_FRAME_NAME_BYTES);
+                        strlcpy(list.photos[photos], path, kFramePathBytes);
                     }
                     ++photos;
                 } else if (scan.kind == lumenfolio::storage::ResetEntryKind::component) {
@@ -1748,7 +1845,7 @@ esp_err_t scan_root_reset_locked(ResetRootList &list, bool collect_entries)
                             err = ESP_FAIL;
                             break;
                         }
-                        strlcpy(list.components[components], name, BOARD_SD_FRAME_NAME_BYTES);
+                        strlcpy(list.components[components], path, kFramePathBytes);
                     }
                     ++components;
                 } else if (scan.kind == lumenfolio::storage::ResetEntryKind::uncertain) {
@@ -1775,13 +1872,13 @@ esp_err_t scan_root_reset_locked(ResetRootList &list, bool collect_entries)
                 return ESP_ERR_NO_MEM;
             }
             if (photos != 0) {
-                list.photos = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
+                list.photos = static_cast<char (*)[kFramePathBytes]>(
                     heap_caps_calloc(photos, sizeof(list.photos[0]),
                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
                 if (list.photos == nullptr) return ESP_ERR_NO_MEM;
             }
             if (components != 0) {
-                list.components = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
+                list.components = static_cast<char (*)[kFramePathBytes]>(
                     heap_caps_calloc(components, sizeof(list.components[0]),
                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
                 if (list.components == nullptr) {
@@ -1845,8 +1942,14 @@ esp_err_t rollback_staged_photos_locked()
             break;
         }
         struct stat target_info = {};
-        if (stat(target, &target_info) == 0 || errno != ENOENT) {
-            err = ESP_ERR_NOT_ALLOWED;
+        if (stat(target, &target_info) == 0) {
+            char unique[BOARD_SD_FRAME_NAME_BYTES] = {};
+            err = unique_photo_name_locked(kImageFolder, name, unique, sizeof(unique));
+            if (err != ESP_OK) break;
+            err = frame_path_in_folder(kImageFolder, unique, target, sizeof(target));
+            if (err != ESP_OK) break;
+        } else if (errno != ENOENT) {
+            err = ESP_FAIL;
             break;
         }
         if (rename(source, target) != 0) {
@@ -2162,7 +2265,7 @@ esp_err_t restore_cache_backup_locked(const ResetCacheFile &cache)
             err = ESP_FAIL;
             break;
         }
-        err = stage_component_locked(list.components[index], false);
+        err = stage_component_locked(path_basename(list.components[index]), false);
     }
     free_reset_root_list(list);
     if (err != ESP_OK) return err;
@@ -2695,14 +2798,8 @@ esp_err_t finish_component_transaction_new_locked()
     ResetRootList list;
     err = scan_root_reset_locked(list, true);
     for (size_t index = 0; err == ESP_OK && index < list.component_count; ++index) {
-        const char *name = list.components[index];
-        char path[kFramePathBytes];
-        bool found = false;
-        err = resolve_frame_path_locked(name, path, sizeof(path), found);
-        if (err != ESP_OK || !found) {
-            err = err == ESP_OK ? ESP_ERR_NOT_FOUND : err;
-            break;
-        }
+        const char *path = list.components[index];
+        const char *name = path_basename(path);
         bool weather = false;
         WidgetKind kind = WidgetKind::none;
         err = component_kind_from_path_locked(path, name, weather, kind);
@@ -2830,14 +2927,8 @@ esp_err_t stage_components_new_locked(const board_sd_card_id &card, board_sd_res
     counts.uncertain = list.uncertain_count;
     ResetComponentPresence present;
     for (size_t index = 0; err == ESP_OK && index < list.component_count; ++index) {
-        const char *name = list.components[index];
-        char path[kFramePathBytes];
-        bool found = false;
-        err = resolve_frame_path_locked(name, path, sizeof(path), found);
-        if (err != ESP_OK || !found) {
-            err = err == ESP_OK ? ESP_ERR_NOT_FOUND : err;
-            break;
-        }
+        const char *path = list.components[index];
+        const char *name = path_basename(path);
         bool weather = false;
         WidgetKind kind = WidgetKind::none;
         err = component_kind_from_path_locked(path, name, weather, kind);
@@ -2865,6 +2956,8 @@ esp_err_t stage_components_new_locked(const board_sd_card_id &card, board_sd_res
     if (err == ESP_OK && present.countdown) {
         err = write_canonical_blank_locked(kCountdownName, false, WidgetKind::countdown);
     }
+    counts.templates = (present.weather ? 1U : 0U) + (present.calendar ? 1U : 0U) +
+                       (present.memo ? 1U : 0U) + (present.countdown ? 1U : 0U);
     if (err != ESP_OK) return err;
     return stage_reset_cache_locked();
 }
@@ -3798,7 +3891,7 @@ esp_err_t board_sd_save_frame(const char *name, const uint8_t *data, size_t size
     if (s_card == nullptr) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (strcasecmp(name, kWeatherName) == 0) return ESP_ERR_NOT_ALLOWED;
+    if (lumenfolio::storage::same_name(name, kWeatherName)) return ESP_ERR_NOT_ALLOWED;
     char path[kFramePathBytes];
     esp_err_t err = frame_write_path_locked(name, path, sizeof(path));
     if (err != ESP_OK) return err;
@@ -3892,7 +3985,8 @@ esp_err_t board_sd_decode_frame(const char *name, uint8_t *pixels, uint8_t *comp
 
 bool board_sd_can_embed_thumb(const char *name)
 {
-    return name != nullptr && strcasecmp(name, "weather.bin") != 0 && strncasecmp(name, "LF-", 3) != 0;
+    return name != nullptr && !lumenfolio::storage::same_name(name, "weather.bin") &&
+           strncasecmp(name, "LF-", 3) != 0;
 }
 
 static uint32_t read_u32_le(const uint8_t *p)
@@ -4410,8 +4504,13 @@ int compare_natural(const char *a, const char *b)
             }
             continue;
         }
-        const int ca = std::tolower(ua);
-        const int cb = std::tolower(ub);
+        const auto ascii_lower = [](unsigned char value) {
+            return value >= 'A' && value <= 'Z'
+                       ? static_cast<unsigned char>(value + ('a' - 'A'))
+                       : value;
+        };
+        const unsigned char ca = ascii_lower(ua);
+        const unsigned char cb = ascii_lower(ub);
         if (ca != cb) return ca < cb ? -1 : 1;
         ++a;
         ++b;
@@ -4498,6 +4597,10 @@ esp_err_t board_sd_reset_preflight(board_sd_reset_counts &counts, board_sd_card_
     card = {};
     std::lock_guard lock(s_sd_mutex);
     if (s_card == nullptr) return ESP_ERR_INVALID_STATE;
+    if (s_legacy_migration_incomplete) {
+        ESP_LOGW(kTag, "旧根目录迁移未完成，拒绝开始恢复出厂");
+        return ESP_ERR_NOT_ALLOWED;
+    }
     if (rename_journal_slots_present_locked()) {
         ESP_LOGW(kTag, "重命名日志尚未恢复，拒绝开始恢复出厂");
         return ESP_ERR_NOT_ALLOWED;
@@ -4558,16 +4661,28 @@ esp_err_t board_sd_reset_stage_photos(const board_sd_card_id &card, board_sd_res
         err = prepare_reset_staging_locked(true, true);
     }
     for (size_t index = 0; err == ESP_OK && index < list.photo_count; ++index) {
-        const char *name = list.photos[index];
-        char path[kFramePathBytes];
-        bool found = false;
-        err = resolve_frame_path_locked(name, path, sizeof(path), found);
-        if (err != ESP_OK || !found) {
-            err = err == ESP_OK ? ESP_ERR_NOT_FOUND : err;
+        const char *path = list.photos[index];
+        const char *name = path_basename(path);
+        char target[sizeof(kResetStaging) + BOARD_SD_FRAME_NAME_BYTES + 2];
+        int written = snprintf(target, sizeof(target), "%s/%s", kResetStaging, name);
+        if (written < 0 || static_cast<size_t>(written) >= sizeof(target)) {
+            err = ESP_ERR_INVALID_SIZE;
             break;
         }
-        char target[sizeof(kResetStaging) + 256];
-        snprintf(target, sizeof(target), "%s/%s", kResetStaging, name);
+        struct stat target_info = {};
+        if (stat(target, &target_info) == 0) {
+            char staged_name[BOARD_SD_FRAME_NAME_BYTES] = {};
+            err = unique_photo_name_locked(kResetStaging, name, staged_name, sizeof(staged_name));
+            if (err != ESP_OK) break;
+            written = snprintf(target, sizeof(target), "%s/%s", kResetStaging, staged_name);
+            if (written < 0 || static_cast<size_t>(written) >= sizeof(target)) {
+                err = ESP_ERR_INVALID_SIZE;
+                break;
+            }
+        } else if (errno != ENOENT) {
+            err = ESP_FAIL;
+            break;
+        }
         LUMEN_STORAGE_FAULT_POINT("factory.stage_before_move");
         if (LUMEN_STORAGE_FAIL_POINT("factory.stage_move")) {
             err = ESP_FAIL;
@@ -4654,14 +4769,7 @@ esp_err_t board_sd_reset_finish_photos(const board_sd_card_id &card, board_sd_re
     counts.components = list.component_count;
     counts.uncertain = list.uncertain_count;
     for (size_t index = 0; err == ESP_OK && index < list.photo_count; ++index) {
-        const char *name = list.photos[index];
-        char path[kFramePathBytes];
-        bool found = false;
-        err = resolve_frame_path_locked(name, path, sizeof(path), found);
-        if (err != ESP_OK || !found) {
-            err = err == ESP_OK ? ESP_ERR_NOT_FOUND : err;
-            continue;
-        }
+        const char *path = list.photos[index];
         if (unlink(path) != 0 && errno != ENOENT) {
             err = ESP_FAIL;
         } else {

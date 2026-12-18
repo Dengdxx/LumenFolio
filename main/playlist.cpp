@@ -224,6 +224,7 @@ bool component_manageable_locked(const char *name)
     if (!board_sd_is_component_frame(name)) return false;
     PhotoRule rule = {};
     if (!explicit_rule_locked(name, rule)) return false;
+    if (!lumenfolio::storage::system_template_name(name)) return true;
     return widget_has_user_data_locked(name);
 }
 
@@ -286,7 +287,7 @@ int build_ordered_frames(char (*out_names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_
             if (!cJSON_IsString(item) || !item->valuestring[0]) continue;
             for (int i = 0; i < n; ++i) {
                 if (used[i]) continue;
-                if (strcasecmp(scanned[i], item->valuestring) == 0) {
+                if (lumenfolio::storage::same_name(scanned[i], item->valuestring)) {
                     strcpy(out_names[out_count], scanned[i]);
                     if (out_revs) out_revs[out_count] = scanned_revs[i];
                     used[i] = 1;
@@ -304,10 +305,14 @@ int build_ordered_frames(char (*out_names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_
         ++out_count;
     }
 
-    // 复用扫描缓冲，避免为状态栏再分配整份目录。
-    memcpy(scanned, out_names, out_count * sizeof(FrameName));
-    visible_order.reset(scanned);
-    visible_count = out_count;
+    if (!manageable) {
+        // 复用扫描缓冲，避免为状态栏再分配整份目录。
+        memcpy(scanned, out_names, out_count * sizeof(FrameName));
+        visible_order.reset(scanned);
+        visible_count = out_count;
+    } else {
+        free(scanned);
+    }
     free(scanned_revs);
     free(used);
     return out_count;
@@ -344,7 +349,9 @@ void schedule(bool success, bool weather_attempt = false)
     const int global_minutes = field(config.get(), "minutes")->valueint;
     const int minutes = rule_for_locked(current).minutes;
     int duration = minutes ? minutes : global_minutes;
-    if (weather.enabled && (weather_attempt || !photos || !strcasecmp(current, kWeatherFile) || !strcmp(current, kWeatherId))) {
+    if (weather.enabled && (weather_attempt || !photos ||
+                            lumenfolio::storage::same_name(current, kWeatherFile) ||
+                            !strcmp(current, kWeatherId))) {
         duration = weather.minutes ? weather.minutes : global_minutes;
     }
     // 只有普通帧读取或送屏失败才退避。天气始终使用用户设置的展示间隔。
@@ -466,7 +473,8 @@ esp_err_t save_rule(cJSON *body)
     if (order && has_rule && !valid_rule(body, false)) return ESP_ERR_INVALID_ARG;
 
     const bool is_weather_id = cJSON_IsString(id) && !strcmp(id->valuestring, kWeatherId);
-    const bool is_weather_file = cJSON_IsString(id) && !strcasecmp(id->valuestring, kWeatherFile);
+    const bool is_weather_file = cJSON_IsString(id) &&
+                                 lumenfolio::storage::same_name(id->valuestring, kWeatherFile);
     if ((is_weather_id || is_weather_file) && weather_busy()) return ESP_ERR_NOT_ALLOWED;
     const bool updates_rule = !order || has_rule;
     const WeatherOptions previous_weather = weather_options_locked();
@@ -494,7 +502,8 @@ esp_err_t save_rule(cJSON *body)
             bool dup = false;
             const cJSON *existing = nullptr;
             cJSON_ArrayForEach(existing, arr) {
-                if (cJSON_IsString(existing) && strcasecmp(existing->valuestring, item->valuestring) == 0) {
+                if (cJSON_IsString(existing) &&
+                    lumenfolio::storage::same_name(existing->valuestring, item->valuestring)) {
                     dup = true;
                     break;
                 }
@@ -1125,6 +1134,29 @@ bool remove_frame_references(cJSON *root, const char *name, bool &changed)
 }
 }  // namespace
 
+bool playlist_json_valid(const char *data, size_t length)
+{
+    if (data == nullptr || length == 0) return false;
+    const char *end = nullptr;
+    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(
+        cJSON_ParseWithLengthOpts(data, length + 1, &end, true), cJSON_Delete);
+    if (!root || end != data + length || !cJSON_IsObject(root.get()) ||
+        !valid_rule(root.get(), false) || !cJSON_IsObject(field(root.get(), "photos"))) {
+        return false;
+    }
+    const cJSON *order = field(root.get(), "order");
+    if (order != nullptr) {
+        if (!cJSON_IsArray(order)) return false;
+        const cJSON *item = nullptr;
+        cJSON_ArrayForEach(item, order) {
+            if (!cJSON_IsString(item) || !valid_order_name(item->valuestring)) return false;
+        }
+    }
+    const cJSON *weather = field(root.get(), "weather");
+    if (weather != nullptr && !cJSON_IsObject(weather)) return false;
+    return true;
+}
+
 WeatherOptions playlist_weather()
 {
     std::lock_guard lock(config_lock);
@@ -1309,7 +1341,7 @@ void playlist_resume(const char *name, int day)
         }
         return;
     }
-    const bool retained = current[0] && !strcasecmp(current, name);
+    const bool retained = current[0] && lumenfolio::storage::same_name(current, name);
     strlcpy(current, name, sizeof(current));
     if (!retained) {
         midnight_retry = 0;
@@ -1343,7 +1375,7 @@ bool playlist_replacement(int start, const char *skip, char *name, size_t size)
         const int first = ((start % count) + count) % count;
         for (int i = 0; i < count; ++i) {
             const char *candidate = names[(first + i) % count];
-            if (skip != nullptr && !strcasecmp(candidate, skip)) continue;
+            if (skip != nullptr && lumenfolio::storage::same_name(candidate, skip)) continue;
             if (!rule_for_locked(candidate).enabled) continue;
             strlcpy(name, candidate, size);
             found = true;
@@ -1659,7 +1691,7 @@ int playlist_frame_index(const char *name)
     const int n = build_ordered_frames(names, nullptr, capacity, nullptr, nullptr, false);
     int found = -1;
     for (int i = 0; i < n; ++i) {
-        if (strcasecmp(names[i], name) == 0) {
+        if (lumenfolio::storage::same_name(names[i], name)) {
             found = i;
             break;
         }
@@ -1722,7 +1754,7 @@ esp_err_t playlist_browse_page(const char *after, int limit, board_sd_frame_page
     if (*after) {
         start = n;
         for (int i = 0; i < n; ++i) {
-            if (strcasecmp(names[i], after) == 0) {
+            if (lumenfolio::storage::same_name(names[i], after)) {
                 start = i + 1;
                 break;
             }
@@ -1779,7 +1811,7 @@ bool playlist_frame_state(const char *name, FrameState &state)
         state.registered = explicit_rule_locked(name, rule);
         state.enabled = state.registered && rule.enabled;
         state.carousel = cJSON_IsTrue(field(config.get(), "enabled")) &&
-                         component_visible_locked(name);
+                         state.enabled && state.has_user_content;
         return true;
     }
     board_sd_card_id card = {};
@@ -1819,6 +1851,7 @@ bool playlist_widget_readable(const char *name)
     if (name == nullptr || lumenfolio::storage::same_name(name, kWeatherFile)) return false;
     std::lock_guard lock(config_lock);
     if (!board_sd_is_component_frame(name)) return false;
+    if (!lumenfolio::storage::system_template_name(name)) return true;
     return widget_has_user_data_locked(name);
 }
 
@@ -1839,7 +1872,7 @@ int playlist_snapshot(char *shown, char *next, size_t size)
     } else {
         int previous = -1;
         for (int i = 0; i < visible_count; ++i) {
-            if (!strcasecmp(visible_order.get()[i], cursor)) {
+            if (lumenfolio::storage::same_name(visible_order.get()[i], cursor)) {
                 previous = i;
                 break;
             }
@@ -1848,7 +1881,8 @@ int playlist_snapshot(char *shown, char *next, size_t size)
             const char *id = visible_order.get()[(previous + i) % visible_count];
             PhotoRule rule{};
             if (explicit_rule_locked(id, rule) && !rule.enabled) continue;
-            if (strcasecmp(id, current) || !strcasecmp(id, kWeatherFile) || date_changed()) {
+            if (!lumenfolio::storage::same_name(id, current) ||
+                !lumenfolio::storage::same_name(id, kWeatherFile) || date_changed()) {
                 strlcpy(next, id, size);
             }
             break;
@@ -1933,7 +1967,7 @@ bool playlist_next(char *name, size_t size)
     int previous = -1;
     if (cursor[0]) {
         for (int i = 0; i < total; ++i) {
-            if (strcasecmp(names[i], cursor) == 0) {
+            if (lumenfolio::storage::same_name(names[i], cursor)) {
                 previous = i;
                 break;
             }
@@ -1943,8 +1977,8 @@ bool playlist_next(char *name, size_t size)
         const int index = (previous + i) % total;
         const char *id = names[index];
         if (!component_visible_locked(id) || !rule_for_locked(id).enabled) continue;
-        const bool is_weather = strcasecmp(id, kWeatherFile) == 0;
-        if (!is_weather && !strcasecmp(current, id) && !date_changed()) {
+        const bool is_weather = lumenfolio::storage::same_name(id, kWeatherFile);
+        if (!is_weather && lumenfolio::storage::same_name(current, id) && !date_changed()) {
             // 仅剩当前一张可播时，下一轮仍要重新尝试之前跳过的项目。
             strlcpy(cursor, current, sizeof(cursor));
             break;
@@ -1980,7 +2014,7 @@ void playlist_shown(const char *name, bool success)
             strlcpy(cursor, name, sizeof(cursor));
         }
     }
-    schedule(success, name && !strcasecmp(name, kWeatherFile));
+    schedule(success, name && lumenfolio::storage::same_name(name, kWeatherFile));
 }
 
 esp_err_t playlist_register_widget(const char *name)

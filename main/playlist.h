@@ -83,6 +83,8 @@ void playlist_shown(const char *name, bool success);
 esp_err_t playlist_register_widget(const char *name);
 /** @brief 从配置、显示引用与 SD 卡移除一个用户组件；系统模板和天气受保护。 */
 esp_err_t playlist_remove_widget(const char *name);
+/** @brief 校验 playlist.json 原始文本是否满足当前配置结构。 */
+bool playlist_json_valid(const char *data, size_t length);
 
 /** @brief 根目录帧重命名对轮播设置与显示恢复引用的影响。 */
 struct PlaylistRenameResult {

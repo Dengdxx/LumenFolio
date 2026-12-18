@@ -61,9 +61,7 @@ uint32_t cache_checksum(const WeatherCache &cache)
 bool load_cache(WeatherCache &cache)
 {
     if (board_sd_read_system("weather.cache", &cache, sizeof(cache)) != sizeof(cache)) return false;
-    return cache.version == kCacheVersion && cache.crc == cache_checksum(cache) &&
-           cache.updated >= kValidClock && cache.bulletin.stamp[sizeof(cache.bulletin.stamp) - 1] == '\0' &&
-           cache.bulletin.city[sizeof(cache.bulletin.city) - 1] == '\0';
+    return weather_cache_valid(reinterpret_cast<const uint8_t *>(&cache), sizeof(cache));
 }
 
 void append_stale_mark(Bulletin &b)
@@ -350,6 +348,17 @@ bool fetch(const Credentials &c, const WeatherOptions &w, Bulletin &b)
     return b.tomorrowCode && std::min({b.todayLow, b.todayHigh, b.tomorrowLow, b.tomorrowHigh}) > -100;
 }
 }  // namespace
+
+bool weather_cache_valid(const uint8_t *data, size_t size)
+{
+    if (data == nullptr || size != sizeof(WeatherCache)) return false;
+    WeatherCache cache = {};
+    memcpy(&cache, data, sizeof(cache));
+    return cache.version == kCacheVersion && cache.crc == cache_checksum(cache) &&
+           cache.updated >= kValidClock &&
+           cache.bulletin.stamp[sizeof(cache.bulletin.stamp) - 1] == '\0' &&
+           cache.bulletin.city[sizeof(cache.bulletin.city) - 1] == '\0';
+}
 
 bool weather_provision(const char *line)
 {

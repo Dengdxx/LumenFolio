@@ -388,7 +388,7 @@ Page({
       this.waitingDisplay = true
       this.seenBusy = this.data.liveBusy
       if (session.onStatusHint) session.onStatusHint()
-      this.setData({ percent: 100, progress, checkGallery: true })
+      this.setData({ percent: 100, progress, checkGallery: true, photoName: "", photoNameError: "" })
     } catch (error) {
       if ((error && error.cancelled) || signal.aborted) {
         this.setData({

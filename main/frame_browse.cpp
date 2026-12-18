@@ -716,6 +716,9 @@ esp_err_t handle_widget(httpd_req_t *request)
     encoded_id id;
     if (parse_query(request, &id) != frame_source::sd) return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "组件名称无效");
     if (request->method == HTTP_POST) {
+        if (widget_filename_kind(id) == WidgetKind::none) {
+            return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "组件名称无效");
+        }
         if (app_storage_transfer_pending()) return send_text(request, "409 Conflict", "上一张画面仍在上屏");
         return upload_frame(request, id, true);
     }
@@ -757,7 +760,7 @@ esp_err_t handle_widget_list(httpd_req_t *request)
     const FrameTransfer transfer;
     if (app_storage_maintenance_active()) return send_maintenance_busy(request);
     const bool available = board_sd_mounted();
-    constexpr size_t kListBufCap = 65536;
+    constexpr size_t kListBufCap = 131072;
     constexpr size_t kEscapedBytes = (BOARD_SD_FRAME_NAME_BYTES - 1) * 6 + 1;
     auto *buf = static_cast<char *>(heap_caps_malloc(kListBufCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!buf) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
@@ -1461,7 +1464,7 @@ esp_err_t handle_frame_delete(httpd_req_t *request)
     }
     const FrameTransfer transfer;
     if (app_storage_maintenance_active()) return send_maintenance_busy(request);
-    if (strcasecmp(id, kWeatherFile) == 0 && weather_configured()) {
+    if (lumenfolio::storage::same_name(id, kWeatherFile) && weather_configured()) {
         return send_text(request, "409 Conflict", "天气画面受保护\n");
     }
     if (app_storage_transfer_pending()) {
