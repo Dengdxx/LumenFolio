@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -54,6 +55,7 @@ std::atomic<bool> s_stopping{false};
 std::atomic<bool> s_ever_mounted{false};
 std::atomic<bool> s_xfer_led_on{false};
 
+std::mutex s_task_lock;
 TaskHandle_t s_task = nullptr;
 usb_phy_handle_t s_phy = nullptr;
 bool s_tusb_started = false;
@@ -528,7 +530,15 @@ void usb_disk_task(void *)
             s_session_done_at_us = 0;
             s_last_start_attempt_us = 0;
             set_error(nullptr);
-            if (s_state.load() != usb_disk_state::disabled) set_state(usb_disk_state::disabled);
+            set_state(usb_disk_state::disabled);
+            // 关闭时交还内部栈。与通知方串行复核开关，避免漏掉同时发生的重新启用。
+            {
+                std::lock_guard lock(s_task_lock);
+                if (board_wifi_usb_disk_mode()) continue;
+                s_task = nullptr;
+            }
+            vTaskDelete(nullptr);
+            return;
         } else if (s_session_done) {
             const int64_t now = esp_timer_get_time();
             if (now - s_session_done_at_us >= kSessionDoneGraceUs &&
@@ -558,7 +568,7 @@ void usb_disk_task(void *)
             }
         }
 
-        // 关闭磁盘或电池待机时只等配置和供电通知。供电期间允许主机延迟枚举。
+        // 电池待机时只等配置和供电通知。供电期间允许主机延迟枚举。
         const bool poll = desired && (s_session_done || board_power_charge() != BOARD_CHARGE_IDLE ||
                                      usb_serial_jtag_is_connected());
         (void)ulTaskNotifyTake(pdTRUE, poll ? pdMS_TO_TICKS(kPollMs) : portMAX_DELAY);
@@ -707,9 +717,20 @@ extern "C" int32_t tud_msc_scsi_cb(uint8_t lun, uint8_t const scsi_cmd[16],
 
 esp_err_t usb_disk_init()
 {
-    if (s_task != nullptr) return ESP_OK;
+    std::lock_guard lock(s_task_lock);
+    if (s_task != nullptr) {
+        xTaskNotifyGive(s_task);
+        return ESP_OK;
+    }
+    if (!board_wifi_usb_disk_mode()) {
+        set_error(nullptr);
+        set_state(usb_disk_state::disabled);
+        return ESP_OK;
+    }
     if (xTaskCreatePinnedToCore(usb_disk_task, "usb_disk", 12288, nullptr, 4, &s_task, 0) != pdPASS) {
         s_task = nullptr;
+        set_error("no-memory");
+        set_state(usb_disk_state::error);
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
@@ -717,7 +738,7 @@ esp_err_t usb_disk_init()
 
 void usb_disk_notify_config_changed()
 {
-    if (s_task != nullptr) xTaskNotifyGive(s_task);
+    (void)usb_disk_init();
 }
 
 bool usb_disk_active()

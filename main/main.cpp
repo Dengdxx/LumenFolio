@@ -45,6 +45,10 @@
 #include "shtc3.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+
+#if !CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC
+#error "Select external memory for mbedTLS in sdkconfig (CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y)"
+#endif
 #include "ota_service.h"
 #include "epd709.h"
 #include "epd_fb.h"
@@ -143,6 +147,7 @@ bool s_nvs_ready = false;
 /** @brief 显示任务发布的状态，供电源守护与命令入口读取。 */
 enum class display_state { starting, idle, busy, dead };
 std::atomic<display_state> s_display_state = display_state::starting;
+std::atomic<unsigned> s_alloc_failures{0};
 std::atomic<const char *> s_last_result{"-"};   // 最近一次刷屏的结果，指向字符串常量
 lumenfolio::board_sleep::wake_info s_wake;  // 本次启动的唤醒来源，开机时填一次
 int64_t s_idle_since_us;           // 上一次有命令的时刻
@@ -2132,10 +2137,13 @@ void app_describe(char *buf, size_t size)
         append(buf, size, &used, "wifi rssi=%ddBm ch=%d ps=%d ble=%d\n",
                rssi, ch, ps, board_ble_active() ? 1 : 0);
     }
-    append(buf, size, &used, "heap=%u/%u psram=%u\n",
+    append(buf, size, &used, "heap=%u/%u psram=%u largest=%u psram_min=%u alloc_fail=%u\n",
            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
            static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
-           static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+           static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
+           static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+           static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM)),
+           s_alloc_failures.load());
 }
 
 /** @brief OTA 组件不依赖灯语模块，通过这个回调点亮对应通道的传输灯。 */
@@ -2160,6 +2168,9 @@ void cjson_psram_free(void *ptr)
 
 extern "C" void app_main(void)
 {
+    heap_caps_register_failed_alloc_callback([](size_t, uint32_t, const char *) {
+        s_alloc_failures.fetch_add(1, std::memory_order_relaxed);
+    });
     cJSON_Hooks hooks = {cjson_psram_malloc, cjson_psram_free};
     cJSON_InitHooks(&hooks);
 

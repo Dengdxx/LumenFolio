@@ -26,7 +26,7 @@ enum class usb_disk_state : uint8_t {
     error,         ///< USB PHY、SD 初始化或读写失败
 };
 
-/** @brief 创建 USB 磁盘管理任务；重复调用返回 ESP_OK。 */
+/** @brief 按配置创建或唤醒 USB 磁盘管理任务，关闭且会话结束后释放任务栈。 */
 esp_err_t usb_disk_init();
 
 /** @brief 设置变化后唤醒管理任务，使其立即重新评估启动、等待弹出或退出。 */

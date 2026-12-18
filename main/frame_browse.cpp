@@ -2,6 +2,7 @@
 #include "request_auth.h"
 
 #include <atomic>
+#include <mutex>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -977,6 +978,8 @@ struct thumbnail_request {
 };
 
 QueueHandle_t s_thumb_queue;
+std::mutex s_thumb_lock;
+bool s_thumb_running = false;
 
 /** @brief 读取完整帧并发送小图，文件和 PSRAM 工作区不与其他请求共享。 */
 void send_thumbnail(const thumbnail_request &job)
@@ -1079,7 +1082,16 @@ void thumbnail_task(void *arg)
     auto queue = static_cast<QueueHandle_t>(arg);
     for (;;) {
         thumbnail_request job;
-        xQueueReceive(queue, &job, portMAX_DELAY);
+        if (xQueueReceive(queue, &job, pdMS_TO_TICKS(10000)) != pdTRUE) {
+            // 与生产者在同一把锁下复查，确保退出后没有无人处理的异步请求。
+            {
+                std::lock_guard lock(s_thumb_lock);
+                if (uxQueueMessagesWaiting(queue)) continue;
+                s_thumb_running = false;
+            }
+            vTaskDelete(nullptr);
+            return;
+        }
         send_thumbnail(job);
         httpd_req_async_handler_complete(job.http);
         s_thumb_outstanding.fetch_sub(1);
@@ -1089,14 +1101,13 @@ void thumbnail_task(void *arg)
 /** @brief 由 HTTP 任务按需启动。放在 Core 1 避免抢占 Core 0 的 Wi-Fi 射频与协议栈收发。 */
 bool start_thumbnail_task()
 {
-    if (s_thumb_queue != nullptr) return true;
-    s_thumb_queue = xQueueCreate(1, sizeof(thumbnail_request));
+    if (s_thumb_running) return true;
+    if (!s_thumb_queue) s_thumb_queue = xQueueCreate(1, sizeof(thumbnail_request));
     if (s_thumb_queue == nullptr) return false;
     if (xTaskCreatePinnedToCore(thumbnail_task, "frame_thumb", 8192, s_thumb_queue, 3, nullptr, 1) != pdPASS) {
-        vQueueDelete(s_thumb_queue);
-        s_thumb_queue = nullptr;
         return false;
     }
+    s_thumb_running = true;
     return true;
 }
 
@@ -1137,6 +1148,7 @@ esp_err_t handle_frame_thumbnail(httpd_req_t *request)
     if (!playlist_frame_visible(id)) {
         return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "画面不存在或未启用");
     }
+    std::lock_guard lock(s_thumb_lock);
     if (!start_thumbnail_task()) {
         httpd_resp_set_status(request, "503 Service Unavailable");
         return httpd_resp_sendstr(request, "缩略图任务暂不可用\n");
