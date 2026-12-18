@@ -155,21 +155,6 @@ class FrameBridge:
                     # Windows 可在加密完成前报告连接成功。新连接尚未 OPEN，此时读状态不消费业务报文。
                     await asyncio.wait_for(self.client.read_gatt_char(READ), timeout=2)
                     status = service.get_characteristic(STATUS)
-                    if not status and BluetoothLEDevice:
-                        # 旧配对可能只缓存两条特征。完成加密后仅重新发现相框服务中的状态特征。
-                        try:
-                            from uuid import UUID
-                            from winrt.windows.devices.bluetooth import BluetoothCacheMode
-                            from bleak.backends.characteristic import BleakGATTCharacteristic
-                            found = await asyncio.wait_for(
-                                service.obj.get_characteristics_for_uuid_with_cache_mode_async(
-                                    UUID(STATUS), BluetoothCacheMode.UNCACHED), timeout=2)
-                            if found.characteristics:
-                                char = found.characteristics[0]
-                                status = BleakGATTCharacteristic(char, char.attribute_handle, STATUS,
-                                                                 ['notify'], lambda: 20, service)
-                        except Exception as exc:
-                            print('Status discovery unavailable', type(exc).__name__, flush=True)
                     if status:
                         try:
                             await asyncio.wait_for(self.client.start_notify(status, self.status_changed), timeout=2)

@@ -10,6 +10,7 @@
 #include <mutex>
 
 #include "esp_attr.h"
+#include "nvs.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -466,9 +467,24 @@ void on_reset(int reason)
     update_advertising();
 }
 
+/** @brief 旧配对可能缓存了两条特征。版本变化时标记服务表，让已绑定主机重新发现。 */
+void update_service_schema()
+{
+    constexpr uint8_t schema = 2;
+    nvs_handle_t handle;
+    if (nvs_open("ble_schema", NVS_READWRITE, &handle) != ESP_OK) return;
+    uint8_t saved = 0;
+    if (nvs_get_u8(handle, "version", &saved) != ESP_OK || saved != schema) {
+        ble_svc_gatt_changed(1, UINT16_MAX);
+        if (nvs_set_u8(handle, "version", schema) == ESP_OK) (void)nvs_commit(handle);
+    }
+    nvs_close(handle);
+}
+
 void on_sync()
 {
     s_synced = ble_hs_util_ensure_addr(0) == 0 && ble_hs_id_infer_auto(0, &s_addr_type) == 0;
+    if (s_synced) update_service_schema();
     update_advertising();
 }
 
