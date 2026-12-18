@@ -270,7 +270,8 @@ esp_err_t otaServiceStart(void)
     config.core_id = OTA_TASK_CORE;
     config.task_priority = 5;
     config.stack_size = 16384;  // JSON rename requests and SD transaction journal
-    config.max_open_sockets = 3;
+    // 两个预览请求、状态查询、控制命令及 BLE 回环各占一个连接，避免 LRU 提前回收。
+    config.max_open_sockets = 5;
     config.send_wait_timeout = 8;
     config.recv_wait_timeout = 10;
     config.open_fn = configureSocket;
