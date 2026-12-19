@@ -437,8 +437,9 @@ button::after {
 }
 
 button[disabled] {
-  opacity: 0.72;
+  opacity: 1;
   filter: grayscale(1);
+  color: #4A4740 !important;
 }
 
 .is-disabled {
@@ -688,6 +689,10 @@ button[disabled] {
 
   .lock-reason {
     color: #C7C0B3;
+  }
+
+  button[disabled] {
+    color: #C7C0B3 !important;
   }
 
   .card,

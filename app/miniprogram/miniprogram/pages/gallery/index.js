@@ -68,6 +68,7 @@ Page({
     this.version = version
     if (this.data.diskBusy || status.mounted === false) {
       this.cancelPrefetch()
+      this.cancelThumb()
       this.resetDragState()
       this.setData({ snapshot: true, renameOpen: false, sd: "", sdMounted: false })
       return
@@ -115,6 +116,7 @@ Page({
       } : {}
     if (this.cachedSession !== session) {
       this.cancelPrefetch()
+      this.cancelThumb()
       this.previewRequest += 1
       this.loadingSession = null
       this.refreshPending = false
@@ -276,16 +278,30 @@ Page({
   async fetchThumb(session, item, signal) {
     const task = this.loadThumb(session, item, signal)
     this.thumbInFlight = task
+    this.thumbInFlightId = item.id
+    this.thumbSignal = signal || null
     try {
       return await task
     } finally {
-      if (this.thumbInFlight === task) this.thumbInFlight = null
+      if (this.thumbInFlight === task) {
+        this.thumbInFlight = null
+        this.thumbInFlightId = ""
+        this.thumbSignal = null
+      }
     }
   },
 
   /** 只取消后台缩略图 GET。同一张图保留在途请求供点击复用。 */
   cancelPrefetch(exceptId) {
     const signal = this.prefetchSignal
+    if (!signal || signal.id === exceptId || signal.aborted) return
+    signal.aborted = true
+    if (signal.cancel) signal.cancel()
+  },
+
+  /** 快速切图时取消上一张缩略图，避免它传完才轮到新选择。 */
+  cancelThumb(exceptId) {
+    const signal = this.thumbSignal
     if (!signal || signal.id === exceptId || signal.aborted) return
     signal.aborted = true
     if (signal.cancel) signal.cancel()
@@ -758,10 +774,14 @@ Page({
     }
     try {
       this.cancelPrefetch(id)
-      // 连续切图时只让最后选中的照片发起下一次下载。已在预取的照片直接复用结果。
-      if (!cached() && this.thumbInFlight) await this.thumbInFlight.catch(() => {})
+      // 连续切图时取消上一张，只让最后选中的照片占用缩略图通道。
+      if (!cached() && this.thumbInFlight) {
+        if (this.thumbInFlightId !== id) this.cancelThumb(id)
+        await this.thumbInFlight.catch(() => {})
+      }
       if (!current()) return
-      const path = cached() || await this.fetchThumb(session, picture)
+      const signal = { id, aborted: false }
+      const path = cached() || await this.fetchThumb(session, picture, signal)
       if (!current() || !path) return
       this.thumbPath = path
       this.setData({ preview: path, previewLoading: false })
@@ -807,9 +827,13 @@ Page({
       this.setData({ preview: "", previewLoading: true, previewError: "" })
       try {
         this.cancelPrefetch(id)
-        if (this.thumbInFlight) await this.thumbInFlight.catch(() => {})
+        if (this.thumbInFlight) {
+          if (this.thumbInFlightId !== id) this.cancelThumb(id)
+          await this.thumbInFlight.catch(() => {})
+        }
         if (this.previewRequest !== request || this.pageHidden || session !== workspace.current()) return
-        const path = this.thumbCache.get(key) || await this.fetchThumb(session, picture)
+        const signal = { id, aborted: false }
+        const path = this.thumbCache.get(key) || await this.fetchThumb(session, picture, signal)
         if (this.previewRequest === request && !this.pageHidden && session === workspace.current() && path) {
           this.thumbPath = path
           this.setData({ preview: path, previewLoading: false })
