@@ -162,7 +162,7 @@
         <view class="muted">默认仅供电并正常运行。选择移动磁盘后，只有电脑完成 USB 握手才会暂停轮播并交接 SD 卡；充电器接入不会暂停相框。</view>
         <view class="task-list">
           <button
-            class="task-bar {{usbDiskMode === 0 ? 'tone-mint selected-bar' : 'tone-blue'}}"
+            class="task-bar tone-mint {{usbDiskMode === 0 ? 'selected-bar' : ''}}"
             data-mode="0"
             hover-class="tap-pressed"
             hover-stay-time="110"
@@ -180,7 +180,7 @@
           </button>
 
           <button
-            class="task-bar {{usbDiskMode === 1 ? 'tone-mint selected-bar' : 'tone-yellow'}}"
+            class="task-bar tone-yellow {{usbDiskMode === 1 ? 'selected-bar' : ''}}"
             data-mode="1"
             hover-class="tap-pressed"
             hover-stay-time="110"
