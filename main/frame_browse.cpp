@@ -1232,6 +1232,8 @@ struct thumbnail_request {
 QueueHandle_t s_thumb_queue;
 std::mutex s_thumb_lock;
 bool s_thumb_running = false;
+TaskHandle_t s_thumb_precache_task = nullptr;
+std::atomic<bool> s_thumb_precache_active{false};
 
 /** @brief 读取完整帧并发送小图，文件和 PSRAM 工作区不与其他请求共享。 */
 void send_thumbnail(const thumbnail_request &job)
@@ -1326,6 +1328,63 @@ void send_thumbnail(const thumbnail_request &job)
         }
     }
     heap_caps_free(pixels);
+}
+
+/** @brief 为缺少缩略图尾包的外部导入帧补生成 LTH2，不占用 HTTP 缩略图队列。 */
+bool build_and_store_thumbnail(const char *name)
+{
+    if (!board_sd_can_embed_thumb(name) || !playlist_frame_manageable(name)) return false;
+    auto *cached = static_cast<uint8_t *>(
+        heap_caps_malloc(kBoardSdThumbMaxBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (cached == nullptr) return false;
+    size_t cached_bytes = 0;
+    const bool hit = board_sd_read_thumb(name, cached, kBoardSdThumbMaxBytes, &cached_bytes) == ESP_OK;
+    heap_caps_free(cached);
+    if (hit) return true;
+
+    auto *pixels = static_cast<uint8_t *>(
+        heap_caps_malloc(2 * EPD_FRAME_PIXEL_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (pixels == nullptr) return false;
+    uint8_t *scratch = pixels + EPD_FRAME_PIXEL_BYTES;
+    const esp_err_t err = board_sd_decode_frame(name, pixels, scratch);
+    size_t bytes = (EPD_FRAME_WIDTH / 2) * (EPD_FRAME_HEIGHT / 2) * 2;
+    const bool built = err == ESP_OK && make_thumbnail_lth2(pixels, scratch, &bytes);
+    if (built) (void)board_sd_append_thumb(name, scratch, bytes);
+    heap_caps_free(pixels);
+    return built;
+}
+
+void thumbnail_precache_task(void *)
+{
+    static board_sd_frame_names names;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        s_thumb_precache_active.store(true);
+        if (!app_storage_maintenance_active()) {
+            int count = 0;
+            if (playlist_browse_frames(names, count) == ESP_OK) {
+                for (int index = 0; index < count; ++index) {
+                    if (app_storage_maintenance_active() || s_thumb_outstanding.load() > 0) break;
+                    if (!board_sd_can_embed_thumb(names[index])) continue;
+                    (void)build_and_store_thumbnail(names[index]);
+                    vTaskDelay(pdMS_TO_TICKS(80));
+                }
+            }
+        }
+        s_thumb_precache_active.store(false);
+    }
+}
+
+void request_thumb_precache(void)
+{
+    if (s_thumb_precache_task == nullptr) {
+        if (xTaskCreatePinnedToCore(thumbnail_precache_task, "thumb_precache", 8192, nullptr, 1,
+                                    &s_thumb_precache_task, 1) != pdPASS) {
+            s_thumb_precache_task = nullptr;
+            return;
+        }
+    }
+    xTaskNotifyGive(s_thumb_precache_task);
 }
 
 /** @brief 串行处理缩略图；响应成功或失败都必须归还 HTTP 连接。 */
@@ -1608,9 +1667,14 @@ esp_err_t handle_frame_rename(httpd_req_t *request)
 
 }  // namespace
 
+void app_frame_precache_thumbs(void)
+{
+    request_thumb_precache();
+}
+
 bool app_frame_worker_busy()
 {
-    return s_thumb_outstanding.load() > 0;
+    return s_thumb_outstanding.load() > 0 || s_thumb_precache_active.load();
 }
 
 esp_err_t app_register_frame_browse()

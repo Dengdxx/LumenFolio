@@ -898,6 +898,29 @@ esp_err_t handle_factory_reset(httpd_req_t *request)
 
 }  // namespace
 
+uint32_t factory_reset_epoch()
+{
+    nvs_handle_t handle;
+    uint32_t epoch = 0;
+    if (nvs_open(kPowerNamespace, NVS_READONLY, &handle) == ESP_OK) {
+        (void)nvs_get_u32(handle, "reset_epoch", &epoch);
+        nvs_close(handle);
+    }
+    return epoch;
+}
+
+void factory_reset_bump_epoch()
+{
+    nvs_handle_t handle;
+    if (nvs_open(kPowerNamespace, NVS_READWRITE, &handle) != ESP_OK) return;
+    uint32_t epoch = 0;
+    (void)nvs_get_u32(handle, "reset_epoch", &epoch);
+    if (nvs_set_u32(handle, "reset_epoch", epoch + 1) == ESP_OK) {
+        (void)nvs_commit(handle);
+    }
+    nvs_close(handle);
+}
+
 bool factory_reset_resume_pending(bool preserve_power_screen)
 {
     bool pending = false;

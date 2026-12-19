@@ -1842,6 +1842,7 @@ bool finish_remount(const board_sd_card_id &card)
     has_mounted_card = true;
     s_storage_generation.fetch_add(1);
     app_gallery_changed();
+    app_frame_precache_thumbs();
     s_idle_since_us = esp_timer_get_time();
     app_wake_guard();
     app_wake_display();
@@ -1992,6 +1993,7 @@ void app_factory_reset_commit(bool preserve_power_screen)
 {
     std::lock_guard lock(s_storage_mutex);
     clear_user_restore_state(preserve_power_screen);
+    factory_reset_bump_epoch();
     s_factory_reset_wifi_active = false;
 }
 
@@ -2015,6 +2017,7 @@ void app_storage_hold_boot_pending(bool preserve_power_screen)
 void app_factory_reset_clear_boot_restore_state(bool preserve_power_screen)
 {
     clear_user_restore_state(preserve_power_screen);
+    factory_reset_bump_epoch();
 }
 
 void app_request_sleep()
@@ -2129,6 +2132,7 @@ int app_append_status(char *buf, size_t size, int used)
     cJSON_AddBoolToObject(live, "weather_busy", weather_busy());
     cJSON_AddNumberToObject(live, "rtc", widget_day() ? time(nullptr) : 0);
     cJSON_AddNumberToObject(live, "reset_reason", esp_reset_reason());
+    cJSON_AddNumberToObject(live, "factory_reset_epoch", factory_reset_epoch());
     cJSON_AddNumberToObject(live, "remaining", remaining);
     cJSON_AddStringToObject(live, "current_frame", shown);
     {
@@ -2475,6 +2479,7 @@ extern "C" void app_main(void)
     if (!storage_recovery_pending) resume_frame();
     const bool factory_screen_pending =
         !storage_recovery_pending && factory_reset_screen_pending();
+    if (!storage_recovery_pending && !factory_screen_pending) app_frame_precache_thumbs();
     if (factory_screen_pending) s_restore_requested.store(true);
     if (board_power_init() == ESP_OK) {
 #if CONFIG_PM_ENABLE

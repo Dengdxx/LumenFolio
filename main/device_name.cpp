@@ -167,8 +167,14 @@ esp_err_t write_label_locked(const char *name, char *readback, size_t size)
 {
     if (s_label_blocked.load()) return ESP_ERR_INVALID_STATE;
 #if CONFIG_FATFS_USE_LABEL
+    char label_text[kDeviceNameTextBytes] = {};
+    for (size_t index = 0; name[index] != '\0' && index + 1 < sizeof(label_text); ++index) {
+        char c = name[index];
+        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - ('a' - 'A'));
+        label_text[index] = c;
+    }
     char label[kDeviceNameTextBytes + 4] = {};
-    const int written = snprintf(label, sizeof(label), "0:%s", name);
+    const int written = snprintf(label, sizeof(label), "0:%s", label_text);
     if (written < 0 || static_cast<size_t>(written) >= sizeof(label)) return ESP_ERR_INVALID_SIZE;
     const FRESULT set = f_setlabel(label);
     if (set == FR_INVALID_NAME) return ESP_ERR_INVALID_ARG;
@@ -202,7 +208,7 @@ esp_err_t sync_with_card_locked(const board_sd_card_id &card, bool &notify)
         if (read == LabelRead::valid &&
             lumenfolio::storage::same_name(label, next.pending_name)) {
             strlcpy(next.name, next.pending_name, sizeof(next.name));
-            strlcpy(next.label, next.pending_name, sizeof(next.label));
+            strlcpy(next.label, label, sizeof(next.label));
             next.revision = next.pending_revision;
             next.flags &= static_cast<uint16_t>(~kFlagDirty);
             clear_pending(next);
@@ -219,7 +225,6 @@ esp_err_t sync_with_card_locked(const board_sd_card_id &card, bool &notify)
         char readback[kDeviceNameTextBytes] = {};
         esp_err_t err = write_label_locked(next.name, readback, sizeof(readback));
         if (err != ESP_OK) return err;
-        strlcpy(next.name, readback, sizeof(next.name));
         strlcpy(next.label, readback, sizeof(next.label));
         next.flags &= static_cast<uint16_t>(~kFlagDirty);
         err = persist_locked(next);
@@ -244,7 +249,6 @@ esp_err_t sync_with_card_locked(const board_sd_card_id &card, bool &notify)
             (void)persist_locked(next);
             return err;
         }
-        strlcpy(next.name, readback, sizeof(next.name));
         strlcpy(next.label, readback, sizeof(next.label));
         next.flags &= static_cast<uint16_t>(~kFlagDirty);
         err = persist_locked(next);
@@ -265,7 +269,6 @@ esp_err_t sync_with_card_locked(const board_sd_card_id &card, bool &notify)
         char readback[kDeviceNameTextBytes] = {};
         esp_err_t err = write_label_locked(next.name, readback, sizeof(readback));
         if (err != ESP_OK) return err;
-        strlcpy(next.name, readback, sizeof(next.name));
         strlcpy(next.label, readback, sizeof(next.label));
         next.flags &= static_cast<uint16_t>(~kFlagDirty);
         err = persist_locked(next);
@@ -387,9 +390,7 @@ esp_err_t device_name_validate(const char *input, char *normalized, size_t size)
         if (oem_width == 2 && oem_bytes >= 10) return ESP_ERR_INVALID_SIZE;
         if (out + width + 1 > size) return ESP_ERR_INVALID_SIZE;
         if (width == 1) {
-            char c = static_cast<char>(codepoint);
-            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - ('a' - 'A'));
-            normalized[out++] = c;
+            normalized[out++] = static_cast<char>(codepoint);
         } else {
             memcpy(normalized + out, cursor, width);
             out += width;
@@ -420,7 +421,7 @@ esp_err_t device_name_rename(const char *input, char *out, size_t out_size)
             err = load_locked();
             if (err != ESP_OK) return err;
         }
-        if (lumenfolio::storage::same_name(normalized, s_state.name) &&
+        if (strcmp(normalized, s_state.name) == 0 &&
             !(s_state.flags & kFlagDirty)) {
             strlcpy(out, s_state.name, out_size);
             return ESP_OK;
@@ -456,7 +457,7 @@ esp_err_t device_name_rename(const char *input, char *out, size_t out_size)
             }
 
             next = old;
-            strlcpy(next.name, readback, sizeof(next.name));
+            strlcpy(next.name, normalized, sizeof(next.name));
             strlcpy(next.label, readback, sizeof(next.label));
             next.revision = old.revision + 1;
             next.flags &= static_cast<uint16_t>(~kFlagDirty);

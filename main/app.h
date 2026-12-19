@@ -85,6 +85,7 @@ bool app_external_power(void);
 
 /** @brief HTTP 服务启动后注册设备画面上传、浏览和管理接口。 */
 esp_err_t app_register_frame_browse(void);
+void app_frame_precache_thumbs(void);
 
 /** @brief 按键、命令入队或轮播截止时间变化后，通知显示任务重查队列与时钟。 */
 void app_wake_display();

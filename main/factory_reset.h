@@ -21,6 +21,12 @@ bool factory_reset_resume_sd(bool preserve_power_screen);
 /** @brief 启动流程是否仍有未完成的恢复出厂标记，决定能否加载 SD 旧设置。 */
 bool factory_reset_pending();
 
+/** @brief 已成功完成的恢复出厂次数，用于小程序只清理一次旧缓存。 */
+uint32_t factory_reset_epoch();
+
+/** @brief 恢复出厂提交成功后递增持久化次数。 */
+void factory_reset_bump_epoch();
+
 /** @brief 是否仍有等待显示的恢复出厂单次画面标记。 */
 bool factory_reset_screen_pending();
 
