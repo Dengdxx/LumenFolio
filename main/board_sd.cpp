@@ -588,6 +588,18 @@ const char *migration_folder(const char *name)
 esp_err_t cleanup_system_folder_locked();
 esp_err_t ensure_canonical_templates_locked();
 
+/** @brief 移除空的恢复出厂事务目录；非空目录保留，避免打断可回滚事务。 */
+esp_err_t remove_empty_reset_directories_locked()
+{
+    for (const char *folder : {kResetComponents, kResetStaging}) {
+        if (rmdir(folder) != 0 && errno != ENOENT && errno != ENOTEMPTY) {
+            ESP_LOGW(kTag, "无法移除空的恢复出厂目录：%s (%d)", folder, errno);
+            return ESP_FAIL;
+        }
+    }
+    return ESP_OK;
+}
+
 /** @brief 恢复出厂事务未完成时，挂载阶段不整理目录，避免打断可回滚状态。 */
 bool reset_transaction_present_locked()
 {
@@ -638,7 +650,9 @@ esp_err_t migrate_legacy_frames_locked()
     }
     closedir(root);
     if (count == 0) {
-        return cleanup_system_folder_locked();
+        err = cleanup_system_folder_locked();
+        if (err == ESP_OK) err = remove_empty_reset_directories_locked();
+        return err;
     }
     auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
         heap_caps_calloc(count, BOARD_SD_FRAME_NAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -689,9 +703,7 @@ esp_err_t migrate_legacy_frames_locked()
     }
     heap_caps_free(names);
     if (err == ESP_OK) err = cleanup_system_folder_locked();
-    if (err == ESP_OK && rmdir(kResetComponents) != 0 && errno != ENOENT && errno != ENOTEMPTY) {
-        err = ESP_FAIL;
-    }
+    if (err == ESP_OK) err = remove_empty_reset_directories_locked();
     if (err == ESP_OK && incomplete) err = ESP_FAIL;
     return err;
 }
