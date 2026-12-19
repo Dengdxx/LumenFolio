@@ -12,6 +12,8 @@ const SERVICE = "9FA16700-7E6B-4D75-89C4-5C79B25EAC01"
 const WRITE = "9FA16701-7E6B-4D75-89C4-5C79B25EAC01"
 const READ = "9FA16702-7E6B-4D75-89C4-5C79B25EAC01"
 const STATUS = "9FA16703-7E6B-4D75-89C4-5C79B25EAC01"
+const GAP_SERVICE = "00001800-0000-1000-8000-00805F9B34FB"
+const GAP_NAME = "00002A00-0000-1000-8000-00805F9B34FB"
 const OPEN = 1
 const DATA = 2
 const CLOSE = 3
@@ -493,6 +495,33 @@ class FrameLink {
         DISCOVERY_TIMEOUT,
         "读取蓝牙服务超时",
       )
+      // 扫描响应可能没带名字；连接后从 GAP 设备名特征补一次，避免界面只剩通用“相框”。
+      if (!this.name || this.name === "相框" || this.name === "未命名相框") {
+        try {
+          const gap = (services.services || []).find((item) => item.uuid.toUpperCase() === GAP_SERVICE)
+          if (gap) {
+            const gapChars = await withTimeout(
+              promisify("getBLEDeviceCharacteristics", { deviceId: this.deviceId, serviceId: gap.uuid }),
+              DISCOVERY_TIMEOUT,
+              "读取蓝牙设备名超时",
+            )
+            const nameChar = (gapChars.characteristics || []).find((item) => item.uuid.toUpperCase() === GAP_NAME)
+            if (nameChar) {
+              const result = await withTimeout(
+                promisify("readBLECharacteristicValue", {
+                  deviceId: this.deviceId,
+                  serviceId: gap.uuid,
+                  characteristicId: nameChar.uuid,
+                }),
+                DISCOVERY_TIMEOUT,
+                "读取蓝牙设备名超时",
+              )
+              const name = decodeText(result && result.value).trim()
+              if (name) this.name = name
+            }
+          }
+        } catch {}
+      }
       const service = (services.services || []).find((item) => item.uuid.toUpperCase() === SERVICE)
       if (!service) throw new Error("这台设备没有相框服务")
       this.serviceId = service.uuid

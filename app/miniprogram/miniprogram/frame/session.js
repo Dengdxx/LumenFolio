@@ -285,7 +285,7 @@ class FrameSession {
   static bluetooth(device) {
     return new FrameSession(new FrameLink("bluetooth", {
       host: "127.0.0.1",
-      name: device.name || "相框",
+      name: device.name || "未命名相框",
       deviceId: device.deviceId,
     }))
   }

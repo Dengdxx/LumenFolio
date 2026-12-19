@@ -135,7 +135,7 @@
     <view class="line-icon icon-crop"></view>
     <view class="heading">{{sdMounted ? '这里还没有图片' : '未检测到 SD 卡'}}</view>
     <view class="muted">{{sdMounted ? '从手机相册选择照片，预览后发送到相框。' : '请检查相框的 SD 卡，然后刷新图库。'}}</view>
-    <navigator wx:if="{{sdMounted}}" class="primary" open-type="switchTab" url="/pages/compose/index">上传第一张照片</navigator>
+    <button wx:if="{{sdMounted}}" class="primary" bindtap="goCompose">上传第一张照片</button>
   </view>
 
   <button wx:if="{{next}}" class="task-bar tone-apricot" bindtap="more" disabled="{{busy || diskBusy}}">

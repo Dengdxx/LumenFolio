@@ -357,6 +357,10 @@ Page({
     wx.switchTab({ url: "/pages/connect/index" })
   },
 
+  goCompose() {
+    wx.switchTab({ url: "/pages/compose/index" })
+  },
+
   goWidgets() {
     wx.switchTab({ url: "/pages/widgets/index" })
   },
