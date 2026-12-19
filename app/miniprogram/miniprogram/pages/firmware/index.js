@@ -55,7 +55,7 @@ Page({
     deviceNameBusy: false,
     deviceNameError: "",
     deviceNameMessage: "",
-    footerText: "Rev 0.4.0 Designed by HankW & Dengdxx",
+    footerText: "Rev 0.5.0 Designed by HankW & Dengdxx",
   },
 
   onShow() {
@@ -532,7 +532,7 @@ Page({
     const image = this.image
     if (!session || this.data.busy || this.data.wifiBusy || this.data.resetBusy) return
     if (bundled ? !updateInfo(session.lastStatus).available : !image) return
-    const version = bundled ? release.version : this.data.version
+    const version = bundled ? (release.name || release.version) : this.data.version
     wx.showModal({
       title: "确认升级",
       content: `升级到 ${version}。升级期间保持相框供电和小程序打开。`,

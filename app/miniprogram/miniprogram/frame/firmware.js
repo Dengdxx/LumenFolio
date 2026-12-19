@@ -6,6 +6,7 @@ const { sha256 } = require("./sha256")
 /** 只向已知硬件推送正式版。早期 Board1 没有 hardware 和 build 字段。 */
 function updateInfo(status, target = release) {
   const current = status?.version
+  const targetLabel = target.name || target.version
   if (!current) return { label: "等待读取相框版本" }
   if (status.pending_verify) return { label: "正在验证新固件" }
   if (status.project !== target.project || (status.hardware && status.hardware !== target.hardware)) {
@@ -24,7 +25,7 @@ function updateInfo(status, target = release) {
     return { label: "当前构建无需升级" }
   }
   if (status.capacity && status.capacity < target.size) return { label: "相框升级分区空间不足" }
-  return { available: true, label: "发现新版本 " + target.version }
+  return { available: true, label: "发现新版本 " + targetLabel }
 }
 
 /** 分包只在确认安装后加载；构建标识与完整镜像摘要均须匹配发布清单。 */
