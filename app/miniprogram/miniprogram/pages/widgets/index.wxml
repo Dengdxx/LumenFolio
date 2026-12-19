@@ -105,7 +105,6 @@
         <view wx:elif="{{weatherPreviewError}}" class="muted">{{weatherPreviewError}}</view>
         <view wx:else class="muted">相框尚未生成天气画面</view>
       </view>
-      <button class="quiet" wx:if="{{weatherVisible && weatherPreview}}" bindtap="enlarge">放大天气画面</button>
       <button class="task-bar tone-yellow" wx:if="{{weatherVisible}}" bindtap="refreshWeather" disabled="{{diskBusy || weatherBusy || busy || playlistBusy || editingPlace}}">
         <view class="check-circle solid"><view class="line-icon sm icon-weather"></view></view>
         <view class="task-content"><view class="task-meta">{{playlist.weather.status}}</view><view class="task-title">{{weatherBusy ? '相框正在处理' : '立即更新并显示'}}</view></view>
@@ -145,11 +144,7 @@
       </block>
       <view class="muted" wx:if="{{kind === 'calendar'}}">相框每月自动翻页，寄语留空时按月更换。</view>
       <view class="error-banner" wx:if="{{previewError}}">{{previewError}}。预览暂未更新。</view>
-      <view class="row-between">
-        <view class="heading">画面预览</view>
-        <button class="pill-action yellow" bindtap="enlarge" disabled="{{!previewReady}}">放大查看</button>
-      </view>
-      <view class="lock-reason" wx:if="{{!previewReady}}">预览生成中，完成后可放大查看</view>
+      <view class="heading">画面预览</view>
       <canvas type="2d" id="sheet" class="widget-preview" bindtap="enlarge"></canvas>
       <view class="field-group" wx:if="{{connected && editing && editingRule}}">
         <view class="field-label">轮播设置</view>
