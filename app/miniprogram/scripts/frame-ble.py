@@ -246,10 +246,11 @@ class FrameBridge:
                 result.get('state') == 'rebooting' and 'components_preserved' in result)
 
     async def request(self, action, session, data):
-        # 只读取当前桥会话，不排队等待 GATT，也不延长空闲期限。
+        # 只读取当前桥会话，不排队等待 GATT；活跃会话的保活查询会刷新空闲期限。
         if action == '/events':
             if not self.session or session != self.session or not self.subscribed:
                 raise ValueError('状态订阅已结束')
+            self.last_use = time.monotonic()
             event = self.changed
             try:
                 await asyncio.wait_for(event.wait(), timeout=20)
@@ -259,6 +260,8 @@ class FrameBridge:
             return {'changed': session == self.session}
         if action == '/connected':
             connected = bool(self.client and self.session and session == self.session and self.client.is_connected)
+            if connected:
+                self.last_use = time.monotonic()
             return {'connected': connected}
         async with self.lock:
             self.last_use = time.monotonic()

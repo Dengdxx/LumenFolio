@@ -109,8 +109,8 @@ const USB_STATE_META = {
 
 function usbDiskMode(wifi) {
   if (!wifi) return null
-  if (wifi.usb_disk === true) return 1
-  if (wifi.usb_disk === false) return 0
+  if (wifi.usb_disk === true || wifi.usb_disk === 1) return 1
+  if (wifi.usb_disk === false || wifi.usb_disk === 0) return 0
   return null
 }
 

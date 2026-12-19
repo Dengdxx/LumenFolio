@@ -16,10 +16,10 @@
         <view class="check-circle solid"><view class="line-icon sm icon-wifi"></view></view>
         <view class="task-content">
           <view class="task-title">相框联网（Wi-Fi）</view>
-          <view class="task-meta">{{connectionKind === 'bluetooth' ? (wifi ? (wifi.connected ? (wifi.ssid + (wifi.ip ? ' · ' + wifi.ip : '')) : '蓝牙配网') : '读取中…') : (connectionKind === 'wifi' ? '当前 Wi-Fi · ' + connectionLabel : '尚未连接相框')}}</view>
+          <view class="task-meta">{{connectionKind === 'bluetooth' ? (wifi ? (wifi.connected ? (wifi.ssid + (wifi.ip ? ' · ' + wifi.ip : '')) : '蓝牙配网') : '读取中…') : (connectionKind === 'wifi' ? '当前 Wi-Fi · ' + connectionLabel + ' · 修改需蓝牙' : '未连接相框，请先连接')}}</view>
         </view>
       </view>
-      <view class="task-pill">{{!connected ? '未连接' : (connectionKind === 'wifi' || (wifi && wifi.connected) ? '已连接' : (wifi ? '未连接' : '读取中'))}}</view>
+      <view class="task-pill">{{!connected ? '未连接' : (connectionKind === 'wifi' ? '仅查看' : (wifi && wifi.connected ? '已连接' : (wifi ? '未连接' : '读取中')))}}</view>
     </view>
 
     <view class="setting-body stack" wx:if="{{openSection === 'wifi'}}">
@@ -67,7 +67,7 @@
         <view class="check-circle solid"><view class="line-icon sm icon-battery"></view></view>
         <view class="task-content">
           <view class="task-title">蓝牙待机模式</view>
-          <view class="task-meta">{{connectionKind === 'bluetooth' ? (standbyMode !== null ? standbyDesc : (wifi ? '当前固件不支持待机档位' : '读取中…')) : (connected ? '需通过蓝牙会话调整' : '尚未连接相框')}}</view>
+          <view class="task-meta">{{connectionKind === 'bluetooth' ? (standbyMode !== null ? standbyDesc : (wifi ? '当前固件不支持待机档位' : '读取中…')) : (connected ? '需通过蓝牙会话调整' : '未连接相框，请先连接')}}</view>
         </view>
       </view>
       <view class="task-pill">{{!connected ? '未连接' : (connectionKind !== 'bluetooth' ? '需蓝牙' : (standbyShort || '读取中'))}}</view>
@@ -78,7 +78,7 @@
         <view class="muted">电池供电下的蓝牙待机策略；接入 USB 供电时始终保持在线。</view>
         <view class="task-list">
           <view
-            class="task-bar {{standbyMode === 0 ? 'tone-mint selected-bar' : ''}}"
+            class="task-bar {{standbyMode === 0 ? 'tone-mint selected-bar' : ''}} {{wifiBusy || busy ? 'is-disabled' : ''}}"
             data-mode="0"
             hover-class="tap-pressed"
             hover-stay-time="110"
@@ -95,7 +95,7 @@
           </view>
 
           <view
-            class="task-bar {{standbyMode === 1 ? 'tone-mint selected-bar' : ''}}"
+            class="task-bar {{standbyMode === 1 ? 'tone-mint selected-bar' : ''}} {{wifiBusy || busy ? 'is-disabled' : ''}}"
             data-mode="1"
             hover-class="tap-pressed"
             hover-stay-time="110"
@@ -112,7 +112,7 @@
           </view>
 
           <view
-            class="task-bar {{standbyMode === 2 ? 'tone-mint selected-bar' : ''}}"
+            class="task-bar {{standbyMode === 2 ? 'tone-mint selected-bar' : ''}} {{wifiBusy || busy ? 'is-disabled' : ''}}"
             data-mode="2"
             hover-class="tap-pressed"
             hover-stay-time="110"
@@ -151,7 +151,7 @@
         <view class="check-circle solid"><view class="line-icon sm icon-sd"></view></view>
         <view class="task-content">
           <view class="task-title">USB 连接模式</view>
-          <view class="task-meta">{{connectionKind === 'bluetooth' ? (usbDiskMode !== null ? usbDiskDesc : (wifi ? '当前固件不支持 USB 磁盘模式' : '读取中…')) : (connected ? '需通过蓝牙会话调整' : '尚未连接相框')}}</view>
+          <view class="task-meta">{{connectionKind === 'bluetooth' ? (usbDiskMode !== null ? usbDiskDesc : (wifi ? '当前固件不支持 USB 磁盘模式' : '读取中…')) : (connected ? '需通过蓝牙会话调整' : '未连接相框，请先连接')}}</view>
         </view>
       </view>
       <view class="task-pill">{{!connected ? '未连接' : (connectionKind !== 'bluetooth' ? '需蓝牙' : (usbDiskShort || '读取中'))}}</view>
@@ -222,7 +222,7 @@
         <view class="check-circle solid"><view class="line-icon sm icon-sliders"></view></view>
         <view class="task-content">
           <view class="task-title">自动轮播</view>
-          <view class="task-meta">{{!connected ? '尚未连接相框' : (playlist ? (playlist.enabled ? '已开启 · 默认 ' + duration : '已关闭 · ' + duration) : '读取中…')}}</view>
+          <view class="task-meta">{{!connected ? '未连接相框，请先连接' : (playlist ? (playlist.enabled ? '已开启 · 默认 ' + duration : '已关闭 · ' + duration) : '读取中…')}}</view>
         </view>
       </view>
       <view class="task-pill">{{!connected ? '未连接' : (playlist ? (playlist.enabled ? '已开启' : '已关闭') : '读取中')}}</view>
@@ -240,7 +240,7 @@
             <view class="heading">画面轮播</view>
             <switch color="#249970" checked="{{playlist.enabled}}" disabled="{{diskBusy || playlistBusy || busy}}" bindchange="togglePlaylist" />
           </view>
-          <view class="task-bar tone-mint" bindtap="chooseDefault">
+          <view class="task-bar tone-mint {{diskBusy || playlistBusy || busy ? 'is-disabled' : ''}}" bindtap="chooseDefault">
             <view class="check-circle solid"><view class="line-icon sm icon-clock"></view></view>
             <view class="task-content"><view class="task-meta">默认展示时长</view><view class="task-title">{{duration}}</view></view>
             <view class="task-pill">修改</view>
@@ -259,7 +259,7 @@
         <view class="check-circle solid"><view class="line-icon sm icon-flash"></view></view>
         <view class="task-content">
           <view class="task-title">固件更新</view>
-          <view class="task-meta">{{!connected ? '尚未连接相框' : (currentVersion ? '当前版本 ' + currentVersion : '正在读取相框版本')}}</view>
+          <view class="task-meta">{{!connected ? '未连接相框，请先连接' : (currentVersion ? '当前版本 ' + currentVersion : '正在读取相框版本')}}</view>
         </view>
       </view>
       <view class="task-pill">{{!connected ? '未连接' : (update.available ? '有更新' : (selected ? '待安装' : '查看'))}}</view>
@@ -331,7 +331,7 @@
         <view class="check-circle solid"><view class="line-icon sm icon-sd"></view></view>
         <view class="task-content">
           <view class="task-title">设备信息</view>
-          <view class="task-meta">{{connected ? '查看相框时间、供电和存储状态' : '连接相框后查看'}}</view>
+          <view class="task-meta">{{connected ? '查看相框时间、供电和存储状态' : '未连接相框，请先连接'}}</view>
         </view>
       </view>
       <view class="task-pill">{{currentVersion || '详情'}}</view>
@@ -345,7 +345,7 @@
           <view class="muted">设备名称</view>
           <view class="row">
             <view>{{deviceName}}</view>
-            <button wx:if="{{connectionKind === 'bluetooth' && !deviceNameEditing}}" class="quiet" bindtap="editDeviceName">修改</button>
+            <button wx:if="{{!deviceNameEditing}}" class="quiet inline-action {{connectionKind === 'bluetooth' ? '' : 'is-disabled'}}" bindtap="editDeviceName" disabled="{{connectionKind !== 'bluetooth' || deviceNameBusy}}">修改</button>
           </view>
         </view>
         <view class="muted" wx:if="{{connectionKind !== 'bluetooth'}}">设备改名需通过蓝牙连接相框。</view>
@@ -371,7 +371,7 @@
         <view class="check-circle solid"><view class="line-icon sm icon-reset"></view></view>
         <view class="task-content">
           <view class="task-title">恢复出厂</view>
-          <view class="task-meta">{{!connected ? '尚未连接相框' : (connectionKind !== 'bluetooth' ? '需通过蓝牙执行' : (resetBusy ? '正在恢复出厂…' : '重置设置并删除普通照片'))}}</view>
+          <view class="task-meta">{{!connected ? '未连接相框，请先连接' : (connectionKind !== 'bluetooth' ? '需通过蓝牙执行' : (resetBusy ? '正在恢复出厂…' : '重置设置并删除普通照片'))}}</view>
         </view>
       </view>
       <view class="task-pill">{{!connected ? '未连接' : (connectionKind !== 'bluetooth' ? '需蓝牙' : (resetBusy ? '处理中' : '准备就绪'))}}</view>

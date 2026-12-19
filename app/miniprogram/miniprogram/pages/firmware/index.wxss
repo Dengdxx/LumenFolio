@@ -129,9 +129,26 @@
   gap: 16rpx;
 }
 
+.task-bar.is-disabled {
+  filter: grayscale(1);
+  opacity: 0.55;
+}
+
 .setting-body {
   padding-top: 18rpx;
   border-top: 2rpx solid rgba(22, 22, 22, .12);
+}
+
+.inline-action {
+  flex: none;
+  width: auto !important;
+  min-height: 0 !important;
+  height: 56rpx;
+  padding: 0 22rpx !important;
+  margin-left: 12rpx !important;
+  border-radius: 999rpx;
+  font-size: 24rpx;
+  line-height: 48rpx;
 }
 
 .settings-footer {

@@ -55,7 +55,7 @@ Page({
     deviceNameBusy: false,
     deviceNameError: "",
     deviceNameMessage: "",
-    footerText: "Rev 0.5.0 Designed by HankW & Dengdxx",
+    footerText: "Rev 0.5.1 Designed by HankW & Dengdxx",
   },
 
   onShow() {
@@ -364,11 +364,13 @@ Page({
     const session = workspace.current()
     if (!session || session.link.kind !== "bluetooth" || this.data.usbBusy || this.data.busy || ![0, 1].includes(mode)) return
     if (mode === this.data.usbDiskMode) return
-    this.wifiToken = (this.wifiToken || 0) + 1
+    clearTimeout(this.usbTimer)
+    this.usbTimer = null
+    const token = (this.wifiToken = (this.wifiToken || 0) + 1)
     this.setData({ usbBusy: true, usbDiskError: "", usbDiskMessage: "" })
     try {
       const wifi = await session.wireless(`usb_disk=${mode}`)
-      if (session !== workspace.current()) return
+      if (token !== this.wifiToken || session !== workspace.current()) return
       const info = usbDiskInfo(wifi)
       let message = ""
       if (mode === 0 && (info.state === "connected" || info.state === "ejecting")) {
@@ -387,7 +389,7 @@ Page({
   async loadWifi() {
     const token = this.wifiToken
     const session = workspace.current()
-    if (!session || session.link.kind !== "bluetooth") return
+    if (!session || session.link.kind !== "bluetooth" || this.data.usbBusy) return
     try {
       const wifi = await session.wifiStatus()
       if (this.data.wifiEditorOpen) return

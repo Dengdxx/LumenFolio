@@ -3,7 +3,7 @@
 
   <view class="hero-header">
     <view class="grow">
-      <view class="hero-title">{{connected ? '我的相框' : '连接你的相框'}}</view>
+      <view class="hero-title">{{connected ? (currentLabel || '我的相框') : '连接你的相框'}}</view>
       <view class="hero-subtitle">六色电子纸相框 · 自动选择传输方式</view>
     </view>
   </view>
