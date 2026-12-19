@@ -197,7 +197,14 @@ Page({
    */
   async reload() {
     if (!workspace.current()) return this.goConnect()
-    if (this.data.busy || this.data.orderBusy) return
+    if (this.data.diskBusy) {
+      wx.showToast({ title: "请先在电脑上安全弹出相框磁盘", icon: "none" })
+      return
+    }
+    if (this.data.busy || this.data.orderBusy) {
+      wx.showToast({ title: "正在处理，请稍候", icon: "none" })
+      return
+    }
     await this.refresh(false, true)
   },
 
@@ -456,6 +463,10 @@ Page({
   },
 
   startDrag(event) {
+    if (this.data.snapshot || this.data.busy || this.data.orderBusy || this.savingRule) {
+      if (!this.data.snapshot) wx.showToast({ title: "正在处理，请稍候", icon: "none" })
+      return
+    }
     const index = Number(event.currentTarget.dataset.index)
     const touch = (event.touches && event.touches[0]) || (event.changedTouches && event.changedTouches[0])
     if (touch) {
@@ -467,7 +478,8 @@ Page({
   },
 
   activateDrag(index) {
-    if (this.dragActive || this.data.orderBusy || this.savingRule || this.data.pictures.length < 2) return
+    if (this.dragActive || this.data.snapshot || this.data.busy || this.data.orderBusy ||
+        this.savingRule || this.data.pictures.length < 2) return
     if (!Number.isInteger(index) || index < 0 || index >= this.data.pictures.length) return
     clearTimeout(this.dragHoldTimer)
     this.dragHoldTimer = null
@@ -824,7 +836,19 @@ Page({
 
   choosePhotoDuration() {
     const rule = this.data.rule
-    if (!this.data.busy) chooseDuration(true, (minutes) => this.savePhotoRule({ ...rule, minutes }))
+    if (this.data.diskBusy) {
+      wx.showToast({ title: "请先在电脑上安全弹出相框磁盘", icon: "none" })
+      return
+    }
+    if (this.data.liveBusy) {
+      wx.showToast({ title: "相框正在刷新画面或更新天气", icon: "none" })
+      return
+    }
+    if (this.data.busy) {
+      wx.showToast({ title: "正在处理，请稍候", icon: "none" })
+      return
+    }
+    chooseDuration(true, (minutes) => this.savePhotoRule({ ...rule, minutes }))
   },
 
   editRename(event) {
@@ -835,7 +859,11 @@ Page({
 
   openRename() {
     const picture = this.data.pictures.find((item) => item.id === this.data.selected)
-    if (!picture || picture.isWidget || this.data.busy || this.data.orderBusy || this.data.renameBusy) return
+    if (!picture || picture.isWidget) return
+    if (this.data.busy || this.data.orderBusy || this.data.renameBusy) {
+      wx.showToast({ title: "正在处理，请稍候", icon: "none" })
+      return
+    }
     this.renameTarget = picture
     this.setData({ renameOpen: true, renameValue: picture.name, canRename: !!normalizeFrameName(picture.name), error: "" })
   },
@@ -915,7 +943,8 @@ Page({
 
   async savePhotoRule(rule) {
     const session = workspace.current()
-    if (!session || this.data.busy || this.data.selected !== rule.id) return
+    if (!session || this.data.busy || this.data.diskBusy || this.data.liveBusy ||
+        this.data.selected !== rule.id) return
     this.setData({ busy: true, error: "" })
     try {
       this.savingRule = true
@@ -938,7 +967,8 @@ Page({
 
   async display() {
     const session = workspace.current()
-    if (!session || this.data.snapshot || this.data.diskBusy || !this.data.selected) return
+    if (!session || this.data.snapshot || this.data.diskBusy || this.data.liveBusy ||
+        !this.data.selected) return
     this.setData({ busy: true, error: "" })
     try {
       await session.display(this.data.source, this.data.selected)
@@ -954,7 +984,7 @@ Page({
   remove() {
     const session = workspace.current()
     const picture = this.data.pictures.find((item) => item.id === this.data.selected)
-    if (!picture || !picture.removable) return
+    if (!picture || !picture.removable || this.data.busy || this.data.diskBusy) return
     wx.showModal({
       title: "删除图片",
       content: `删除 SD 卡中的「${picture.name}」？`,

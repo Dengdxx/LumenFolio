@@ -266,6 +266,7 @@ Page({
   },
 
   edit(event) {
+    if (this.data.busy || this.data.diskBusy) return
     const item = this.data.items.find((entry) => entry.id === event.currentTarget.dataset.id)
     if (item) this.open(item.kind, item)
   },
@@ -363,7 +364,7 @@ Page({
 
   async save() {
     const session = this.pageSession
-    if (!session || session !== workspace.current() || this.data.busy) return
+    if (!session || session !== workspace.current() || this.data.busy || this.data.diskBusy) return
     const model = this.model()
     const id = this.data.editing || (model.kind === "calendar" ? "LF-calendar.bin" : `LF-${model.kind}-${Date.now()}.bin`)
     this.buffer = null
@@ -555,7 +556,8 @@ Page({
   },
 
   updateWeather(change) {
-    if (this.data.playlistBusy || !this.data.playlist || this.pageSession !== workspace.current()) {
+    if (this.data.playlistBusy || this.data.diskBusy || !this.data.playlist ||
+        this.pageSession !== workspace.current()) {
       return Promise.resolve()
     }
     const { enabled, hours, minutes } = this.data.playlist.weather
@@ -610,10 +612,26 @@ Page({
   },
 
   chooseWeatherDuration() {
+    if (this.data.diskBusy) {
+      wx.showToast({ title: "请先在电脑上安全弹出相框磁盘", icon: "none" })
+      return
+    }
+    if (this.data.playlistBusy || this.data.busy) {
+      wx.showToast({ title: "正在同步天气设置，请稍候", icon: "none" })
+      return
+    }
     chooseDuration(false, (minutes) => this.updateWeather({ minutes }))
   },
 
   chooseHours() {
+    if (this.data.diskBusy) {
+      wx.showToast({ title: "请先在电脑上安全弹出相框磁盘", icon: "none" })
+      return
+    }
+    if (this.data.playlistBusy || this.data.busy) {
+      wx.showToast({ title: "正在同步天气设置，请稍候", icon: "none" })
+      return
+    }
     const choices = [6, 12, 24]
     wx.showActionSheet({
       itemList: choices.map((hours) => `${hours} 小时`),
@@ -622,6 +640,14 @@ Page({
   },
 
   editPlace() {
+    if (this.data.diskBusy) {
+      wx.showToast({ title: "请先在电脑上安全弹出相框磁盘", icon: "none" })
+      return
+    }
+    if (this.data.playlistBusy || this.data.busy) {
+      wx.showToast({ title: "正在同步天气设置，请稍候", icon: "none" })
+      return
+    }
     this.locationTicket = (this.locationTicket || 0) + 1
     if (this.data.editingPlace) {
       this.citySearchTicket = (this.citySearchTicket || 0) + 1
@@ -730,7 +756,8 @@ Page({
 
   async refreshWeather() {
     const session = workspace.current()
-    if (!session || session !== this.pageSession || this.data.weatherBusy || this.data.playlistBusy) return
+    if (!session || session !== this.pageSession || this.data.weatherBusy ||
+        this.data.playlistBusy || this.data.diskBusy) return
     if (!this.data.weatherReady) {
       this.setData({ weatherError: "请先确认天气位置。" })
       return
@@ -800,7 +827,7 @@ Page({
   async toggleWidgetRule(event) {
     const session = workspace.current()
     const rule = this.data.editingRule
-    if (!session || !rule || this.data.busy || this.data.playlistBusy) return
+    if (!session || !rule || this.data.busy || this.data.playlistBusy || this.data.diskBusy) return
     const enabled = Boolean(event.detail.value)
     this.setData({ playlistBusy: true, error: "" })
     try {
@@ -823,7 +850,7 @@ Page({
   closeWidget() {
     const session = workspace.current()
     const id = this.data.editing
-    if (!id || this.data.busy || this.data.playlistBusy) return
+    if (!id || this.data.busy || this.data.playlistBusy || this.data.diskBusy) return
     wx.showModal({
       title: "关闭组件",
       content: `从相框关闭并移除「${this.data.title || this.data.heading}」？移除后可随时重新创建。`,

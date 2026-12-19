@@ -7,6 +7,7 @@
       <view class="hero-subtitle">六色电子纸相框 · 自动选择传输方式</view>
     </view>
   </view>
+  <view class="lock-reason" wx:if="{{busy}}">正在连接或切换相框，请稍候</view>
 
   <view wx:if="{{connected || hasLast}}" class="task-bar live-card {{diskBusy ? 'disk-notice' : 'tone-mint'}}" bindtap="locateCurrent">
     <view class="live-mat" wx:if="{{!diskBusy}}">
@@ -101,6 +102,7 @@
   <view class="sheet-mask" wx:if="{{step}}" catchtap="closeSheet" catchtouchmove="noop">
     <view class="sheet-panel stack {{keyboardBottom ? 'keyboard-open' : ''}}" style="{{keyboardBottom ? 'padding-bottom:' + keyboardBottom + 'px' : ''}}" catchtap="noop">
       <view class="sheet-handle"></view>
+      <view class="lock-reason" wx:if="{{busy}}">正在连接或切换相框，请稍候</view>
 
       <block wx:if="{{step === 'connect'}}">
         <view class="row-between">
@@ -178,6 +180,7 @@
           <view class="line-icon sm icon-check"></view>
           <text>{{busy ? '正在探测相框…' : '连接相框'}}</text>
         </button>
+        <view class="lock-reason" wx:if="{{!busy && !targetLabel}}">请输入有效的相框 IP 或主机名</view>
       </block>
 
       <block wx:if="{{step === 'bluetooth'}}">
@@ -230,6 +233,7 @@
           </button>
         </view>
         <view class="muted">请选择 2.4 GHz 网络。保存后相框会自动尝试连接。</view>
+        <view class="lock-reason" wx:if="{{wifiBusy}}">正在保存 Wi-Fi 设置，请稍候</view>
 
         <view class="wifi-status" wx:if="{{wifi}}">
           <view class="wifi-status-title">{{wifiSummary}}</view>
@@ -270,6 +274,7 @@
           <view class="line-icon sm icon-check"></view>
           <text>{{wifiBusy ? '正在保存…' : '保存并连接'}}</text>
         </button>
+        <view class="lock-reason" wx:if="{{!wifiBusy && !wifiSsid}}">请先填写 Wi-Fi 名称</view>
       </block>
     </view>
   </view>

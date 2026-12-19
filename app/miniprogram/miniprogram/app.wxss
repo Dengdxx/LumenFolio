@@ -438,6 +438,20 @@ button::after {
 
 button[disabled] {
   opacity: 0.55;
+  filter: grayscale(1);
+}
+
+.is-disabled {
+  filter: grayscale(1);
+  opacity: 0.55;
+}
+
+.lock-reason {
+  margin-top: -8rpx;
+  color: #6B675E;
+  font-size: 22rpx;
+  font-weight: 600;
+  line-height: 1.45;
 }
 
 .primary {
@@ -669,6 +683,10 @@ button[disabled] {
   .bento-time,
   .bento-sub,
   .task-meta {
+    color: #C7C0B3;
+  }
+
+  .lock-reason {
     color: #C7C0B3;
   }
 

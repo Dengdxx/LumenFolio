@@ -11,7 +11,7 @@
   </view>
 
   <view class="bento-grid">
-    <view class="bento-tile compact tone-mint" hover-class="tap-pressed" hover-stay-time="110" bindtap="choosePicture">
+    <view class="bento-tile compact tone-mint {{busy ? 'is-disabled' : ''}}" hover-class="tap-pressed" hover-stay-time="110" bindtap="choosePicture">
       <view class="bento-top">
         <view class="line-icon icon-folder"></view>
         <view class="bento-tag">选图</view>
@@ -22,7 +22,7 @@
       </view>
     </view>
 
-    <view class="bento-tile compact {{previewMode ? 'tone-blue' : 'tone-yellow'}}" hover-class="tap-pressed" hover-stay-time="110" bindtap="toggleMode">
+    <view class="bento-tile compact {{previewMode ? 'tone-blue' : 'tone-yellow'}} {{busy ? 'is-disabled' : ''}}" hover-class="tap-pressed" hover-stay-time="110" bindtap="toggleMode">
       <view class="bento-top">
         <view class="line-icon icon-palette"></view>
         <view class="bento-tag">视图</view>
@@ -33,13 +33,14 @@
       </view>
     </view>
   </view>
+  <view class="lock-reason" wx:if="{{busy}}">正在上传，完成前不能更换照片、切换模式或调整画面</view>
 
   <view class="panel-card canvas-card stack">
     <view class="row-between">
       <view class="heading">3 : 4 相框画幅</view>
       <view class="row" wx:if="{{picture}}">
-        <button class="chip {{previewMode ? '' : 'selected'}}" data-mode="crop" bindtap="setMode">取景</button>
-        <button class="chip {{previewMode ? 'selected' : ''}}" data-mode="preview" bindtap="setMode">六色预览</button>
+        <button class="chip {{previewMode ? '' : 'selected'}}" data-mode="crop" bindtap="setMode" disabled="{{busy}}">取景</button>
+        <button class="chip {{previewMode ? 'selected' : ''}}" data-mode="preview" bindtap="setMode" disabled="{{busy}}">六色预览</button>
       </view>
       <view class="badge" wx:else>等待选图</view>
     </view>
@@ -61,7 +62,7 @@
       </view>
 
       <picker mode="selector" range="{{algorithms}}" value="{{algorithm}}" bindchange="selectAlgorithm" disabled="{{busy}}">
-        <view class="task-bar tone-yellow">
+        <view class="task-bar tone-yellow {{busy ? 'is-disabled' : ''}}">
           <view class="check-circle solid">
             <view class="line-icon sm icon-palette"></view>
           </view>
@@ -72,6 +73,7 @@
           <view class="task-pill">切换 ▾</view>
         </view>
       </picker>
+      <view class="lock-reason" wx:if="{{busy}}">正在上传，完成前不能旋转、复位或切换抖动算法</view>
 
       <view class="ink-strip">
         <view class="ink" wx:for="{{inks}}" wx:key="name">
@@ -122,6 +124,9 @@
         </view>
         <view class="task-pill">发送</view>
       </button>
+      <view class="lock-reason" wx:if="{{connected && (busy || diskBusy || liveBusy || !picture || !sdMounted || photoNameError)}}">
+        {{busy ? '正在处理，请稍候' : diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : liveBusy ? '相框正在刷新画面或更新天气，请稍候' : !sdMounted ? '未检测到 SD 卡，请插卡后重新连接' : !picture ? '请先选择一张照片' : photoNameError}}
+      </view>
 
       <button class="danger-btn" wx:if="{{canCancel}}" bindtap="cancelUpload">取消上传</button>
 

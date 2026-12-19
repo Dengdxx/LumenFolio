@@ -44,6 +44,9 @@
           </view>
           <view class="task-pill">{{wifi && wifi.connected ? '修改' : (wifi && wifi.configured ? '重配' : '配置')}}</view>
         </button>
+        <view class="lock-reason" wx:if="{{wifiBusy || busy || resetBusy}}">
+          {{wifiBusy ? '正在保存 Wi-Fi 设置' : resetBusy ? '正在恢复出厂' : '相框正在执行其他任务'}}
+        </view>
         <view class="error-banner" wx:if="{{wifiError && !wifiEditorOpen}}">{{wifiError}}</view>
         <view class="notice-banner" wx:if="{{wifiMessage && !wifiEditorOpen}}">{{wifiMessage}}</view>
       </block>
@@ -76,6 +79,7 @@
     <view class="setting-body stack" wx:if="{{openSection === 'standby'}}">
       <block wx:if="{{connectionKind === 'bluetooth' && wifi && standbyMode !== null}}">
         <view class="muted">电池供电下的蓝牙待机策略；接入 USB 供电时始终保持在线。</view>
+        <view class="lock-reason" wx:if="{{wifiBusy || busy}}">{{wifiBusy ? '正在切换待机模式' : '相框正在执行其他任务'}}</view>
         <view class="task-list">
           <view
             class="task-bar {{standbyMode === 0 ? 'tone-mint selected-bar' : ''}} {{wifiBusy || busy ? 'is-disabled' : ''}}"
@@ -151,15 +155,16 @@
         <view class="check-circle solid"><view class="line-icon sm icon-sd"></view></view>
         <view class="task-content">
           <view class="task-title">USB 连接模式</view>
-          <view class="task-meta">{{connectionKind === 'bluetooth' ? (usbDiskMode !== null ? usbDiskDesc : (wifi ? '当前固件不支持 USB 磁盘模式' : '读取中…')) : (connected ? '需通过蓝牙会话调整' : '未连接相框，请先连接')}}</view>
+          <view class="task-meta">{{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : (connectionKind === 'bluetooth' ? (usbDiskMode !== null ? usbDiskDesc : (wifi ? '当前固件不支持 USB 磁盘模式' : '读取中…')) : (connected ? '需通过蓝牙会话调整' : '未连接相框，请先连接'))}}</view>
         </view>
       </view>
-      <view class="task-pill">{{!connected ? '未连接' : (connectionKind !== 'bluetooth' ? '需蓝牙' : (usbDiskShort || '读取中'))}}</view>
+      <view class="task-pill">{{diskBusy ? '电脑占用' : (!connected ? '未连接' : (connectionKind !== 'bluetooth' ? '需蓝牙' : (usbDiskShort || '读取中')))}}</view>
     </view>
 
     <view class="setting-body stack" wx:if="{{openSection === 'usb'}}">
       <block wx:if="{{connectionKind === 'bluetooth' && wifi && usbDiskMode !== null}}">
         <view class="muted">默认仅供电并正常运行。选择移动磁盘后，只有电脑完成 USB 握手才会暂停轮播并交接 SD 卡；充电器接入不会暂停相框。</view>
+        <view class="lock-reason" wx:if="{{usbBusy || busy}}">{{usbBusy ? '正在切换 USB 连接模式' : '相框正在执行其他任务'}}</view>
         <view class="task-list">
           <button
             class="task-bar tone-mint {{usbDiskMode === 0 ? 'selected-bar' : ''}}"
@@ -222,10 +227,10 @@
         <view class="check-circle solid"><view class="line-icon sm icon-sliders"></view></view>
         <view class="task-content">
           <view class="task-title">自动轮播</view>
-          <view class="task-meta">{{!connected ? '未连接相框，请先连接' : (playlist ? (playlist.enabled ? '已开启 · 默认 ' + duration : '已关闭 · ' + duration) : '读取中…')}}</view>
+          <view class="task-meta">{{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : (!connected ? '未连接相框，请先连接' : (playlist ? (playlist.enabled ? '已开启 · 默认 ' + duration : '已关闭 · ' + duration) : '读取中…'))}}</view>
         </view>
       </view>
-      <view class="task-pill">{{!connected ? '未连接' : (playlist ? (playlist.enabled ? '已开启' : '已关闭') : '读取中')}}</view>
+      <view class="task-pill">{{diskBusy ? '电脑占用' : (!connected ? '未连接' : (playlist ? (playlist.enabled ? '已开启' : '已关闭') : '读取中'))}}</view>
     </view>
 
     <view class="setting-body stack" wx:if="{{openSection === 'playlist'}}">
@@ -236,6 +241,9 @@
       </view>
       <block wx:else>
         <block wx:if="{{playlist}}">
+          <view class="lock-reason" wx:if="{{diskBusy || playlistBusy || busy}}">
+            {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : playlistBusy ? '正在同步轮播设置' : '相框正在执行其他任务'}}
+          </view>
           <view class="row-between">
             <view class="heading">画面轮播</view>
             <switch color="#249970" checked="{{playlist.enabled}}" disabled="{{diskBusy || playlistBusy || busy}}" bindchange="togglePlaylist" />
@@ -281,7 +289,7 @@
           <block wx:if="{{update.available}}">
             <view class="muted" wx:for="{{release.notes}}" wx:key="*this">· {{item}}</view>
             <button class="task-bar tone-mint" bindtap="confirmUpgrade" data-source="bundled"
-              disabled="{{diskBusy || busy || wifiBusy || liveBusy}}">
+              disabled="{{upgradeBlocked}}">
               <view class="check-circle solid"><view class="line-icon sm icon-flash"></view></view>
               <view class="task-content">
                 <view class="task-title">{{busy ? '正在升级…' : '立即更新'}}</view>
@@ -291,9 +299,10 @@
             </button>
           </block>
         </view>
+        <view class="lock-reason" wx:if="{{upgradeBlockReason}}">{{upgradeBlockReason}}</view>
         <view class="notice-banner" wx:if="{{progress}}">{{progress}}</view>
         <view class="error-banner" wx:if="{{error}}">{{error}}</view>
-        <button class="task-bar tone-blue" bindtap="chooseLocal" disabled="{{busy || wifiBusy || diskBusy}}">
+        <button class="task-bar tone-blue" bindtap="chooseLocal" disabled="{{upgradeBlocked}}">
           <view class="check-circle solid"><view class="line-icon sm icon-folder"></view></view>
           <view class="task-content">
             <view class="task-title">从文件升级</view>
@@ -309,7 +318,7 @@
           </view>
           <view class="selected-name">{{selected}}</view>
           <view class="muted">固件格式与项目名称已通过检查。升级期间请保持相框供电并停留在当前页面。</view>
-          <button class="task-bar tone-mint" bindtap="confirmUpgrade" disabled="{{diskBusy || busy}}">
+          <button class="task-bar tone-mint" bindtap="confirmUpgrade" disabled="{{upgradeBlocked}}">
             <view class="check-circle solid">
               <view class="line-icon sm icon-check"></view>
             </view>
@@ -349,6 +358,7 @@
           </view>
         </view>
         <view class="muted" wx:if="{{connectionKind !== 'bluetooth'}}">设备改名需通过蓝牙连接相框。</view>
+        <view class="lock-reason" wx:if="{{deviceNameBusy}}">正在保存设备名称，请稍候</view>
         <view class="stack" wx:if="{{deviceNameEditing}}">
           <input class="field" placeholder-class="field-placeholder" value="{{deviceNameDraft}}" placeholder="最多 11 个卷标字节（约 5 个汉字）" maxlength="-1" bindinput="changeDeviceName" disabled="{{deviceNameBusy}}" />
           <view class="error-banner" wx:if="{{deviceNameError}}">{{deviceNameError}}</view>
@@ -396,6 +406,9 @@
         <view class="muted">保留空白组件模板、和风天气凭据、硬件身份与校准数据。</view>
         <view class="notice-banner">备份方法：相框完全断电后取出 SD 卡，用读卡器把卡内文件复制到电脑。重新插卡并开机后再继续。</view>
         <view class="error-banner" wx:if="{{resetError}}">{{resetError}}</view>
+        <view class="lock-reason" wx:if="{{diskBusy || resetBusy || busy || wifiBusy}}">
+          {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : resetBusy ? '正在恢复出厂，请勿重复操作' : wifiBusy ? '正在修改 Wi-Fi 或待机设置' : '相框正在执行其他任务'}}
+        </view>
         <button class="task-bar tone-coral" bindtap="confirmFactoryReset" disabled="{{diskBusy || resetBusy || busy || wifiBusy}}">
           <view class="task-content">
             <view class="task-meta">{{resetBusy ? '请勿重复提交或关闭小程序' : '下一步核对目标相框'}}</view>
@@ -416,6 +429,7 @@
         </view>
         <button class="chip" bindtap="closeWifiEditor" disabled="{{wifiBusy}}">取消</button>
       </view>
+      <view class="lock-reason" wx:if="{{wifiBusy}}">正在保存 Wi-Fi 设置，请稍候</view>
 
       <view class="wifi-status" wx:if="{{wifi}}">
         <view class="wifi-status-title">{{wifi.connected ? '已连接到 ' + (wifi.ssid || 'Wi-Fi') : (wifi.configured ? '已配网' : '未配网')}}</view>
@@ -455,6 +469,7 @@
         <view class="line-icon sm icon-check"></view>
         <text>{{wifiBusy ? '正在保存…' : '保存并连接'}}</text>
       </button>
+      <view class="lock-reason" wx:if="{{!wifiBusy && !wifiSsid}}">请先填写 Wi-Fi 名称</view>
     </view>
   </view>
 

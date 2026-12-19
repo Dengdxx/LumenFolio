@@ -82,13 +82,23 @@ Page({
 
   onShow() {
     live.observe(this, workspace)
-    const session = workspace.current()
-    this.setData({ connected: Boolean(session), label: session ? session.label() : "离线" })
-    this.setData({ sdMounted: false })
-    if (session && !this.data.diskBusy) this.detectStorage()
   },
 
   onFrameStatus(session, status, wasLocked) {
+    const label = session ? session.label() : "离线"
+    if (this.data.connected !== Boolean(session) || this.data.label !== label) {
+      this.setData({ connected: Boolean(session), label })
+    }
+    if (!session) {
+      this.storageSession = null
+      if (this.data.sdMounted) this.setData({ sdMounted: false })
+      return
+    }
+    if (session !== this.storageSession) {
+      this.storageSession = session
+      this.setData({ sdMounted: false })
+      if (!this.data.diskBusy) this.detectStorage()
+    }
     if (this.data.diskBusy) this.setData({ sdMounted: false })
     else if (session && wasLocked) this.detectStorage()
     if (this.waitingDisplay && status?.display_state === "busy") this.seenBusy = true
@@ -98,7 +108,10 @@ Page({
     }
   },
 
-  onHide() { live.detach(this) },
+  onHide() {
+    live.detach(this)
+    this.storageSession = null
+  },
   onUnload() { live.detach(this) },
 
   async detectStorage() {
@@ -320,7 +333,8 @@ Page({
 
   async upload() {
     const session = workspace.current()
-    if (!session || this.data.diskBusy || !this.data.picture || this.data.busy) return
+    if (!session || this.data.diskBusy || this.data.liveBusy || !this.data.sdMounted ||
+        !this.data.picture || this.data.busy) return
     const customName = this.data.photoName.trim()
     const exactName = customName ? normalizeFrameName(customName) : ""
     const nameError = frameNameError(customName)
