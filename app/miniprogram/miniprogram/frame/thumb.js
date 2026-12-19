@@ -279,4 +279,20 @@ function forgetDeviceThumbs(identity) {
   saveThumbIndex(index)
 }
 
-module.exports = { MAX_THUMB_CACHE, cacheThumbnail, coverEntries, findThumb, findCover, saveCover, forgetDeviceThumbs, bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex }
+/** 恢复出厂时清空小程序自己的全部预览缓存，不依赖当前设备身份。 */
+function clearAllThumbCaches() {
+  try { wx.removeStorageSync(THUMB_CACHE_STORAGE) } catch {}
+  try { wx.removeStorageSync(COVER_STORAGE) } catch {}
+  try {
+    const fs = wx.getFileSystemManager()
+    const root = wx.env.USER_DATA_PATH
+    const files = fs.readdirSync(root)
+    for (const file of files) {
+      if (/^frame-thumb-\d+-\d+\.bmp$/.test(file) || /^lumen-upload-\d+-\d+\.bin$/.test(file)) {
+        removeFile(`${root}/${file}`)
+      }
+    }
+  } catch {}
+}
+
+module.exports = { MAX_THUMB_CACHE, cacheThumbnail, coverEntries, findThumb, findCover, saveCover, forgetDeviceThumbs, clearAllThumbCaches, bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex }

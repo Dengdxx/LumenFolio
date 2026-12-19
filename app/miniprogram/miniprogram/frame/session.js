@@ -199,6 +199,12 @@ class FrameSession {
         status?.usb_state !== this.lastStatus.usb_state) {
       require("./gallery-cache").rememberCurrent(this.identity, status)
     }
+    const resetDetected = status?.display_result === "factory-reset-ok" &&
+      this.lastStatus?.display_result !== "factory-reset-ok"
+    if (resetDetected) {
+      require("./local-cache").clearMiniProgramCaches()
+      this.invalidateReads()
+    }
     this.lastStatus = status
     this.lastStatusAt = Date.now()
     this.statusError = this.link.kind === "bluetooth" && this.link.connected === false

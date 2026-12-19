@@ -1,7 +1,6 @@
 const live = require("../../frame/live")
 const { durationLabel, chooseDuration } = require("../../frame/duration")
-const { forgetDeviceThumbs } = require("../../frame/thumb")
-const { forgetAddress } = require("../../frame/session")
+const { clearMiniProgramCaches } = require("../../frame/local-cache")
 const workspace = require("../../frame/workspace")
 const { inspectFirmware } = require("../../frame/protocol")
 const { release, updateInfo, loadFirmware } = require("../../frame/firmware")
@@ -57,7 +56,7 @@ Page({
     deviceNameBusy: false,
     deviceNameError: "",
     deviceNameMessage: "",
-    footerText: "Rev 0.5.2 Designed by HankW & Dengdxx",
+    footerText: "Rev 0.5.3 Designed by HankW & Dengdxx",
   },
 
   onShow() {
@@ -636,15 +635,8 @@ Page({
     this.refreshUpgradeLock()
     try {
       await session.factoryReset()
-      forgetDeviceThumbs(session.identity)
-      forgetAddress(session.identity)
-      require("../../frame/gallery-cache").forgetGallery(session.identity)
-      // 只有设备明确回复 rebooting 才清理记忆；页面离开不应阻止清理。
-      const saved = wx.getStorageSync("lastFrame")
-      if (saved && saved.identity === session.identity) {
-        wx.removeStorageSync("lastFrame")
-        wx.removeStorageSync("lumenfolio-frame")
-      }
+      // 只有设备明确回复 rebooting 才清理；恢复出厂后小程序也回到干净状态。
+      clearMiniProgramCaches()
       if (session !== workspace.current() && workspace.current()) return
       if (session === workspace.current()) workspace.close()
       if (token !== this.resetToken) return
