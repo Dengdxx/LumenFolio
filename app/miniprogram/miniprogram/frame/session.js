@@ -7,6 +7,7 @@ const { decodeText } = require("./http")
 const { FrameLink, textBytes } = require("./link")
 const weatherService = require("./weather")
 const { updateInfo } = require("./firmware")
+const localCache = require("./local-cache")
 
 const STORAGE = "lumenfolio-frame"
 
@@ -199,10 +200,15 @@ class FrameSession {
         status?.usb_state !== this.lastStatus.usb_state) {
       require("./gallery-cache").rememberCurrent(this.identity, status)
     }
-    const resetDetected = status?.display_result === "factory-reset-ok" &&
-      this.lastStatus?.display_result !== "factory-reset-ok"
+    const resetEpoch = Number(status?.factory_reset_epoch) || 0
+    const resetDetected = status?.display_result === "factory-reset-ok" && (
+      resetEpoch > 0
+        ? resetEpoch > localCache.handledResetEpoch(this.identity)
+        : Boolean(this.lastStatus && this.lastStatus.display_result !== "factory-reset-ok")
+    )
     if (resetDetected) {
-      require("./local-cache").clearMiniProgramCaches()
+      localCache.clearMiniProgramCaches()
+      if (resetEpoch > 0) localCache.rememberResetEpoch(this.identity, resetEpoch)
       this.invalidateReads()
     }
     this.lastStatus = status

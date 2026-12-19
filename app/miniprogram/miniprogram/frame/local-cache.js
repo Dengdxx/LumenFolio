@@ -22,4 +22,22 @@ function clearMiniProgramCaches() {
   clearAllThumbCaches()
 }
 
-module.exports = { clearMiniProgramCaches }
+function resetEpochKey(identity) {
+  return "lumenfolio-reset-epoch-" + (identity || "global")
+}
+
+function handledResetEpoch(identity) {
+  try {
+    return Number(wx.getStorageSync(resetEpochKey(identity))) || 0
+  } catch {
+    return 0
+  }
+}
+
+function rememberResetEpoch(identity, epoch) {
+  try {
+    wx.setStorageSync(resetEpochKey(identity), Number(epoch) || 0)
+  } catch {}
+}
+
+module.exports = { clearMiniProgramCaches, handledResetEpoch, rememberResetEpoch }

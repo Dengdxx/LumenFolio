@@ -65,6 +65,7 @@ test("连接后读到恢复出厂完成状态时也会清空旧缓存", () => {
 
   session.recordStatus({
     display_result: "factory-reset-ok",
+    factory_reset_epoch: 1,
     current_frame: "old.bin",
     mounted: true,
     gallery_version: 1,
@@ -76,4 +77,34 @@ test("连接后读到恢复出厂完成状态时也会清空旧缓存", () => {
   assert.equal(storage.lastFrame, undefined)
   assert.equal(storage["lf-gallery-v1:aa:bb:cc:dd:ee:00"], undefined)
   assert.equal(storage["lf-current-v1:aa:bb:cc:dd:ee:00"], undefined)
+})
+
+test("同一恢复出厂次数重连或重新编译不会重复清空缓存", () => {
+  const storage = {
+    "lumenfolio-reset-epoch-aa:bb:cc:dd:ee:00": 1,
+    "lf-gallery-v1:aa:bb:cc:dd:ee:00": { pictures: [{ id: "new.bin" }] },
+  }
+  installWx(storage, [])
+  const link = {
+    kind: "bluetooth",
+    deviceId: "AA:BB:CC:DD:EE:02",
+    connected: true,
+    onStatusHint: null,
+    onConnectionChange: null,
+  }
+  const session = new FrameSession(link)
+  session.identity = "aa:bb:cc:dd:ee:00"
+
+  session.recordStatus({
+    display_result: "factory-reset-ok",
+    factory_reset_epoch: 1,
+    current_frame: "new.bin",
+    mounted: true,
+    gallery_version: 1,
+    card_id: 1,
+    usb_revision: 1,
+  })
+
+  assert.deepEqual(storage["lf-gallery-v1:aa:bb:cc:dd:ee:00"], { pictures: [{ id: "new.bin" }] })
+  assert.equal(storage["lumenfolio-reset-epoch-aa:bb:cc:dd:ee:00"], 1)
 })

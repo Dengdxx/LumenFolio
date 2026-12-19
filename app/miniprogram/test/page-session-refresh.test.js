@@ -115,9 +115,37 @@ async function testComposePageFollowsSessionChanges() {
   assert.equal(page.data.sdMounted, false)
 }
 
+async function testGalleryPageFollowsSessionChanges() {
+  installRuntime()
+  const session = makeSession()
+  session.identity = "aa:bb:cc:dd:ee:00"
+  session.lastStatus = {
+    mounted: true, gallery_version: 1, card_id: 1, usb_revision: 1,
+  }
+  session.lanSession = null
+  session.prewarmWifi = async () => ({})
+  session.pictures = async () => ({ pictures: [], next: "" })
+  session.storage = async () => ({ sd: "0 / 32 GB", sdMounted: true })
+  const workspace = { session: null }
+  const page = loadPage("../miniprogram/pages/gallery/index.js", workspace, session)
+
+  page.onShow()
+  assert.equal(page.data.connected, false)
+
+  workspace.session = session
+  page.onFrameStatus(session, session.lastStatus, false)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(page.data.connected, true)
+
+  workspace.session = null
+  page.onFrameStatus(null, null, false)
+  assert.equal(page.data.connected, false)
+}
+
 async function main() {
   await testFirmwarePageFollowsSessionChanges()
   await testComposePageFollowsSessionChanges()
+  await testGalleryPageFollowsSessionChanges()
   console.log("page session refresh ok")
 }
 

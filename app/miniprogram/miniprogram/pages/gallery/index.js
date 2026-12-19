@@ -35,25 +35,34 @@ Page({
 
   onShow() {
     this.pageHidden = false
-    live.observe(this, workspace)
-    this.previewRequest = (this.previewRequest || 0) + 1
-    this.resetDragState()
-    if (!this.unsubscribe) {
-      this.unsubscribe = workspace.subscribe((session) => {
-        if (this.pageHidden) return
-        if (session !== this.cachedSession) this.showSession(session)
-
-      })
+    this.inShow = true
+    try {
+      live.observe(this, workspace)
+      this.previewRequest = (this.previewRequest || 0) + 1
+      this.resetDragState()
+      if (!this.unsubscribe) {
+        this.unsubscribe = workspace.subscribe((session) => {
+          if (this.pageHidden) return
+          if (session !== this.cachedSession) this.showSession(session)
+        })
+      }
+      const session = workspace.current()
+      const previousSession = this.cachedSession
+      const checkGeneration = Boolean(session && previousSession === session &&
+        typeof session.checkStorageGeneration === "function")
+      this.showSession(session, checkGeneration)
+      if (checkGeneration) this.checkStorageGeneration(session)
+    } finally {
+      this.inShow = false
     }
-    const session = workspace.current()
-    const previousSession = this.cachedSession
-    const checkGeneration = Boolean(session && previousSession === session &&
-      typeof session.checkStorageGeneration === "function")
-    this.showSession(session, checkGeneration)
-    if (checkGeneration) this.checkStorageGeneration(session)
   },
 
   onFrameStatus(session, status, wasLocked) {
+    // 连接可能在别的页面完成；图库可见时直接跟随当前会话，不能等退出重进。
+    if (session !== this.cachedSession) {
+      this.showSession(session, Boolean(this.inShow))
+      return
+    }
     if (!status || !session) return
     // 上传结束时图库可能已经打开，避免把旧索引写回并覆盖取景页的预览。
     const uploadKey = session.readState?.uploadKey
@@ -358,6 +367,7 @@ Page({
     clearTimeout(this.refreshTimer)
     if (this.cachedSession) this.cachedSession.focusFrame = ""
     this.pageHidden = true
+    this.inShow = false
     this.storageRefreshPending = false
     this.cancelPrefetch()
     this.previewRequest += 1
