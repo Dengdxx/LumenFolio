@@ -102,6 +102,10 @@
   line-height: 80rpx;
 }
 
+.fill-btn {
+  grid-column: 1 / -1;
+}
+
 .ink-strip {
   display: flex;
   flex-wrap: wrap;

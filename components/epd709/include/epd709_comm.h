@@ -17,8 +17,8 @@ extern "C" {
 #define GPIO_LOW    0
 #define GPIO_HIGH   1
 
-/** @brief 单次 SPI DMA 的上限，也是 epdChunkBuffer() 的长度。 */
-#define EPD_SPI_CHUNK_SIZE  32768
+/** @brief 单次 SPI DMA 的上限，也是 epdChunkBuffer() 的长度。控制为 8 KiB 以避免与 Wi-Fi/BLE 共存时内部 DMA 碎片化分配失败。 */
+#define EPD_SPI_CHUNK_SIZE  8192
 
 /**
  * @brief 初始化 SPI2，并分配分块缓冲。

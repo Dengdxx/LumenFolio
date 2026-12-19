@@ -1,4 +1,5 @@
 #include "epd_fb.h"
+#include "epd_fb_rotate.h"
 
 #include <string.h>
 
@@ -107,17 +108,12 @@ void epd_fb_clear(uint8_t color)
 
 void epd_fb_draw_rows(const uint8_t *src)
 {
-    if (!epd_fb_ready()) {
+    if (!epd_fb_ready() || src == nullptr) {
         return;
     }
-    constexpr size_t row_bytes = EPD_FB_WIDTH / 2;
-    // 每行 600 字节：前 300 给左半幅 IC0，后 300 给右半幅 IC1，两平面相隔 EPD_FB_PLANE_BYTES。
-    for (int row = 0; row < EPD_FB_HEIGHT; ++row) {
-        memcpy(s_back + static_cast<size_t>(row) * kLineBytes, src, kLineBytes);
-        memcpy(s_back + EPD_FB_PLANE_BYTES + static_cast<size_t>(row) * kLineBytes,
-               src + kLineBytes, kLineBytes);
-        src += row_bytes;
-    }
+    // 面板实际安装方向与图像源相差 180°。只在最终输出缓冲旋转，原图、缩略图和
+    // 内嵌资产仍保持原始方向，上传和取景预览不需要跟着改坐标。
+    epd_fb_rotate_180(src, s_back, EPD_FB_WIDTH, EPD_FB_HEIGHT);
 }
 
 void epd_fb_put_pixel(int x, int y, uint8_t color)
@@ -126,9 +122,12 @@ void epd_fb_put_pixel(int x, int y, uint8_t color)
         return;
     }
 
-    const int ic = (x < EPD_FB_IC_WIDTH) ? 0 : 1;
-    const int lx = x - ic * EPD_FB_IC_WIDTH;
-    uint8_t *p = s_back + kPlaneOffset[ic] + static_cast<size_t>(y) * kLineBytes + lx / 2;
+    // 对外仍按正常观看方向提供逻辑坐标，写入最终缓冲时统一转 180°。
+    const int rx = EPD_FB_WIDTH - 1 - x;
+    const int ry = EPD_FB_HEIGHT - 1 - y;
+    const int ic = (rx < EPD_FB_IC_WIDTH) ? 0 : 1;
+    const int lx = rx - ic * EPD_FB_IC_WIDTH;
+    uint8_t *p = s_back + kPlaneOffset[ic] + static_cast<size_t>(ry) * kLineBytes + lx / 2;
 
     const uint8_t nibble = color & 0x0F;
     if ((lx & 1) == 0) {

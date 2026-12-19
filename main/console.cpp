@@ -1,4 +1,7 @@
 #include "console.h"
+#ifdef LUMEN_BLE_POWER_TEST
+#include "ble_power_test.h"
+#endif
 
 #include <cctype>
 #include <cstdio>
@@ -13,7 +16,6 @@ constexpr const char *kHelp =
     "  n / next      下一张\n"
     "  p / prev      上一张\n"
     "  r / refresh   重刷当前这张\n"
-    "  f / factory   显示出厂画面\n"
     "  s / sleep     立即进入深度睡眠\n"
     "  awake / hold  本次开机不再自动睡眠\n"
     "  status        运行状态与睡眠诊断\n"
@@ -95,14 +97,18 @@ void console_execute(const char *line, char *buf, size_t size)
         reply(buf, size, kHelp);
     } else if (same(cmd, "status")) {
         app_describe(buf, size);
+#ifdef LUMEN_BLE_POWER_TEST
+    } else if (same(cmd, "powerstats")) {
+        ble_power_live_report(buf, size);
+    } else if (same(cmd, "bleresult")) {
+        ble_power_test_report(buf, size);
+#endif
     } else if (same(cmd, "next") || same(cmd, "n")) {
         post(display_cmd::next, "next", buf, size);
     } else if (same(cmd, "prev") || same(cmd, "p")) {
         post(display_cmd::prev, "prev", buf, size);
     } else if (same(cmd, "refresh") || same(cmd, "r")) {
         post(display_cmd::refresh, "refresh", buf, size);
-    } else if (same(cmd, "factory") || same(cmd, "f")) {
-        post(display_cmd::factory, "factory", buf, size);
     } else if (same(cmd, "sleep") || same(cmd, "s")) {
         app_request_sleep();
         reply(buf, size, "sleep queued\n");

@@ -56,6 +56,15 @@ Android 通过 [`mobilepanel` Go 绑定](../app/android/mobilepanel)复用 Windo
 
 ## 回归测试
 
+固件 CI 将同次构建的 cJSON 源码交给 Windows 回归任务，依次运行小程序、帧格式和存储主机测试。固件发布依赖该任务通过。应用专用标签沿用原应用构建流程。
+
+本地先完成 ESP-IDF 依赖准备，确保 MinGW-w64 的 gcc 和 g++ 可用，Python 安装 Pillow。仓库根目录运行以下命令。
+
+```powershell
+node --test app/miniprogram/test/*.test.js
+./tools/run_storage_host_tests.ps1
+```
+
 在 Windows 上安装 Go 1.27 和 Node.js 22，从仓库根目录运行。Windows 端的离屏绘制测试需要可用的 GPU 后端，否则会跳过相应用例。
 
 ```bash

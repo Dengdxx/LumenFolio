@@ -24,6 +24,9 @@ extern "C" {
  *
  * 缓冲在 PSRAM 上，而 SPI DMA 不能直接读 PSRAM：刷屏时经 32 KB 内部 RAM 分块搬运。
  * 所有函数都不线程安全，只在同一个任务里用。
+ *
+ * 面板以旋转 180° 的方向安装：epd_fb_draw_rows() 与 epd_fb_put_pixel() 接收正常观看方向，
+ * 写入 back 时统一旋转；SD 卡里的整帧、缩略图和内嵌资源保持原方向。
  */
 
 /** @brief 整帧 1200×1600，按两颗 IC 各 600 列切开。 */
@@ -59,12 +62,12 @@ void epd_fb_clear(uint8_t color);
 /**
  * @brief 把一帧行优先的 4bpp 数据画进 back。
  * @param src 每行 EPD_FB_WIDTH/2 字节，共 EPD_FB_HEIGHT 行，偶数 x 在高半字节。
- * @note 每行前 300 字节进左半幅，后 300 字节进右半幅。未就绪时直接返回。
+ * @note 输入按正常观看方向；写入时旋转 180° 后分成两颗 IC 的平面。未就绪时直接返回。
  */
 void epd_fb_draw_rows(const uint8_t *src);
 
 /**
- * @brief 写一个像素。x 0..599 属左 IC，600..1199 属右 IC。
+ * @brief 按正常观看方向写一个像素，写入时映射到旋转 180° 后的最终面板位置。
  * @note 越界忽略。半字节顺序见文件头。
  */
 void epd_fb_put_pixel(int x, int y, uint8_t color);

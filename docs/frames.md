@@ -10,9 +10,21 @@
 
 EPD1 从偏移 12 起直接存 960000 字节像素，总长 960012。EPD2 从偏移 16 起存标准 zlib 流，包含 zlib 头和 Adler32；解压结果恰好是 960000 字节像素，不含 EPD1 帧头。编码器只有在 EPD2 的整个文件比 EPD1 更小时才选压缩，否则原样回退 EPD1。[Go 编解码器](../app/pc/panel/frame.go)和 [Python 产帧工具](../tools/make_frame.py)使用同一布局。微信小程序[上传](../app/miniprogram/README.md#取景与传图)生成 EPD1。文件扩展名为 `.bin`。
 
-固件的 [`epd_frame` 组件](../components/epd_frame)供 Flash 资产和 TF 卡共用：验证尺寸、输入边界、完整流结束、无尾随压缩数据、Adler32 和固定输出长度后才送屏。显示任务解码时复用已有两块 PSRAM 缓冲，只在堆上额外分配 miniz 状态，不再申请整帧，也不把解压状态放在任务栈上。Flash 的开机槽与上传槽仍各为 1 MiB；文件缩小不自动增加槽数，上传仍擦除整个槽。资产帧的完整读取与擦除、写入互斥，避免下一次上传覆盖正在读取的上一帧。
+固件通过 [`epd_frame`](../components/epd_frame) 解码 SD 卡上的 EPD1 和 EPD2 帧，校验尺寸和解压长度。
 
 新固件可直接读取已有 EPD1；旧固件不能读取 EPD2，必须先升级固件，再上传新帧或烧录压缩开机图。应用 OTA 不改写已有资产，设备上的旧图不会被自动转换。
+
+## 内嵌恢复出厂画面
+
+[`main/factory_reset_frame.bin`](../main/factory_reset_frame.bin) 是恢复出厂收尾后单次显示的 1200×1600 EPD2 画面：以 [`main/boot_frame.bin`](../main/boot_frame.bin) 的中性静物样片为底，在底部叠加白底 LumenFolio 图标与字标。它由 [`main/CMakeLists.txt`](../main/CMakeLists.txt) 通过 `EMBED_FILES` 编入应用镜像，不读取 SD 卡、旧 artifacts 分区或 `weather.bin`；低电关机提示 [`main/shutdown_frame.bin`](../main/shutdown_frame.bin) 不参与合成。
+
+修改品牌素材后从仓库根目录重新生成：
+
+```powershell
+D:\miniconda\python.exe tools\make_factory_reset_frame.py
+```
+
+生成器使用 Pillow 与 NumPy，并输出不入库的 `.cache/factory_reset_preview.png` 供人工检查。[`tools/test_frame_format.py`](../tools/test_frame_format.py) 校验 EPD2 布局、六色码，以及品牌牌区域之外与样片逐字节一致。
 
 ## 易错点（务必遵守）
 

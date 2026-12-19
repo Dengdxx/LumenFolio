@@ -26,6 +26,7 @@ function identityFromBluetooth(address) {
 
 function formatBytes(value) {
   const bytes = Number(value) || 0
+  if (bytes >= 1000000000) return `${(bytes / 1000000000).toFixed(1)} GB`
   if (bytes < 1000) return `${bytes} B`
   if (bytes < 1000 * 1000) return `${(bytes / 1000).toFixed(bytes < 10000 ? 1 : 0)} KB`
   return `${(bytes / 1000000).toFixed(bytes < 10000000 ? 1 : 0)} MB`
@@ -36,21 +37,39 @@ function formatUsage(usage) {
   const total = Number(usage && usage.total_bytes) || 0
   if (!total) return "容量不可用"
   const used = Number(usage.used_bytes) || 0
-  const percent = (100 * used / total).toFixed(1)
-  return `${formatBytes(used)}/${formatBytes(total)}（${percent}%）`
+  return `已用 ${formatBytes(used)} / ${formatBytes(total)}`
 }
 
 const CHARGING = { charging: "充电中", full: "已充满", idle: "未充电", unknown: "充电状态未知" }
 
-/** 把 /ota/status 里的运行状态收成一行。缺字段的旧固件返回空串。 */
-function formatStatus(status) {
+/** 顶部状态条只放电量与充电状态，温湿度单独一行。 */
+function formatBattery(status, compact = false) {
   if (!status) return ""
+  if (compact) {
+    const level = status.battery_percent != null ? status.battery_percent + "%" :
+      status.battery_mv != null ? status.battery_mv + " mV" : ""
+    const charging = status.charge === "charging" ? "⚡" : status.charge === "full" ? "已满" : ""
+    return [level, charging].filter(Boolean).join(" ")
+  }
   const parts = []
   if (status.battery_percent != null) parts.push(`电量 ${status.battery_percent}%`)
   else if (status.battery_mv != null) parts.push(`电池 ${status.battery_mv} mV`)
   if (CHARGING[status.charge]) parts.push(CHARGING[status.charge])
-  if (status.temperature_c != null) parts.push(`${Number(status.temperature_c).toFixed(1)} °C`)
-  if (status.humidity_pct != null) parts.push(`${Number(status.humidity_pct).toFixed(0)}%`)
+  return parts.join(" · ")
+}
+
+function formatEnvironment(status) {
+  if (!status) return ""
+  const parts = []
+  if (status.temperature_c != null) parts.push(`${Number(status.temperature_c).toFixed(1)}°C`)
+  if (status.humidity_pct != null) parts.push(`湿度 ${Number(status.humidity_pct).toFixed(0)}%`)
+  return parts.join(" · ")
+}
+
+/** 把 /ota/status 里的运行状态收成一行。缺字段的旧固件返回空串。 */
+function formatStatus(status) {
+  if (!status) return ""
+  const parts = [formatBattery(status), formatEnvironment(status)].filter(Boolean)
   return parts.join(" · ")
 }
 
@@ -73,7 +92,9 @@ function inspectFirmware(buffer) {
   if (project !== "LumenFolio" || !version || /[\u0000-\u001f\u007f]/.test(version)) {
     throw new Error("镜像必须属于 LumenFolio，且包含可显示的版本")
   }
-  return { version, project, bytes: buffer.byteLength }
+  // ESP-IDF app 描述中的 app_elf_sha256，和固件、桌面客户端使用相同的构建标识。
+  const imageId = Array.from(bytes.subarray(176, 208), byte => byte.toString(16).padStart(2, "0")).join("")
+  return { version, project, imageId, bytes: buffer.byteLength }
 }
 
 /** SD 文件名按固件的字节上限截断，不能按字符数截。 */
@@ -88,6 +109,53 @@ function frameFileName(name, now = Date.now()) {
   }
   cleaned = cleaned.trim() || "photo"
   return `${cleaned}${suffix}`
+}
+
+/** 按现存 SD 文件编号递增生成下一个 "Film x.bin" 文件名（跳过已占用的序号）。 */
+function nextFilmName(ids = []) {
+  let max = 0
+  for (const id of ids) {
+    const match = /^Film (\d+)\.bin$/i.exec(String(id || "").trim())
+    if (match) {
+      const n = Number(match[1])
+      if (Number.isInteger(n) && n > max) max = n
+    }
+  }
+  return `Film ${max + 1}.bin`
+}
+
+/** 把用户输入的名称主体整理成合法 SD 根目录 .bin 文件名。 */
+function normalizeFrameName(value) {
+  let source = String(value || "").trim()
+  if (!source) return ""
+  if (!/\.bin$/i.test(source)) source += ".bin"
+  const base = source.slice(0, source.length - 4)
+  if (!base || /[\\/:*?"<>|]/.test(base) || /[\u0000-\u001f\u007f]/.test(base)) return ""
+  if (Array.from(source).some((char) => {
+    const code = char.codePointAt(0)
+    return code >= 0xd800 && code <= 0xdfff
+  })) return ""
+  if (/^[. ]|[. ]$/.test(base)) return ""
+  if (/^(?:lumenfolio-upload\.tmp|\.+)$/i.test(base)) return ""
+  if (/^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|com[1-9]|lpt[1-9])(?:\.|$)/i.test(base)) return ""
+  if (utf8Length(source) > 95) return ""
+  return source
+}
+
+/** 相框端动态组件与天气画面禁止作为重命名源或目标；LF- 前缀整体保留给组件。 */
+function isProtectedFrameName(value) {
+  const source = String(value || "")
+  return source.toLowerCase() === "weather.bin" || /^LF-/i.test(source)
+}
+
+/** 返回照片名称的用户可读错误；空名称表示沿用自动命名。 */
+function frameNameError(value) {
+  const source = String(value || "").trim()
+  if (!source) return ""
+  const name = normalizeFrameName(source)
+  if (!name) return "请缩短名称，并去掉特殊字符"
+  if (isProtectedFrameName(name)) return "这个名称已保留给相框组件"
+  return ""
 }
 
 function utf8Length(value) {
@@ -106,7 +174,13 @@ module.exports = {
   identityFromBluetooth,
   formatBytes,
   formatUsage,
+  formatBattery,
+  formatEnvironment,
   formatStatus,
   inspectFirmware,
   frameFileName,
+  nextFilmName,
+  normalizeFrameName,
+  isProtectedFrameName,
+  frameNameError,
 }

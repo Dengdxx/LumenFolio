@@ -302,7 +302,6 @@ func (u *ui) setSession(session *frameclient.Frame) {
 	u.session = session
 	p := &u.upload
 	p.stopProbe()
-	p.preferFlash = false
 	p.sdAvailable = false
 	p.probeFailed = false
 }

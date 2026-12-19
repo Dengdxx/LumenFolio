@@ -1,0 +1,114 @@
+:host {
+  display: block;
+  width: 100%;
+}
+
+.status-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 16rpx;
+  width: 100%;
+  padding: 4rpx 0 8rpx;
+}
+
+.status-brand {
+  flex: none;
+  display: flex;
+  align-items: center;
+  width: 320rpx;
+  height: 52rpx;
+}
+
+.status-copy {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  transition: opacity 0.15s ease;
+}
+
+.status-tapped {
+  opacity: 0.68;
+}
+
+.status-line {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8rpx;
+  min-width: 0;
+  min-height: 52rpx;
+  flex-wrap: wrap;
+  font-size: 26rpx;
+  font-weight: 800;
+  line-height: 1.25;
+}
+
+.status-connection {
+  color: #161616;
+}
+
+.status-dot {
+  flex: none;
+  width: 16rpx;
+  height: 16rpx;
+  border: 3rpx solid #161616;
+  border-radius: 50%;
+  background: #B9B4A8;
+}
+
+.status-dot.online {
+  background: #64D49A;
+}
+
+.status-dot.error {
+  background: #F08A8A;
+}
+
+.status-dot.refreshing {
+  animation: statusPulse 0.75s ease-in-out infinite;
+}
+
+.status-battery {
+  color: #514E48;
+  font-weight: 700;
+}
+
+.status-environment {
+  margin-top: 4rpx;
+  color: #6B675E;
+  font-size: 25rpx;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes statusPulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.22);
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  .status-connection {
+    color: #F4EEE2;
+  }
+
+  .status-dot {
+    border-color: #F4EEE2;
+  }
+
+  .status-battery {
+    color: #D8D1C4;
+  }
+
+  .status-environment {
+    color: #C7C0B3;
+  }
+}

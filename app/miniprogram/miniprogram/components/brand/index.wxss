@@ -39,6 +39,49 @@
   height: 46rpx;
 }
 
+.icon .icon-frame {
+  width: 64rpx;
+  height: 64rpx;
+  border-radius: 18rpx;
+}
+
+.icon .icon {
+  width: 46rpx;
+  height: 46rpx;
+}
+
+.icon .word {
+  display: none;
+}
+
+.word .icon-frame {
+  display: none;
+}
+
+.word .word {
+  width: 214rpx;
+  height: 40rpx;
+}
+
+.status .icon-frame {
+  width: 52rpx;
+  height: 52rpx;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.status .icon {
+  width: 54rpx;
+  height: 54rpx;
+}
+
+.status .word {
+  width: 248rpx;
+  height: 46rpx;
+}
+
 .hero {
   gap: 24rpx;
 }

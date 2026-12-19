@@ -21,10 +21,14 @@
 
 /** httpd 句柄；启动失败或路由注册失败时置 NULL。 */
 static httpd_handle_t server;
-// httpd 同步 handler 串行使用此缓冲，不将整包放入 RAM 或 HTTP 任务栈。
+// httpd 同步 handler 串行使用此缓冲，保留为 4 KiB 节省内部 SRAM。
 static unsigned char uploadBuffer[4096];
 /** 运行状态附加字段提供者，未注册时为 NULL。启动阶段单线程写入，之后只读。 */
 static otaStatusExtra_t statusExtraProvider;
+/** OTA 大包传输灯语回调，未注册时为 NULL。 */
+static otaTransferLight_t transferLight;
+/** 存储维护互斥检查，未注册时为 NULL。 */
+static bool (*maintenanceCheck)(void);
 
 /**
  * @brief 返回 OTA 阶段名，用于 JSON 状态输出。
@@ -142,6 +146,8 @@ static esp_err_t upload(httpd_req_t *request)
     if (httpd_req_get_hdr_value_str(request, "Content-Type", type, sizeof(type)) != ESP_OK ||
         strcmp(type, "application/octet-stream") != 0)
         return failRequest(request, "415 Unsupported Media Type", "Send a raw application .bin.");
+    if (maintenanceCheck != NULL && maintenanceCheck())
+        return failRequest(request, "409 Conflict", "Storage maintenance is in progress.");
     esp_err_t error = otaUpdateBegin(request->content_len);
     if (error == ESP_ERR_INVALID_SIZE)
         return failRequest(request, "413 Content Too Large", "Image does not fit the OTA slot.");
@@ -168,6 +174,7 @@ static esp_err_t upload(httpd_req_t *request)
 #endif
     }
     const int64_t deadline = esp_timer_get_time() + (loopback ? 900LL : 120LL) * 1000000;
+    if (transferLight != NULL) transferLight(true, loopback);
     while (remaining) {
         if (esp_timer_get_time() >= deadline) { error = ESP_ERR_TIMEOUT; break; }
         const size_t count = remaining < sizeof(uploadBuffer) ? remaining : sizeof(uploadBuffer);
@@ -183,11 +190,13 @@ static esp_err_t upload(httpd_req_t *request)
     if (error == ESP_OK) error = otaUpdateFinish();
     if (error != ESP_OK) {
         otaUpdateAbort(error);
+        if (transferLight != NULL) transferLight(false, loopback);
         char message[96];
         snprintf(message, sizeof(message), "OTA failed: %s. Check /ota/status before retrying.", esp_err_to_name(error));
         return failRequest(request, error == ESP_ERR_TIMEOUT ? "408 Request Timeout" : "422 Unprocessable Content",
                            message);
     }
+    if (transferLight != NULL) transferLight(false, loopback);
     httpd_resp_set_status(request, "202 Accepted");
     httpd_resp_set_hdr(request, "Connection", "close");
     // 一秒后后台重启，即使这份最终答复丢失，OTA 客户端也可重连读取实际状态。
@@ -208,6 +217,8 @@ static esp_err_t confirm(httpd_req_t *request)
     char partition[17], version[33], imageId[65];
     if (request->content_len || httpd_req_get_hdr_value_len(request, "Transfer-Encoding"))
         return failRequest(request, "400 Bad Request", "Confirmation has no request body.");
+    if (maintenanceCheck != NULL && maintenanceCheck())
+        return failRequest(request, "409 Conflict", "Storage maintenance is in progress.");
     if (httpd_req_get_hdr_value_str(request, "X-OTA-Partition", partition, sizeof(partition)) != ESP_OK ||
         httpd_req_get_hdr_value_str(request, "X-OTA-Version", version, sizeof(version)) != ESP_OK ||
         httpd_req_get_hdr_value_str(request, "X-OTA-Image", imageId, sizeof(imageId)) != ESP_OK)
@@ -241,16 +252,31 @@ esp_err_t otaServiceInit(void)
         ESP_OK : ESP_ERR_NO_MEM;
 }
 
+static esp_err_t configureSocket(httpd_handle_t hd, int sockfd)
+{
+    (void)hd;
+    const int nodelay = 1;
+    setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+    const int buf = 65535;
+    setsockopt(sockfd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof(buf));
+    setsockopt(sockfd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf));
+    return ESP_OK;
+}
+
 esp_err_t otaServiceStart(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = OTA_HTTP_PORT;
     config.core_id = OTA_TASK_CORE;
-    config.task_priority = 2;
-    config.stack_size = 6144;
-    config.max_open_sockets = 3;
-    // OTA 自己用掉 3 条路由，再留 10 条给设备控制类接口（屏幕刷新、翻页、深睡等）。
-    config.max_uri_handlers = 13;
+    config.task_priority = 5;
+    config.stack_size = 16384;  // JSON rename requests and SD transaction journal
+    // 两个预览请求、状态查询、控制命令及 BLE 回环各占一个连接，避免 LRU 提前回收。
+    config.max_open_sockets = 5;
+    config.send_wait_timeout = 8;
+    config.recv_wait_timeout = 10;
+    config.open_fn = configureSocket;
+    // OTA 3 条、画面浏览 12 条、控制台 1 条、Wi-Fi 配置 2 条、轮播/天气 4 条、恢复出厂 1 条，再留余量。
+    config.max_uri_handlers = 28;
     /* 空闲连接可由新连接回收，避免 OTA 客户端断线后端口被长期占用。 */
     config.lru_purge_enable = true;
     esp_err_t error = httpd_start(&server, &config);
@@ -270,6 +296,12 @@ esp_err_t otaServiceStart(void)
 void otaServiceReady(void) { otaUpdateSetReady(); }
 bool otaServicePendingVerification(void) { return otaUpdatePendingVerification(); }
 void otaServiceSetStatusExtra(otaStatusExtra_t extra) { statusExtraProvider = extra; }
+void otaServiceSetTransferLight(otaTransferLight_t light) { transferLight = light; }
+void otaServiceSetMaintenanceCheck(bool (*check)(void))
+{
+    maintenanceCheck = check;
+    otaUpdateSetBlockedCheck(check);
+}
 esp_err_t otaServiceRegisterHandler(const httpd_uri_t *uri)
 {
     if (server == NULL || uri == NULL) {

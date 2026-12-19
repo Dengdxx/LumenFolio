@@ -20,10 +20,11 @@
 typedef enum {
     LED_EV_ANOMALY = 0,     // 红色快闪十次
     LED_EV_BATTERY,         // 电量颜色常亮一次
-    LED_EV_BLE_CONNECTED,   // 蓝色慢闪一次
-    LED_EV_WIFI_CONNECTED,  // 青色慢闪一次
+    LED_EV_BLE_CONNECTED,   // 白色慢闪一次
+    LED_EV_WIFI_CONNECTED,  // 白色慢闪一次
     LED_EV_DONE,            // 绿色慢闪一次（刷屏完成 / 传输完成 / TF 挂载成功）
     LED_EV_NO_IMAGE,        // 黄色短闪一次
+    LED_EV_TIMEOUT,         // 红色亮一次（联网或天气超时后降级显示旧数据）
 } led_event_t;
 
 /**
@@ -37,6 +38,8 @@ typedef enum {
     LED_STATE_BLE_XFER,       // 蓝色快闪
     LED_STATE_WIFI_XFER,      // 青色快闪
     LED_STATE_EPD_BUSY,       // 黄色慢闪
+    LED_STATE_USB_DISK,       // 紫色常亮
+    LED_STATE_USB_XFER,       // 紫色快闪
     LED_STATE_COUNT,
 } led_state_t;
 

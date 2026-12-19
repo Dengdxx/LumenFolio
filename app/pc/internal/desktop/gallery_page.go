@@ -26,7 +26,6 @@ var errNoSession = errors.New("还没有连接相框")
 type galleryBrowser struct {
 	openButton        widget.Clickable
 	closeButton       widget.Clickable
-	flashButton       widget.Clickable
 	sdButton          widget.Clickable
 	refreshInfoButton widget.Clickable
 	refreshListButton widget.Clickable
@@ -97,7 +96,7 @@ func (u *ui) openGallery() {
 		return
 	}
 	u.gallery.open = true
-	u.loadGallery(gallery.Flash)
+	u.loadGallery(gallery.SD)
 	u.loadGalleryInfo()
 	u.window.Invalidate()
 }
@@ -429,10 +428,10 @@ func (u *ui) galleryHeader(gtx layout.Context) layout.Dimensions {
 		title += " · " + label
 	}
 	subtitle := u.title(title)
-	flashUsage, sdUsage := g.storage.Flash.String(), g.storage.SD.String()
+	sdUsage := g.storage.SD.String()
 	status := g.deviceStatus
 	if g.infoRequest != nil {
-		flashUsage, sdUsage = "正在读取容量…", "正在读取容量…"
+		sdUsage = "正在读取容量…"
 		status = "正在读取设备状态…"
 	} else if status == "" {
 		status = "设备状态不可用"
@@ -449,8 +448,6 @@ func (u *ui) galleryHeader(gtx layout.Context) layout.Dimensions {
 					layout.Rigid(u.section(status)),
 				)
 			}),
-			layout.Rigid(u.gallerySourceButton("Flash artifacts", flashUsage, &g.flashButton, gallery.Flash, iconFlash)),
-			layout.Rigid(gap(8)),
 			layout.Rigid(u.gallerySourceButton("SD 卡", sdUsage, &g.sdButton, gallery.SD, iconSD)),
 			layout.Rigid(gap(12)),
 			layout.Rigid(u.tabButtonIcon("刷新状态", &g.refreshInfoButton, false, u.loadGalleryInfo, iconRefresh)),
@@ -655,9 +652,6 @@ func (u *ui) galleryDeleteConfirmation(gtx layout.Context) layout.Dimensions {
 	g := &u.gallery
 	name := g.pictures[g.pictureIndex[g.selected]].Name
 	source := "SD 卡"
-	if g.source == gallery.Flash {
-		source = "Flash artifacts · 上传槽"
-	}
 	message := material.Body2(u.theme, "确认永久删除此图片？\n名称 · "+name+"\n来源 · "+source)
 	message.Color = u.colors.error
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,

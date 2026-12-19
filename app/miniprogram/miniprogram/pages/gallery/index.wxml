@@ -1,118 +1,191 @@
 <view class="page stack">
-  <view class="top-bar">
-    <brand-mark size="bar" />
-    <button class="pill-action yellow" wx:if="{{connected}}" bindtap="refresh" disabled="{{busy}}">刷新</button>
-    <button class="pill-action mint" wx:else bindtap="goConnect">连接相框</button>
-  </view>
+  <status-info />
+  <view class="notice-banner disk-notice" wx:if="{{diskBusy}}">{{liveActivity}}</view>
+  <view class="notice-banner" wx:elif="{{liveBusy}}">{{liveActivity}}</view>
 
   <view class="hero-header">
     <view class="grow">
       <view class="hero-title">相框图库</view>
-      <view class="hero-subtitle">{{status || '浏览与点选 Flash 及 SD 卡中的六色画面'}}</view>
+      <view class="hero-subtitle">浏览与点选 SD 卡中的六色画面</view>
     </view>
   </view>
 
-  <view class="panel-card empty-card" wx:if="{{!connected}}">
+  <view class="panel-card empty-card" wx:if="{{!connected && !snapshot}}">
     <view class="line-icon icon-sparkles"></view>
     <view class="heading">尚未连接相框</view>
-    <view class="muted">先通过 Wi-Fi 或蓝牙连接相框，即可查看 Flash、SD 卡容量与设备画面。</view>
+    <view class="muted">先通过 Wi-Fi 或蓝牙连接相框，即可查看 SD 卡容量与设备画面。</view>
     <button class="primary" bindtap="goConnect">前往连接相框</button>
   </view>
 
-  <block wx:if="{{connected}}">
-  <view class="bento-grid">
-    <view
-      class="bento-tile compact tone-mint {{source === 'artifacts' ? 'active-tile' : ''}}"
-      hover-class="tap-pressed"
-      hover-stay-time="110"
-      data-source="artifacts"
-      bindtap="switchSource"
-    >
-      <view class="bento-top">
-        <view class="line-icon icon-flash"></view>
-        <view class="bento-tag">{{source === 'artifacts' ? '当前' : '切换'}}</view>
-      </view>
-      <view class="bento-body">
-        <view class="bento-time">内置存储</view>
-        <view class="bento-name">Flash 空间</view>
-        <view class="bento-sub">{{flash || '读取中…'}}</view>
-      </view>
+  <block wx:if="{{connected || snapshot}}">
+  <view wx:if="{{snapshot && !diskBusy}}" class="notice-banner" bindtap="goConnect">{{connected ? '正在同步相框，暂时仅供浏览' : '上次同步 · ' + snapshotTime + ' · 点击连接'}}</view>
+  <view class="task-bar tone-yellow">
+    <view class="check-circle solid"><view class="line-icon sm icon-sd"></view></view>
+    <view class="task-content">
+      <view class="task-meta">SD 存储卡</view>
+      <view class="storage-usage">{{snapshot ? '本地预览' : (sd || '读取中…')}}</view>
     </view>
 
-    <view
-      class="bento-tile compact tone-yellow {{source === 'sd' ? 'active-tile' : ''}}"
-      hover-class="tap-pressed"
-      hover-stay-time="110"
-      data-source="sd"
-      bindtap="switchSource"
-    >
-      <view class="bento-top">
-        <view class="line-icon icon-sd"></view>
-        <view class="bento-tag">{{source === 'sd' ? '当前' : '切换'}}</view>
-      </view>
-      <view class="bento-body">
-        <view class="bento-time">外置存储</view>
-        <view class="bento-name">SD 存储卡</view>
-        <view class="bento-sub">{{sd || '读取中…'}}</view>
-      </view>
-    </view>
-  </view>
-
-  <view class="panel-card stack" wx:if="{{selected}}">
-    <view class="row-between">
-      <view class="heading">画面预览</view>
-      <view class="badge online">{{selected}}</view>
-    </view>
-    <image wx:if="{{preview}}" class="preview" src="{{preview}}" mode="aspectFit"></image>
-    <view class="action-grid">
-      <button class="primary" bindtap="display" disabled="{{busy}}">在相框上显示</button>
-      <button class="danger-btn" bindtap="remove" disabled="{{busy || selected === 'boot'}}">{{selected === 'boot' ? '受保护' : '删除'}}</button>
-    </view>
   </view>
 
   <view class="section-head">
-    <view class="section-title">{{source === 'sd' ? 'SD 卡画面清单' : 'Flash 槽位画面'}}</view>
-    <view class="section-meta">共 {{pictures.length}} 项</view>
+    <view class="section-title">SD 卡画面清单</view>
+    <view class="section-meta">{{orderBusy ? '正在保存顺序…' : ((next ? '已加载 ' : '共 ') + pictures.length + (snapshot ? ' 项' : ' 项 · 长按右侧排序'))}}</view>
+    <view class="icon-circle-btn" hover-class="tap-pressed" bindtap="reload" disabled="{{busy || orderBusy || diskBusy}}">
+      <view class="line-icon sm icon-refresh"></view>
+    </view>
+  </view>
+  <view class="lock-reason" wx:if="{{diskBusy || busy || orderBusy}}">
+    {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : orderBusy ? '正在保存顺序' : '正在处理，请稍候'}}
   </view>
 
   <view class="task-list">
     <view
-      class="task-bar {{index % 4 === 0 ? 'tone-mint' : (index % 4 === 1 ? 'tone-blue' : (index % 4 === 2 ? 'tone-yellow' : 'tone-coral'))}} {{selected === item.id ? 'selected-bar' : ''}}"
-      hover-class="tap-pressed"
-      hover-stay-time="110"
+      id="pic-{{index}}"
+      class="gallery-item {{draggingIndex === index ? 'dragging' : ''}}"
+      style="{{item.dragStyle || ''}}"
       wx:for="{{pictures}}"
       wx:key="id"
-      data-id="{{item.id}}"
-      bindtap="openPicture"
     >
-      <view class="check-circle {{selected === item.id ? 'solid' : ''}}">
-        <view class="line-icon sm {{selected === item.id ? 'icon-check' : 'icon-crop'}}"></view>
+      <view
+        class="task-bar {{index % 4 === 0 ? 'tone-mint' : (index % 4 === 1 ? 'tone-blue' : (index % 4 === 2 ? 'tone-yellow' : 'tone-coral'))}} {{selected === item.id ? 'selected-bar' : ''}}"
+        hover-class="tap-pressed"
+        hover-stay-time="110"
+        data-id="{{item.id}}"
+        bindtap="openPicture"
+      >
+        <view class="check-circle {{selected === item.id ? 'solid' : ''}}">
+          <view class="line-icon sm {{selected === item.id ? 'icon-check' : (item.isWeather || item.label ? 'icon-sparkles' : 'icon-crop')}}"></view>
+        </view>
+        <view class="task-content">
+          <view class="task-meta">{{connected && livePending === item.id ? '刷新中 · ' : (connected && liveCurrent === item.id ? '正在显示 · ' : (connected && liveNext === item.id ? '下一张 · ' : ''))}}#{{index + 1}} · {{item.isWeather ? '天气 · ' : (item.label ? item.label + ' · ' : '')}}{{item.rule ? (item.rule.enabled ? item.rule.label : '跳过轮播') : 'SD 卡照片'}}</view>
+          <view class="task-title">{{item.title || item.name}}</view>
+        </view>
+        <view
+          wx:if="{{!snapshot}}" class="drag-handle {{draggingIndex === index ? 'active' : (dragPressedIndex === index ? 'pressed' : '')}}"
+          data-index="{{index}}"
+          data-id="{{item.id}}"
+          catchtap="noop"
+          catchlongpress="startDrag"
+          catchtouchstart="onDragTouchStart"
+          catchtouchmove="onDragTouchMove"
+          catchtouchend="onDragTouchEnd"
+          catchtouchcancel="onDragTouchEnd"
+        >
+          <view class="drag-bars">
+            <view class="drag-bar"></view>
+            <view class="drag-bar"></view>
+            <view class="drag-bar"></view>
+          </view>
+        </view>
       </view>
-      <view class="task-content">
-        <view class="task-meta">{{source === 'sd' ? 'SD 根目录帧文件' : (item.id === 'boot' ? '出厂开机画面 · 受保护' : 'Flash 最近上传槽')}}</view>
-        <view class="task-title">{{item.name}}</view>
+
+      <view class="panel-card stack inline-preview" wx:if="{{selected === item.id}}">
+        <view class="preview-frame">
+          <image wx:if="{{preview}}" class="preview" data-path="{{preview}}" src="{{preview}}" mode="aspectFit" bindtap="enlarge" bindload="onPreviewLoad" binderror="onPreviewError"></image>
+          <view wx:elif="{{previewLoading}}" class="preview-placeholder">
+            <view class="preview-progress-shell">
+              <view class="preview-progress-track">
+                <view class="preview-progress-fill"></view>
+              </view>
+            </view>
+            <view class="preview-placeholder-text">正在加载高清预览…</view>
+          </view>
+          <view wx:elif="{{previewError}}" class="preview-placeholder">
+            <view class="line-icon icon-close"></view>
+            <view class="preview-placeholder-text">{{previewError}}</view>
+          </view>
+          <view wx:else class="preview-placeholder">
+            <view class="line-icon icon-crop"></view>
+            <view class="preview-placeholder-text">暂无预览画面</view>
+          </view>
+        </view>
+        <block wx:if="{{!snapshot && rule}}">
+          <view class="row-between">
+            <view class="heading">参与轮播</view>
+            <switch color="#249970" checked="{{rule.enabled}}" disabled="{{busy || diskBusy || liveBusy}}" bindchange="togglePhoto" />
+          </view>
+          <view class="lock-reason" wx:if="{{busy || diskBusy || liveBusy}}">
+            {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : liveBusy ? '相框正在刷新画面或更新天气，请稍候' : '正在处理，请稍候'}}
+          </view>
+          <view wx:if="{{rule.enabled}}" class="row-between {{busy || diskBusy || liveBusy ? 'is-disabled' : ''}}" bindtap="choosePhotoDuration">
+            <view class="muted">展示时长</view>
+            <view class="badge">{{rule.label}} ›</view>
+          </view>
+        </block>
+        <view wx:if="{{!snapshot && item.removable}}" class="row-between rename-row {{item.removable && !busy && !orderBusy && !renameBusy ? '' : 'rename-disabled'}}" bindtap="{{item.removable ? 'openRename' : ''}}">
+          <view class="muted">重命名</view>
+          <view class="badge">{{item.name || item.id}} ›</view>
+        </view>
+        <view class="lock-reason" wx:if="{{!snapshot && item.removable && (busy || orderBusy || renameBusy)}}">
+          {{orderBusy ? '正在保存顺序，请稍候' : renameBusy ? '正在保存名称，请稍候' : '正在处理，请稍候'}}
+        </view>
+        <view class="action-grid" wx:if="{{!snapshot}}">
+          <button class="primary" bindtap="display" disabled="{{busy || liveBusy || diskBusy}}">在相框上显示</button>
+          <button class="{{item.removable ? 'danger-btn' : 'quiet'}}" bindtap="{{item.removable ? 'remove' : 'goWidgets'}}" disabled="{{busy || diskBusy}}">{{item.removable ? '删除' : '去组件管理'}}</button>
+        </view>
+        <view class="lock-reason" wx:if="{{!snapshot && (busy || liveBusy || diskBusy)}}">
+          {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : liveBusy ? '相框正在刷新画面或更新天气，请稍候' : '正在处理，请稍候'}}
+        </view>
       </view>
-      <view class="task-pill">{{selected === item.id ? '当前选择' : '预览'}}</view>
     </view>
   </view>
 
-  <view class="panel-card empty-card" wx:if="{{!pictures.length && !busy}}">
+  <view class="panel-card empty-card" wx:if="{{!pictures.length && !busy && !error && sd}}">
     <view class="line-icon icon-crop"></view>
-    <view class="heading">这里还没有图片</view>
-    <view class="muted">可前往「取景」工作台制作并上传六色画面。</view>
+    <view class="heading">{{sdMounted ? '这里还没有图片' : '未检测到 SD 卡'}}</view>
+    <view class="muted">{{sdMounted ? '从手机相册选择照片，预览后发送到相框。' : '请检查相框的 SD 卡，然后刷新图库。'}}</view>
+    <button wx:if="{{sdMounted}}" class="primary" bindtap="goCompose">上传第一张照片</button>
   </view>
 
-  <button wx:if="{{next}}" class="task-bar tone-apricot" bindtap="more" disabled="{{busy}}">
+  <button wx:if="{{next}}" class="task-bar tone-apricot" bindtap="more" disabled="{{busy || diskBusy}}">
     <view class="check-circle solid">
       <view class="line-icon sm icon-refresh"></view>
     </view>
     <view class="task-content">
-      <view class="task-meta">分页游标读取</view>
+      <view class="task-meta">相框图库</view>
       <view class="task-title">继续加载更多画面</view>
     </view>
     <view class="task-pill">下一页</view>
   </button>
+  <view class="lock-reason" wx:if="{{next && (busy || diskBusy)}}">
+    {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : '正在处理，请稍候'}}
+  </view>
 
   <view class="error-banner" wx:if="{{error}}">{{error}}</view>
+
+  <view class="sheet-mask" wx:if="{{renameOpen}}" catchtap="closeRename" catchtouchmove="noop">
+    <view class="sheet-panel stack" catchtap="noop">
+      <view class="sheet-handle"></view>
+      <view class="row-between">
+        <view class="row">
+          <view class="heading">重命名画面</view>
+          <view class="badge">SD 卡</view>
+        </view>
+        <button class="icon-circle-btn" bindtap="closeRename" disabled="{{busy || orderBusy}}">
+          <view class="line-icon sm icon-close"></view>
+        </button>
+      </view>
+      <view class="muted">输入名称即可，保存时自动补全 .bin。相框会保留轮播顺序与单张规则。</view>
+      <input
+        class="field"
+        placeholder-class="field-placeholder"
+        value="{{renameValue}}"
+        placeholder="画面名称（自动补 .bin）"
+        focus="{{renameOpen}}"
+        confirm-type="done"
+        bindinput="editRename"
+        bindconfirm="confirmRename"
+        disabled="{{busy || orderBusy}}"
+      />
+      <view class="error-banner" wx:if="{{error}}">{{error}}</view>
+      <view class="lock-reason" wx:if="{{busy || orderBusy}}">正在保存名称，请稍候</view>
+      <button class="sheet-primary tone-mint" bindtap="confirmRename" disabled="{{busy || orderBusy || !canRename}}">
+        <view class="line-icon sm icon-check"></view>
+        <text>{{busy || orderBusy ? '正在保存…' : '保存名称'}}</text>
+      </button>
+      <button class="sheet-secondary" bindtap="cancelRename" disabled="{{busy || orderBusy}}">取消</button>
+    </view>
+  </view>
   </block>
 </view>

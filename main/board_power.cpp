@@ -14,6 +14,9 @@ namespace {
 
 constexpr const char *kTag = "power";
 
+// 实测板端焊盘 3.592–4.180 V 区间与 ADC1_CH0 分压还原值存在约 -108 mV 系统偏置，
+// 补偿后全段残差收敛到 -8～+14 mV，避免低电保护与 5% 关机阈值提前触发。
+constexpr int kAdcOffsetMv = 108;
 // 分压接通到稳定：220k+110k 源阻抗配 C58 10nF，时间常数约 3.3 ms，留三倍余量。
 constexpr uint32_t kSettleMs = 10;
 // 取中位数而不是平均值：Wi-Fi 突发时 ADC 偶有单点毛刺，平均值会被带偏。
@@ -70,6 +73,11 @@ int median_of(int *values, int count)
 }
 
 }  // namespace
+
+uint8_t board_power_percent(int millivolts)
+{
+    return voltage_to_percent(millivolts);
+}
 
 esp_err_t board_power_init()
 {
@@ -139,14 +147,19 @@ esp_err_t board_power_read(board_power_sample_t *out)
         pin_mv = static_cast<int>(static_cast<int64_t>(code) * 3100 / 4095);
     }
 
-    out->millivolts = pin_mv * static_cast<int>(lumenfolio::board::kBatteryDividerNum) /
-                      static_cast<int>(lumenfolio::board::kBatteryDividerDen);
+    const int raw_mv = pin_mv * static_cast<int>(lumenfolio::board::kBatteryDividerNum) /
+                       static_cast<int>(lumenfolio::board::kBatteryDividerDen);
+    out->millivolts = raw_mv > 0 ? raw_mv + kAdcOffsetMv : 0;
     out->percent = voltage_to_percent(out->millivolts);
 
+    out->charge = board_power_charge();
+    return ESP_OK;
+}
+
+board_charge_t board_power_charge()
+{
     const bool charging = gpio_get_level(lumenfolio::board::kPowerChgStat) == lumenfolio::board::kChargeActiveLevel;
     const bool full     = gpio_get_level(lumenfolio::board::kPowerFullStat) == lumenfolio::board::kChargeActiveLevel;
-    out->charge = charging ? BOARD_CHARGE_CHARGING
-                : full     ? BOARD_CHARGE_FULL
-                           : BOARD_CHARGE_IDLE;
-    return ESP_OK;
+    if (charging) return BOARD_CHARGE_CHARGING;
+    return full ? BOARD_CHARGE_FULL : BOARD_CHARGE_IDLE;
 }

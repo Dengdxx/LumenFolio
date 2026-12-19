@@ -23,10 +23,13 @@ async function time(name, width, height, algorithm) {
 }
 
 async function main() {
-  await time("preview nearest", 240, 320, 0)
-  await time("preview floyd", 240, 320, 1)
-  await time("preview jarvis", 240, 320, 12)
+  await time("preview nearest", 600, 800, 0)
+  await time("preview floyd", 600, 800, 1)
+  await time("preview bayer8", 600, 800, 3)
+  await time("preview blue-noise", 600, 800, 13)
   await time("upload nearest", 1200, 1600, 0)
+  await time("upload bayer8", 1200, 1600, 3)
+  await time("upload blue-noise", 1200, 1600, 13)
 }
 
 main()

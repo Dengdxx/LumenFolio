@@ -1,0 +1,177 @@
+<view class="page stack">
+  <status-info />
+  <view class="notice-banner disk-notice" wx:if="{{diskBusy}}">{{liveActivity}}</view>
+  <view class="notice-banner" wx:elif="{{liveBusy}}">{{liveActivity}}</view>
+  <view class="hero-header">
+    <view class="grow"><view class="hero-title">{{heading}}</view></view>
+    <button class="pill-action yellow" wx:if="{{kind}}" bindtap="back" disabled="{{busy}}">全部组件</button>
+  </view>
+  <view class="lock-reason" wx:if="{{busy}}">正在同步组件，请稍候</view>
+  <view class="error-banner" wx:if="{{error && (!kind || kind === 'weather')}}">{{error}}</view>
+  <block wx:if="{{!kind}}">
+    <view class="bento-grid">
+      <view wx:for="{{types}}" wx:key="kind" class="bento-tile {{item.tone}}" data-kind="{{item.kind}}" bindtap="choose" hover-class="tap-pressed">
+        <view class="bento-top"><view class="line-icon {{item.icon}}"></view></view>
+        <view class="bento-body"><view class="bento-time">{{item.hint}}</view><view class="bento-name">{{item.name}}</view></view>
+      </view>
+    </view>
+    <view class="section-head" wx:if="{{items.length}}"><view class="section-title">相框上的组件</view></view>
+    <button class="task-bar tone-mint widget-item" wx:for="{{items}}" wx:key="id" data-id="{{item.id}}" bindtap="edit" disabled="{{busy || diskBusy}}">
+      <view class="check-circle solid"><view class="line-icon sm {{item.icon}}"></view></view>
+      <view class="task-content"><view class="task-meta">{{item.label}} · {{item.rule ? (item.rule.enabled ? item.rule.label : '已关闭轮播') : '已保存'}}</view><view class="task-title">{{item.title}}</view></view>
+      <view class="task-pill">预览</view>
+    </button>
+    <view class="lock-reason" wx:if="{{items.length && (busy || diskBusy)}}">
+      {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : '正在同步组件，请稍候'}}
+    </view>
+    <button class="primary" wx:if="{{connected}}" bindtap="goGallery">到图库调整轮播</button>
+  </block>
+  <block wx:elif="{{kind === 'weather'}}">
+    <view wx:if="{{playlistError}}" class="error-banner">{{playlistError}}</view>
+    <view wx:if="{{playlistBusy}}" class="muted">正在同步天气设置…</view>
+    <view class="panel-card stack" wx:if="{{playlist.weather}}">
+      <view class="row-between">
+        <view class="row"><view class="line-icon sm icon-weather"></view><view class="heading">天气</view></view>
+        <switch color="#249970" checked="{{playlist.weather.enabled}}" disabled="{{diskBusy || playlistBusy || busy || !playlist.weather.configured}}" bindchange="toggleWeather" />
+      </view>
+      <view class="lock-reason" wx:if="{{diskBusy || playlistBusy || busy}}">
+        {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : playlistBusy ? '正在同步天气设置' : '相框正在执行其他任务'}}
+      </view>
+      <view class="muted">{{playlist.enabled ? '可在图库调整顺序。轮到天气时，相框会联网更新。' : '单独开启时，相框按展示时长更新天气。'}}</view>
+      <view class="muted" wx:if="{{!playlist.weather.location_configured}}">可获取当前位置或手动输入城市，确认后才会写入相框。</view>
+      <view class="muted" wx:if="{{!playlist.weather.credential_configured}}">天气凭据未配置：请通过 USB 为相框配置和风天气凭据。</view>
+      <button class="quiet" wx:if="{{!playlist.weather.credential_configured}}" bindtap="weatherHelp">如何启用天气服务</button>
+      <view class="muted" wx:if="{{playlist.weather.credential_configured && playlist.weather.location_configured && weatherReady}}">天气位置已确认。开启天气后，若更新失败，缓存画面会标明天气已过期。</view>
+      <button class="primary" wx:if="{{!weatherReady && !editingPlace}}" bindtap="detectLocation" disabled="{{playlistBusy || busy || locating}}">{{locating ? '正在定位…' : '获取当前位置'}}</button>
+      <button class="quiet" wx:if="{{!weatherReady && !editingPlace}}" bindtap="editPlace" disabled="{{playlistBusy || busy || locating}}">手动输入城市</button>
+      <block wx:if="{{playlist.weather.location_configured}}">
+        <view class="field-group">
+          <view class="field-label">展示时长</view>
+          <view class="field capsule-field row-between {{diskBusy || playlistBusy || busy ? 'is-disabled' : ''}}" bindtap="chooseWeatherDuration">
+            <view class="capsule-value">{{weatherLabel}}</view>
+          </view>
+        </view>
+        <view class="field-group">
+          <view class="field-label">逐小时预报</view>
+          <view class="field capsule-field row-between {{diskBusy || playlistBusy || busy ? 'is-disabled' : ''}}" bindtap="chooseHours">
+            <view class="capsule-value">未来 {{playlist.weather.hours}} 小时</view>
+          </view>
+        </view>
+        <view class="lock-reason" wx:if="{{diskBusy || playlistBusy || busy}}">
+          {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : playlistBusy ? '正在同步天气设置' : '相框正在执行其他任务'}}
+        </view>
+        <view class="field-group" wx:if="{{weatherReady && !editingPlace}}">
+          <view class="field-label">天气位置</view>
+          <view class="field capsule-field row-between weather-place-row {{diskBusy || playlistBusy || busy ? 'is-disabled' : ''}}" bindtap="editPlace">
+            <view class="capsule-value weather-place-value">{{weatherPlaceLabel || '已设置位置'}}</view>
+            <view class="muted weather-place-edit">修改</view>
+          </view>
+        </view>
+      </block>
+      <block wx:if="{{editingPlace}}">
+        <view class="notice-banner" wx:if="{{locatedPlace}}">已选地点：{{locatedPlace}}</view>
+        <view class="field-group">
+          <view class="field-label">城市名称</view>
+          <view class="row city-search-row">
+            <input class="field capsule-field city-search-input" placeholder-class="field-placeholder" placeholder="输入城市" maxlength="24" value="{{cityQuery}}" bindinput="changeCityQuery" bindconfirm="searchCity" confirm-type="search" disabled="{{playlistBusy || busy || locating}}" />
+            <button class="quiet city-search-btn" bindtap="searchCity" disabled="{{playlistBusy || busy || locating || searchingCity || !cityQuery}}">{{searchingCity ? '查询中…' : '查询'}}</button>
+          </view>
+        </view>
+        <view class="lock-reason" wx:if="{{!cityQuery && !searchingCity}}">请输入城市名称后再查询</view>
+        <view class="lock-reason" wx:if="{{playlistBusy || busy}}">正在同步天气设置，请稍候</view>
+        <view class="city-results" wx:if="{{cityResults.length}}">
+          <view class="muted">请选择匹配的城市</view>
+          <view wx:for="{{cityResults}}" wx:key="key" class="field capsule-field row-between city-result {{selectedIndex == index ? 'selected' : ''}}" data-index="{{index}}" bindtap="chooseCity">
+            <view class="city-result-text">
+              <view class="capsule-value">{{item.label}}</view>
+            </view>
+            <view class="city-result-check" wx:if="{{selectedIndex == index}}">已选</view>
+          </view>
+        </view>
+        <button class="quiet place-location-btn" bindtap="detectLocation" disabled="{{playlistBusy || busy || locating || searchingCity}}">{{locating ? '正在重新定位…' : (weatherReady ? '重新获取位置' : '获取当前位置')}}</button>
+        <view class="lock-reason" wx:if="{{playlistBusy || busy}}">正在同步天气设置，请稍候</view>
+        <view class="place-actions">
+          <button class="quiet" bindtap="editPlace" disabled="{{playlistBusy || busy}}">取消</button>
+          <button class="primary" bindtap="savePlace" disabled="{{diskBusy || playlistBusy || busy || !selectedPlace}}">保存位置</button>
+        </view>
+        <view class="lock-reason" wx:if="{{diskBusy || playlistBusy || busy || !selectedPlace}}">
+          {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : playlistBusy ? '正在同步天气设置' : busy ? '相框正在执行其他任务' : '请先查询并选择一个城市'}}
+        </view>
+      </block>
+      <view wx:if="{{weatherError}}" class="error-banner">{{weatherError}}</view>
+      <view class="weather-preview-box" wx:if="{{weatherVisible}}">
+        <image wx:if="{{weatherPreview}}" class="weather-preview-img" bindtap="enlarge" src="{{weatherPreview}}" mode="aspectFit"></image>
+        <view wx:elif="{{weatherPreviewLoading}}" class="muted">正在读取天气画面预览…</view>
+        <view wx:elif="{{weatherPreviewError}}" class="muted">{{weatherPreviewError}}</view>
+        <view wx:else class="muted">相框尚未生成天气画面</view>
+      </view>
+      <button class="task-bar tone-yellow" wx:if="{{weatherVisible}}" bindtap="refreshWeather" disabled="{{diskBusy || weatherBusy || busy || playlistBusy || editingPlace}}">
+        <view class="check-circle solid"><view class="line-icon sm icon-weather"></view></view>
+        <view class="task-content"><view class="task-meta">{{playlist.weather.status}}</view><view class="task-title">{{weatherBusy ? '相框正在处理' : '立即更新并显示'}}</view></view>
+        <view class="task-pill">天气</view>
+      </button>
+      <view class="lock-reason" wx:if="{{weatherVisible && (diskBusy || weatherBusy || busy || playlistBusy || editingPlace)}}">
+        {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : weatherBusy ? '相框正在更新天气' : playlistBusy ? '正在同步天气设置' : editingPlace ? '请先保存或取消天气位置' : '相框正在执行其他任务'}}
+      </view>
+    </view>
+  </block>
+  <block wx:else>
+    <view class="panel-card stack">
+      <view class="field-group" wx:if="{{kind !== 'calendar'}}">
+        <view class="field-label">{{kind === 'countdown' ? '事件名称' : '备忘标题'}}</view>
+        <input class="field capsule-field" placeholder-class="field-placeholder" maxlength="18" placeholder="{{kind === 'countdown' ? '例如：相恋、毕业、春节' : '输入备忘标题'}}" value="{{title}}" data-key="title" bindinput="change" disabled="{{busy}}" />
+      </view>
+      <view class="field-group" wx:if="{{kind === 'memo'}}">
+        <view class="row-between"><view class="field-label">备忘内容</view><view class="muted">{{memoLines}} / 12 行 · {{body.length}} / 240 字</view></view>
+        <textarea class="field capsule-area widget-notes" placeholder-class="field-placeholder" placeholder="输入备忘内容，最多 12 行" value="{{body}}" maxlength="240" bindinput="change" data-key="body" disabled="{{busy}}" />
+      </view>
+      <block wx:else>
+        <view class="field-group" wx:if="{{kind === 'countdown'}}">
+          <view class="row-between">
+            <view class="field-label">纪念日期</view>
+            <view class="muted" wx:if="{{dateRelation}}">{{dateRelation}}</view>
+          </view>
+          <picker mode="date" value="{{date}}" start="1970-01-01" end="2099-12-31" bindchange="change" data-key="date" disabled="{{busy}}">
+            <view class="field capsule-field row-between">
+              <view class="capsule-value">{{date}}</view>
+            </view>
+          </picker>
+        </view>
+        <view class="field-group">
+          <view class="field-label">{{kind === 'countdown' ? '底部祝福语' : '月历寄语'}}</view>
+          <input class="field capsule-field" placeholder-class="field-placeholder" placeholder="{{kind === 'countdown' ? '选填，留空不显示' : '留空按月份自动配句'}}" maxlength="-1" value="{{body}}" bindinput="change" data-key="body" disabled="{{busy}}" />
+        </view>
+      </block>
+      <view class="muted" wx:if="{{kind === 'calendar'}}">相框每月自动翻页，寄语留空时按月更换。</view>
+      <view class="error-banner" wx:if="{{previewError}}">{{previewError}}。预览暂未更新。</view>
+      <view class="heading">画面预览</view>
+      <canvas type="2d" id="sheet" class="widget-preview" bindtap="enlarge"></canvas>
+      <view class="field-group" wx:if="{{connected && editing && editingRule}}">
+        <view class="field-label">轮播设置</view>
+        <view class="field capsule-field row-between">
+          <view class="capsule-value">参与轮播</view>
+          <switch color="#249970" checked="{{editingRule.enabled}}" disabled="{{diskBusy || busy || playlistBusy}}" bindchange="toggleWidgetRule" />
+        </view>
+        <view class="lock-reason" wx:if="{{diskBusy || busy || playlistBusy}}">
+          {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : playlistBusy ? '正在同步轮播设置' : '相框正在执行其他任务'}}
+        </view>
+      </view>
+      <view class="error-banner" wx:if="{{error}}">{{error}}</view>
+      <view class="notice-banner" wx:if="{{progress}}">{{progress}}</view>
+      <button class="primary" wx:if="{{connected}}" bindtap="save" disabled="{{diskBusy || busy || !previewReady}}">{{busy ? '正在同步…' : (editing ? '更新并显示' : '保存到相框并显示')}}</button>
+      <view class="lock-reason" wx:if="{{connected && (diskBusy || busy || !previewReady)}}">
+        {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : busy ? '正在同步组件，请稍候' : '预览尚未生成，请稍候'}}
+      </view>
+      <button class="danger-btn" wx:if="{{connected && editing && !template && kind !== 'weather' && kind !== 'calendar'}}" bindtap="closeWidget" disabled="{{diskBusy || busy || playlistBusy}}">从相框移除</button>
+      <view class="lock-reason" wx:if="{{connected && editing && !template && kind !== 'weather' && kind !== 'calendar' && (diskBusy || busy || playlistBusy)}}">
+        {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : playlistBusy ? '正在同步轮播设置' : '正在同步组件，请稍候'}}
+      </view>
+    </view>
+  </block>
+  <view class="panel-card empty-card stack" wx:if="{{!connected}}">
+    <view class="line-icon icon-widgets"></view>
+    <view class="heading">尚未连接相框</view>
+    <view class="muted">连接后即可保存组件并在相框上显示。</view>
+    <button class="primary" bindtap="goConnect">前往连接相框</button>
+  </view>
+</view>

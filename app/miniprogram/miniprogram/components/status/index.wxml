@@ -1,0 +1,15 @@
+<view class="status-bar">
+  <view class="status-brand">
+    <brand-mark size="status" />
+  </view>
+  <view class="status-copy" hover-class="status-tapped" hover-stay-time="110" bindtap="tapStatus">
+    <view class="status-line">
+      <view class="status-dot {{state}} {{refreshing ? 'refreshing' : ''}}"></view>
+      <text class="status-connection">{{connectionText}}</text>
+      <text class="status-battery" wx:if="{{batteryText}}">{{batteryText}}</text>
+    </view>
+    <view class="status-environment" wx:if="{{showEnvironment && connected && environmentText}}">
+      {{environmentText}}
+    </view>
+  </view>
+</view>

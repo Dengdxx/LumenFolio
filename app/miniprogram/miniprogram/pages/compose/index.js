@@ -1,6 +1,9 @@
+const live = require("../../frame/live")
 const workspace = require("../../frame/workspace")
 const dither = require("../../frame/dither")
 const gesture = require("../../frame/gesture")
+const { userMessage } = require("../../frame/errors")
+const { normalizeFrameName, frameNameError } = require("../../frame/protocol")
 
 const PANEL_WIDTH = dither.PANEL_WIDTH
 const PANEL_HEIGHT = dither.PANEL_HEIGHT
@@ -29,12 +32,12 @@ const ALGORITHMS = [
   "蓝噪声 64×64",
 ]
 const INKS = [
-  { name: "黑", color: "#141414" },
-  { name: "白", color: "#f5f5f0" },
-  { name: "黄", color: "#f0c81e" },
-  { name: "红", color: "#be1e28" },
-  { name: "蓝", color: "#1946aa" },
-  { name: "绿", color: "#1e8c3c" },
+  { name: "黑", color: "#171a39" },
+  { name: "白", color: "#c8d0ce" },
+  { name: "黄", color: "#c1a236" },
+  { name: "红", color: "#8f432b" },
+  { name: "蓝", color: "#415f9a" },
+  { name: "绿", color: "#647242" },
 ]
 
 /** 与 frame/dither.js 的 INKS 同序同值，打包成小端 ABGR 供 Uint32 直接写 ImageData。 */
@@ -54,15 +57,18 @@ Page({
     picture: "",
     previewMode: false,
     previewing: false,
-    algorithm: 0,
+    algorithm: 1,
     algorithms: ALGORITHMS,
     inks: INKS,
-    target: "artifacts",
     sdMounted: false,
     progress: "",
     percent: -1,
     error: "",
     busy: false,
+    canCancel: false,
+    checkGallery: false,
+    photoName: "",
+    photoNameError: "",
   },
 
   onLoad() {
@@ -75,21 +81,65 @@ Page({
   },
 
   onShow() {
-    const session = workspace.current()
-    this.setData({ connected: Boolean(session), label: session ? session.label() : "离线" })
-    if (session) this.detectStorage()
+    live.observe(this, workspace)
   },
 
-  async detectStorage() {
-    try {
-      const storage = await workspace.current().storage()
-      this.setData({ sdMounted: storage.sdMounted, target: storage.sdMounted ? "sd" : "artifacts" })
-    } catch (error) {
-      this.setData({ error: error.message })
+  onFrameStatus(session, status, wasLocked) {
+    const label = session ? session.label() : "离线"
+    if (this.data.connected !== Boolean(session) || this.data.label !== label) {
+      this.setData({ connected: Boolean(session), label })
+    }
+    if (!session) {
+      this.storageSession = null
+      if (this.data.sdMounted) this.setData({ sdMounted: false })
+      return
+    }
+    if (session !== this.storageSession) {
+      this.storageSession = session
+      this.setData({ sdMounted: false })
+      if (!this.data.diskBusy) this.detectStorage()
+    }
+    if (this.data.diskBusy) this.setData({ sdMounted: false })
+    else if (session && wasLocked) this.detectStorage()
+    if (this.waitingDisplay && status?.display_state === "busy") this.seenBusy = true
+    if (this.waitingDisplay && this.seenBusy && status?.display_state === "idle") {
+      this.waitingDisplay = false
+      this.setData({ progress: status.display_result === "ok" ? "画面已更新" : "照片已保存，请检查相框显示状态。" })
     }
   },
 
+  onHide() {
+    live.detach(this)
+    this.storageSession = null
+  },
+  onUnload() { live.detach(this) },
+
+  async detectStorage() {
+    try {
+      const session = workspace.current()
+      const storage = await session.storage()
+      if (session !== workspace.current()) return
+      this.setData({ sdMounted: storage.sdMounted })
+    } catch (error) {
+      this.setData({ error: userMessage(error, "读取相框存储信息失败，请检查连接后重试。") })
+    }
+  },
+
+  clearResult() {
+    this.retryFrame = null
+    this.waitingDisplay = false
+    if (this.data.progress || this.data.error || this.data.checkGallery) {
+      this.setData({ progress: "", percent: -1, error: "", checkGallery: false })
+    }
+  },
+
+  editPhotoName(event) {
+    const photoName = event.detail.value
+    this.setData({ photoName, photoNameError: frameNameError(photoName) })
+  },
+
   choosePicture() {
+    if (this.data.busy) return
     wx.chooseMedia({
       count: 1,
       mediaType: ["image"],
@@ -100,6 +150,8 @@ Page({
         wx.getImageInfo({
           src: file.tempFilePath,
           success: (info) => {
+            if (this.data.busy) return
+            this.clearResult()
             this.token += 1
             this.crop = {
               width: info.width,
@@ -125,6 +177,7 @@ Page({
   },
 
   setMode(event) {
+    if (this.data.busy) return
     const previewMode = event.currentTarget.dataset.mode === "preview"
     this.setData({ previewMode, error: "" })
     if (previewMode) this.makePreview()
@@ -132,6 +185,7 @@ Page({
   },
 
   toggleMode() {
+    if (this.data.busy) return
     if (!this.data.picture) {
       this.choosePicture()
       return
@@ -143,6 +197,8 @@ Page({
   },
 
   selectAlgorithm(event) {
+    if (this.data.busy) return
+    this.clearResult()
     this.setData({ algorithm: Number(event.detail.value) })
     if (this.data.previewMode) this.makePreview()
   },
@@ -161,19 +217,30 @@ Page({
     this.afterCropChange()
   },
 
-  chooseTarget(event) {
-    const target = event.currentTarget.dataset.target
-    if (target === "sd" && !this.data.sdMounted) return
-    this.setData({ target })
+  fillToFrame() {
+    const crop = this.crop
+    if (!crop || !(crop.width > 0) || !(crop.height > 0) || this.data.busy) return
+    const cos = Math.abs(Math.cos(crop.angle))
+    const sin = Math.abs(Math.sin(crop.angle))
+    // 保持当前方向：把屏幕四角逆旋转回图片坐标后，全部落在图片范围内。
+    crop.scale = Math.max(
+      (PANEL_WIDTH * cos + PANEL_HEIGHT * sin) / crop.width,
+      (PANEL_WIDTH * sin + PANEL_HEIGHT * cos) / crop.height,
+    )
+    crop.ox = 0
+    crop.oy = 0
+    this.afterCropChange()
   },
 
   touchStart(event) {
+    if (this.data.busy) return
     this.measureViewport()
     this.gesture = this.touchPoints(event.touches)
   },
 
   touchMove(event) {
-    if (this.data.previewMode || !this.gesture) return
+    if (this.data.busy || this.data.previewMode || !this.gesture) return
+    this.clearResult()
     const next = this.touchPoints(event.touches)
     if (!next) {
       this.pendingGesture = (event.touches || []).map((touch) => ({ clientX: touch.clientX, clientY: touch.clientY }))
@@ -201,16 +268,13 @@ Page({
   },
 
   afterCropChange() {
+    this.clearResult()
     if (this.data.previewMode) this.makePreview()
     else this.paint()
   },
 
   openGallery() {
     wx.switchTab({ url: "/pages/gallery/index" })
-  },
-
-  openFirmware() {
-    wx.switchTab({ url: "/pages/firmware/index" })
   },
 
   changeConnection() {
@@ -251,34 +315,111 @@ Page({
       await this.paintPreview()
     } catch (error) {
       if (token !== this.token) return
-      this.setData({ previewing: false, previewMode: false, error: error.message || "六色预览没有完成" })
+      this.setData({
+        previewing: false,
+        previewMode: false,
+        error: userMessage(error, "六色预览生成失败，请重试。"),
+      })
       this.paint()
     }
   },
 
+  cancelUpload() {
+    if (!this.data.canCancel || !this.uploadSignal) return
+    this.uploadSignal.aborted = true
+    if (this.uploadSignal.cancel) this.uploadSignal.cancel()
+    this.setData({ canCancel: false, progress: "正在取消上传…" })
+  },
+
   async upload() {
     const session = workspace.current()
-    if (!session || !this.data.picture || this.data.busy) return
+    if (!session || this.data.diskBusy || this.data.liveBusy || !this.data.sdMounted ||
+        !this.data.picture || this.data.busy) return
+    const customName = this.data.photoName.trim()
+    const exactName = customName ? normalizeFrameName(customName) : ""
+    const nameError = frameNameError(customName)
+    if (customName && (!exactName || nameError)) {
+      this.setData({ photoNameError: nameError || "请输入有效名称，不能包含路径或非法字符", error: "照片名称无效，请修改后重试。" })
+      return
+    }
     const token = this.token
-    this.setData({ busy: true, error: "", progress: "正在采样 1200×1600…", percent: 0 })
+    const signal = {
+      aborted: false, cancel: null, sent: false,
+      accepted: () => this.setData({ canCancel: false, progress: "相框已接收，正在准备刷新…" }),
+    }
+    this.uploadSignal = signal
+    this.setData({ busy: true, error: "", canCancel: true, checkGallery: false, progress: "正在采样 1200×1600…", percent: 0 })
     try {
-      const pixels = await this.sampleFor(PANEL_WIDTH, PANEL_HEIGHT)
-      if (token !== this.token) return
-      this.setData({ percent: 5, progress: "正在生成六色帧…" })
+      const key = [session.identity, session.link.kind, this.previewKey(), this.data.algorithm].join("|")
+      let frame = this.retryFrame?.key === key ? this.retryFrame.frame : null
+      if (!frame) {
+        const pixels = await this.sampleFor(PANEL_WIDTH, PANEL_HEIGHT)
+        if (signal.aborted || token !== this.token) {
+          this.setData({ error: "", progress: "已取消上传", percent: -1 })
+          return
+        }
+        this.setData({ percent: 5, progress: "正在生成六色帧…" })
+        await yieldToPage()
+        const indices = dither.renderSync(pixels, PANEL_WIDTH, PANEL_HEIGHT, this.data.algorithm)
+        if (signal.aborted || token !== this.token) {
+          this.setData({ error: "", progress: "已取消上传", percent: -1 })
+          return
+        }
+        // 局域网足以秒传完整帧，不再为省几百 KiB 在手机上做高开销的 EPD2 压缩。
+        // 蓝牙仍保留压缩，避免慢速链路发送 960 KiB 原始点阵。
+        frame = dither.encode(indices, {
+          compress: session.link.kind !== "wifi",
+          thumb: true,
+        })
+        this.retryFrame = { key, frame }
+      }
+      const started = Date.now()
+      this.setData({ percent: 70, progress: "正在上传 0% · 正在估算剩余时间" })
       await yieldToPage()
-      const indices = dither.renderSync(pixels, PANEL_WIDTH, PANEL_HEIGHT, this.data.algorithm)
-      if (token !== this.token) return
-      const frame = dither.encode(indices)
-      this.setData({ percent: 70, progress: "正在上传…" })
-      await yieldToPage()
-      const message = await session.uploadFrame(frame, this.data.target, fileName(this.data.picture), (sent, total) => {
-        this.setData({ percent: 70 + Math.floor(sent * 30 / Math.max(total, 1)), progress: "正在上传…" })
-      })
-      this.setData({ percent: 100, progress: message || "已保存，屏幕还需要约 35 秒完成刷新" })
+      const uploadName = exactName || "Film 1.bin"
+      const uploadOptions = exactName
+        ? { signal, exactName: true }
+        : { signal, film: true, exactName: true }
+      const message = await session.uploadFrame(frame, "sd", uploadName, (sent, total) => {
+        if (signal.aborted) return
+        const fraction = Math.max(0, Math.min(1, total > 0 ? sent / total : 0))
+        const uploaded = Math.min(99, Math.floor(fraction * 100))
+        const seconds = (Date.now() - started) / 1000
+        const rate = sent > 0 && seconds > 0 ? sent / seconds : 0
+        let remaining = ""
+        if (fraction >= 0.999) remaining = " · 等待相框确认"
+        else if (rate > 0) remaining = ` · 预计剩余 ${formatDuration((total - sent) / rate)}`
+        else remaining = " · 正在估算剩余时间"
+        this.setData({
+          percent: 70 + Math.floor(fraction * 29),
+          progress: `正在上传 ${uploaded}%${remaining}`,
+        })
+      }, uploadOptions)
+      const progress = !message || message === "画面已送达面板"
+        ? "照片已保存，屏幕刷新约需 35 秒。期间闪烁属于正常现象。"
+        : message
+      this.retryFrame = null
+      this.waitingDisplay = true
+      this.seenBusy = this.data.liveBusy
+      if (session.onStatusHint) session.onStatusHint()
+      this.setData({ percent: 100, progress, checkGallery: true, photoName: "", photoNameError: "" })
     } catch (error) {
-      this.setData({ error: error.message || "没有传到相框", progress: "", percent: -1 })
+      if ((error && error.cancelled) || signal.aborted) {
+        this.setData({
+          error: "", percent: -1, checkGallery: signal.sent,
+          progress: signal.sent ? "已停止等待，照片可能已保存。请先查看图库再决定是否重传。" : "已取消上传",
+        })
+      } else {
+        this.setData({
+          checkGallery: signal.sent,
+          error: userMessage(error, "上传结果暂时无法确认，请检查相框图库。"),
+          progress: "",
+          percent: -1,
+        })
+      }
     } finally {
-      this.setData({ busy: false })
+      if (this.uploadSignal === signal) this.uploadSignal = null
+      this.setData({ busy: false, canCancel: false })
     }
   },
 
@@ -366,7 +507,7 @@ Page({
       const width = Math.max(2, Math.round((canvas._displayWidth || 360) * 2))
       const height = Math.round(width * 4 / 3)
       return this.draw(canvas, width, height, false)
-    }).catch((error) => this.setData({ error: error.message }))
+    }).catch((error) => this.setData({ error: userMessage(error, "画面预览失败，请重新选择图片。") }))
   },
 
   async paintPreview() {
@@ -437,6 +578,15 @@ function yieldToPage() {
   return new Promise((resolve) => setTimeout(resolve, 0))
 }
 
+function formatDuration(seconds) {
+  const total = Math.max(0, Math.ceil(seconds || 0))
+  if (total <= 1) return "不到 1 秒"
+  if (total < 60) return `${total} 秒`
+  const minutes = Math.floor(total / 60)
+  const rest = total % 60
+  return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分钟`
+}
+
 /** 把半分辨率的抖动结果按块放大写回整幅 ImageData，省掉对每个面板像素重新求最近色。 */
 function upsample(target, indices, width, height, scale) {
   const fullWidth = width * scale
@@ -482,8 +632,4 @@ function pair(touches) {
     distance: Math.hypot(dx, dy),
     angle: Math.atan2(dy, dx),
   }
-}
-
-function fileName(path) {
-  return (path.split(/[/\\]/).pop() || "photo").replace(/\.[^.]+$/, "") || "photo"
 }

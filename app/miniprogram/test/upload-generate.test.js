@@ -4,6 +4,7 @@
  * 算完后进度必须能离开这一句，进入上传。
  */
 const assert = require("node:assert/strict")
+const zlib = require("node:zlib")
 const dither = require("../miniprogram/frame/dither")
 
 function pixels(width, height) {
@@ -37,7 +38,13 @@ function main() {
   assert.deepEqual(paints.map((item) => item.progress), ["正在生成六色帧…", "正在上传…"])
   assert.deepEqual(paints.map((item) => item.percent), [5, 70])
   assert.ok(elapsed < 3000, `整幅 Floyd 用了 ${elapsed} ms`)
-  console.log(`generate paints=${paints.length} last=${paints.at(-1).progress} ${elapsed} ms`)
+
+  const compressed = dither.encode(indices, { compress: true })
+  const view = new Uint8Array(compressed)
+  assert.equal(String.fromCharCode(...view.subarray(0, 4)), "EPD2")
+  assert.ok(compressed.byteLength < frame.byteLength)
+  assert.equal(Buffer.compare(Buffer.from(frame, 12), zlib.inflateSync(view.subarray(16))), 0)
+  console.log(`generate paints=${paints.length} last=${paints.at(-1).progress} ${elapsed} ms epd2=${compressed.byteLength}`)
 }
 
 main()

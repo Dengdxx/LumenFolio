@@ -22,6 +22,6 @@ esp_err_t board_led_init(void);
  * @param green 绿，0–255。
  * @param blue 蓝，0–255。
  * @return 未初始化返回 ESP_ERR_INVALID_STATE。
- * @note 阻塞最多约 100 ms，不可重入。通道队列深度为 1。
+ * @note 阻塞最多约 1 s，不可重入。通道队列深度为 4。
  */
 esp_err_t board_led_set(uint8_t red, uint8_t green, uint8_t blue);

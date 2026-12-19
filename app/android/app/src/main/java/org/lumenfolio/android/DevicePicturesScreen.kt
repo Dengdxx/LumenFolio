@@ -68,7 +68,6 @@ import org.lumenfolio.mobilepanel.Mobilepanel
 private val thumbnailTransfer = Mutex()
 
 private enum class PictureSource(val id: String, val label: String) {
-    ARTIFACTS("artifacts", "Flash artifacts"),
     SD("sd", "SD 卡"),
 }
 
@@ -114,7 +113,7 @@ internal fun DevicePicturesScreen(
     val connection = session?.let { FrameTarget(it) }
     // 读取目标只在首帧或切换连接方式时采用当前会话，之后由用户点“读取列表”提交。
     var target by remember(bluetooth?.address) { mutableStateOf(connection) }
-    var source by rememberSaveable { mutableStateOf(PictureSource.ARTIFACTS) }
+    var source by rememberSaveable { mutableStateOf(PictureSource.SD) }
     var listRefresh by remember { mutableStateOf(0) }
     var infoRefresh by remember { mutableStateOf(0) }
     val request = target?.let { PictureListRequest(it, source, listRefresh) }
@@ -156,16 +155,16 @@ internal fun DevicePicturesScreen(
         readPicture(InfoRequest(committed, infoRefresh)) {
             val capacity = committed.device.storage()
             if (bluetooth == null) onIdentity(committed.device, identity)
-            capacity.flash() to capacity.sd()
+            capacity.sd()
         }
     } else {
         null
     }
-    val (flashCapacity, sdCapacity) = when (storage) {
-        null -> "待读取容量" to "待读取容量"
-        PictureRead.Loading -> "正在读取容量…" to "正在读取容量…"
+    val sdCapacity = when (storage) {
+        null -> "待读取容量"
+        PictureRead.Loading -> "正在读取容量…"
         is PictureRead.Success -> storage.value
-        is PictureRead.Failure -> "容量不可用" to "容量不可用"
+        is PictureRead.Failure -> "容量不可用"
     }
     val status = if (committed != null) {
         readPicture(InfoRequest(committed, infoRefresh)) { committed.device.status() }
@@ -241,15 +240,6 @@ internal fun DevicePicturesScreen(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         LumenToneTile(
-                            title = "Flash 空间",
-                            subtitle = flashCapacity,
-                            tone = apricotTone(),
-                            onClick = { source = PictureSource.ARTIFACTS },
-                            selected = source == PictureSource.ARTIFACTS,
-                            modifier = Modifier.weight(1f),
-                            icon = R.drawable.ic_flash,
-                        )
-                        LumenToneTile(
                             title = "SD 存储卡",
                             subtitle = sdCapacity,
                             tone = MaterialTheme.colorScheme.tertiaryContainer,
@@ -298,7 +288,7 @@ internal fun DevicePicturesScreen(
                     itemsIndexed(pictures, key = { _, picture -> picture.id }) { index, picture ->
                         DevicePictureRow(
                             picture = picture,
-                            meta = if (source == PictureSource.SD) "SD 根目录帧文件" else "Flash 上传槽",
+                            meta = "SD 根目录帧文件",
                             thumbnail = thumbnails[picture],
                             loaded = thumbnails.containsKey(picture),
                             tone = pictureTone(index),

@@ -56,6 +56,9 @@ bool shtc3_ready(void);
  */
 esp_err_t shtc3_read(shtc3_sample_t *out);
 
+/** @brief 显式发送休眠命令，确保深睡前传感器不在唤醒态耗电。 */
+esp_err_t shtc3_sleep(void);
+
 #ifdef __cplusplus
 }
 #endif

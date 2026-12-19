@@ -57,6 +57,25 @@ function decodeHttp(buffer) {
   return { status, headers, body: body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) }
 }
 
+/** @brief 响应头和正文都已到齐时返回 true；没有长度信息时只能等连接结束。 */
+function isComplete(buffer) {
+  const bytes = new Uint8Array(buffer)
+  const separator = find(bytes, ascii("\r\n\r\n"))
+  if (separator < 0) return false
+  const head = decodeText(bytes.subarray(0, separator)).split("\r\n")
+  const headers = {}
+  head.slice(1).forEach((line) => {
+    const index = line.indexOf(":")
+    if (index > 0) headers[line.slice(0, index).toLowerCase()] = line.slice(index + 1).trim()
+  })
+  const body = bytes.subarray(separator + 4)
+  if ((headers["transfer-encoding"] || "").toLowerCase().includes("chunked")) {
+    return endsWith(body, ascii("\r\n0\r\n\r\n")) || endsWith(body, ascii("0\r\n\r\n"))
+  }
+  const length = Number(headers["content-length"])
+  return Number.isFinite(length) && length >= 0 && body.byteLength >= length
+}
+
 function unchunk(bytes) {
   const parts = []
   let index = 0
@@ -94,4 +113,10 @@ function find(bytes, needle) {
   return -1
 }
 
-module.exports = { requestPath, binaryHeaders, decodeText, decodeHttp }
+function endsWith(bytes, needle) {
+  if (bytes.length < needle.length) return false
+  const offset = bytes.length - needle.length
+  return needle.every((value, index) => bytes[offset + index] === value)
+}
+
+module.exports = { requestPath, binaryHeaders, decodeText, decodeHttp, isComplete }

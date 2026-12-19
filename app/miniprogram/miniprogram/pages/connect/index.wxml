@@ -1,58 +1,89 @@
 <view class="page stack">
-  <view class="top-bar">
-    <brand-mark size="bar" />
-    <view class="badge {{connected ? 'online' : ''}}">{{connected ? '已连 · ' + currentLabel : '待连接'}}</view>
-  </view>
+  <status-info />
 
   <view class="hero-header">
     <view class="grow">
-      <view class="hero-title">连接你的相框</view>
-      <view class="hero-subtitle">六色电子纸相框 · 选择连接方式或离线取景</view>
+      <view class="hero-title">{{connected ? (currentLabel || '我的相框') : '连接你的相框'}}</view>
+      <view class="hero-subtitle">六色电子纸相框 · 自动选择传输方式</view>
     </view>
   </view>
+  <view class="lock-reason" wx:if="{{busy}}">正在连接或切换相框，请稍候</view>
 
-  <button class="task-bar tone-mint" wx:if="{{connected}}" bindtap="resumeCurrent" disabled="{{busy}}">
-    <view class="check-circle solid">
-      <view class="line-icon sm icon-check"></view>
+  <view wx:if="{{connected || hasLast}}" class="task-bar live-card {{diskBusy ? 'disk-notice' : 'tone-mint'}}" bindtap="locateCurrent">
+    <view class="live-mat" wx:if="{{!diskBusy}}">
+      <image wx:if="{{liveImage}}" data-path="{{liveImage}}" class="live-photo" src="{{liveImage}}" mode="aspectFit" catchtap="enlargeCurrent" binderror="coverError" />
+      <view wx:elif="{{coverRetry}}" class="cover-placeholder" catchtap="retryCover" hover-class="tap-pressed">
+        <view class="line-icon icon-refresh"></view>
+        <text>点按重试</text>
+      </view>
+      <view wx:elif="{{coverLoading}}" class="cover-placeholder">
+        <view class="line-icon icon-refresh"></view>
+        <text>加载预览</text>
+      </view>
+      <view wx:else class="line-icon icon-crop"></view>
     </view>
     <view class="task-content">
-      <view class="task-meta">当前活动会话 · {{currentLabel}}</view>
-      <view class="task-title">返回取景工作台</view>
+      <view class="task-meta">{{diskBusy ? '移动磁盘' : (liveBusy ? '画面更新中' : (connected ? '当前画面' : '上次显示'))}}</view>
+      <view class="task-title">{{liveTitle}}</view>
+      <view class="live-detail">{{liveActivity}}</view>
+      <view class="live-next" wx:if="{{connected && nextTitle && !diskBusy && !liveBusy}}">下一张 · {{nextTitle}}</view>
     </view>
-    <view class="task-pill">继续 ▸</view>
+    <view wx:if="{{!diskBusy}}" class="live-chevron"></view>
+  </view>
+
+  <button wx:if="{{connected && firmwareHint}}" class="task-bar tone-yellow" bindtap="openFirmware">
+    <view class="check-circle solid"><view class="line-icon sm icon-flash"></view></view>
+    <view class="task-content">
+      <view class="task-title">{{firmwareHint}}</view>
+      <view class="task-meta">相框固件更新</view>
+    </view>
+    <view class="task-pill">查看</view>
+  </button>
+
+  <view class="notice-banner home-wifi-message" wx:if="{{connected && wifi.connected && homeWifiMessage}}">{{homeWifiMessage}}</view>
+
+  <button class="task-bar tone-blue" wx:if="{{connected && currentKind === 'bluetooth' && !wifiLoading && wifi && wifi.configured === false}}" bindtap="openDeviceWifi" disabled="{{busy}}">
+    <view class="check-circle solid">
+      <view class="line-icon sm icon-wifi"></view>
+    </view>
+    <view class="task-content">
+      <view class="task-meta">设备 Wi-Fi · {{wifiBrief || (wifiLoading ? '读取中…' : '点击查看')}}</view>
+      <view class="task-title">配置相框联网</view>
+    </view>
+    <view class="task-pill">设置 ▸</view>
   </button>
 
   <view class="bento-grid">
-    <view class="bento-tile tone-mint {{step === 'wifi' ? 'active-tile' : ''}}" hover-class="tap-pressed" hover-stay-time="110" data-step="wifi" bindtap="choose">
+    <view class="bento-tile tone-blue {{step === 'connect' || step === 'bluetooth' || step === 'wifi' ? 'active-tile' : ''}}" hover-class="tap-pressed" hover-stay-time="110" bindtap="openConnect">
       <view class="bento-top">
-        <view class="line-icon icon-wifi"></view>
-        <view class="bento-tag">局域网</view>
+        <view class="line-icon icon-link"></view>
+        <view class="bento-tag">自动</view>
       </view>
       <view class="bento-body">
-        <view class="bento-time">输入相框地址</view>
-        <view class="bento-name">Wi-Fi 连接</view>
+        <view class="bento-time">蓝牙 · Wi-Fi</view>
+        <view class="bento-name">{{busy ? '正在连接…' : (connected ? '切换相框' : (hasHistory ? '连接设备' : '配对相框'))}}</view>
       </view>
     </view>
 
-    <view class="bento-tile tone-yellow {{step === 'bluetooth' ? 'active-tile' : ''}}" hover-class="tap-pressed" hover-stay-time="110" data-step="bluetooth" bindtap="choose">
+    <navigator class="bento-tile tone-mint" hover-class="tap-pressed" hover-stay-time="110" url="/pages/widgets/index" open-type="switchTab">
       <view class="bento-top">
-        <view class="line-icon icon-bluetooth"></view>
-        <view class="bento-tag">免配网</view>
+        <view class="line-icon icon-widgets"></view>
+        <view class="bento-tag">画报</view>
       </view>
       <view class="bento-body">
-        <view class="bento-time">无需同一网络</view>
-        <view class="bento-name">蓝牙连接</view>
+        <view class="bento-time">天气、日历与更多</view>
+        <view class="bento-name">添加组件</view>
       </view>
-    </view>
+    </navigator>
 
-    <view class="bento-tile tone-blue" hover-class="tap-pressed" hover-stay-time="110" bindtap="enterOffline">
+    <view class="bento-tile tone-yellow" hover-class="tap-pressed" hover-stay-time="110" bindtap="{{connected ? 'resumeCurrent' : 'enterOffline'}}">
       <view class="bento-top">
         <view class="line-icon icon-crop"></view>
-        <view class="bento-tag">本地</view>
+        <view class="bento-tag">{{connected ? '照片' : '本地'}}</view>
       </view>
       <view class="bento-body">
-        <view class="bento-time">无需连接相框</view>
-        <view class="bento-name">离线取景</view>
+        <view class="bento-time">{{connected ? '裁剪与六色预览' : '无需连接相框'}}</view>
+        <view class="bento-name">{{connected ? '发送照片' : '离线取景'}}</view>
       </view>
     </view>
 
@@ -62,15 +93,59 @@
         <view class="bento-tag">图库</view>
       </view>
       <view class="bento-body">
-        <view class="bento-time">{{connected ? '查看或切换画面' : 'Flash 与 SD 卡'}}</view>
-        <view class="bento-name">板端图库</view>
+        <view class="bento-time">{{connected ? '查看或切换画面' : 'SD 卡画面'}}</view>
+        <view class="bento-name">相框图库</view>
       </view>
     </view>
   </view>
 
   <view class="sheet-mask" wx:if="{{step}}" catchtap="closeSheet" catchtouchmove="noop">
-    <view class="sheet-panel stack" style="{{keyboardBottom ? 'padding-bottom:' + keyboardBottom + 'px' : ''}}" catchtap="noop">
+    <view class="sheet-panel stack {{keyboardBottom ? 'keyboard-open' : ''}}" style="{{keyboardBottom ? 'padding-bottom:' + keyboardBottom + 'px' : ''}}" catchtap="noop">
       <view class="sheet-handle"></view>
+      <view class="lock-reason" wx:if="{{busy}}">正在连接或切换相框，请稍候</view>
+
+      <block wx:if="{{step === 'connect'}}">
+        <view class="row-between">
+          <view class="row">
+            <view class="heading">连接设备</view>
+            <view class="badge">蓝牙 · Wi-Fi</view>
+          </view>
+          <button class="icon-circle-btn" bindtap="closeSheet" disabled="{{busy}}">
+            <view class="line-icon sm icon-close"></view>
+          </button>
+        </view>
+        <view class="muted">长按相框重刷键 2 秒，白灯慢闪时选择「配对新相框」。请按手机提示完成蓝牙配对。</view>
+        <button class="task-bar tone-mint" wx:if="{{hasHistory && !connected}}" bindtap="quickConnect" disabled="{{busy}}">
+          <view class="check-circle solid">
+            <view class="line-icon sm icon-link"></view>
+          </view>
+          <view class="task-content">
+            <view class="task-meta">优先蓝牙重连或局域网恢复</view>
+            <view class="task-title">{{busy ? '正在连接…' : '自动连接上次相框'}}</view>
+          </view>
+          <view class="task-pill">自动</view>
+        </button>
+        <button class="task-bar tone-blue" data-step="bluetooth" bindtap="choose" disabled="{{busy}}">
+          <view class="check-circle solid">
+            <view class="line-icon sm icon-bluetooth"></view>
+          </view>
+          <view class="task-content">
+            <view class="task-meta">查找附近的相框</view>
+            <view class="task-title">配对新相框</view>
+          </view>
+          <view class="task-pill">蓝牙</view>
+        </button>
+        <button class="task-bar tone-yellow" data-step="wifi" bindtap="choose" disabled="{{busy}}">
+          <view class="check-circle solid">
+            <view class="line-icon sm icon-wifi"></view>
+          </view>
+          <view class="task-content">
+            <view class="task-meta">手机与相框在同一局域网</view>
+            <view class="task-title">手动输入地址</view>
+          </view>
+          <view class="task-pill">Wi-Fi</view>
+        </button>
+      </block>
 
       <block wx:if="{{step === 'wifi'}}">
         <view class="row-between">
@@ -83,6 +158,8 @@
           </button>
         </view>
         <view class="muted">填写相框 IP 或主机名，手机与相框需在同一个局域网。</view>
+        <view class="notice-banner" wx:if="{{currentKind === 'bluetooth'}}">当前已通过蓝牙连接。可以先到“设置 → 相框联网”改好 Wi-Fi，再回来填新 IP。</view>
+        <view class="muted" wx:elif="{{!connected}}">没有相框 IP？先用蓝牙连接相框，在“设置”里配网后再回来。</view>
         <input
           class="field"
           placeholder-class="field-placeholder"
@@ -103,6 +180,7 @@
           <view class="line-icon sm icon-check"></view>
           <text>{{busy ? '正在探测相框…' : '连接相框'}}</text>
         </button>
+        <view class="lock-reason" wx:if="{{!busy && !targetLabel}}">请输入有效的相框 IP 或主机名</view>
       </block>
 
       <block wx:if="{{step === 'bluetooth'}}">
@@ -117,6 +195,7 @@
           </button>
         </view>
         <view class="muted">{{message}}</view>
+        <button class="pill-action" data-step="wifi" bindtap="choose" disabled="{{busy}}">手动输入局域网地址</button>
 
         <scroll-view class="sheet-list" scroll-y wx:if="{{devices.length > 0}}">
           <view class="task-list">
@@ -132,7 +211,7 @@
                 <view class="line-icon sm icon-bluetooth"></view>
               </view>
               <view class="task-content">
-                <view class="task-meta">点击建立蓝牙会话</view>
+                <view class="task-meta">点击连接这台相框</view>
                 <view class="task-title">{{item.name}}</view>
               </view>
               <view class="task-pill">选择</view>
@@ -141,6 +220,61 @@
         </scroll-view>
 
         <view class="error-banner" wx:if="{{error}}">{{error}}</view>
+      </block>
+
+      <block wx:if="{{step === 'deviceWifi'}}">
+        <view class="row-between">
+          <view class="row">
+            <view class="heading">相框 Wi-Fi</view>
+            <view class="badge">通过蓝牙配置</view>
+          </view>
+          <button class="icon-circle-btn" bindtap="closeSheet" disabled="{{wifiBusy}}">
+            <view class="line-icon sm icon-close"></view>
+          </button>
+        </view>
+        <view class="muted">请选择 2.4 GHz 网络。保存后相框会自动尝试连接。</view>
+        <view class="lock-reason" wx:if="{{wifiBusy}}">正在保存 Wi-Fi 设置，请稍候</view>
+
+        <view class="wifi-status" wx:if="{{wifi}}">
+          <view class="wifi-status-title">{{wifiSummary}}</view>
+          <view class="muted" wx:if="{{!wifi.connected}}">{{wifi.configured && wifi.ssid ? '保存的网络：' + wifi.ssid : '尚未保存 Wi-Fi'}}</view>
+        </view>
+
+        <input
+          class="field"
+          placeholder-class="field-placeholder"
+          value="{{wifiSsid}}"
+          placeholder="Wi-Fi 名称（SSID）"
+          focus="{{step === 'deviceWifi' && !wifi}}"
+          adjust-position="{{false}}"
+          cursor-spacing="0"
+          bindinput="editWifiSsid"
+          bindkeyboardheightchange="onKeyboardHeight"
+          disabled="{{wifiBusy}}"
+        />
+        <view class="password-row">
+          <input
+            class="field"
+            password="{{!showPassword}}"
+            placeholder-class="field-placeholder"
+            value="{{wifiPassword}}"
+            placeholder="密码（开放网络留空）"
+            adjust-position="{{false}}"
+            cursor-spacing="0"
+            bindinput="editWifiPassword"
+            bindkeyboardheightchange="onKeyboardHeight"
+            disabled="{{wifiBusy}}"
+          />
+          <button class="chip" bindtap="togglePassword">{{showPassword ? '隐藏' : '显示'}}</button>
+        </view>
+        <view class="muted">手机与相框在同一局域网时，传图自动使用 Wi-Fi。</view>
+        <view class="error-banner" wx:if="{{wifiError}}">{{wifiError}}</view>
+        <view class="notice-banner" wx:if="{{wifiMessage}}">{{wifiMessage}}</view>
+        <button class="sheet-primary tone-blue" bindtap="saveDeviceWifi" disabled="{{wifiBusy || !wifiSsid}}">
+          <view class="line-icon sm icon-check"></view>
+          <text>{{wifiBusy ? '正在保存…' : '保存并连接'}}</text>
+        </button>
+        <view class="lock-reason" wx:if="{{!wifiBusy && !wifiSsid}}">请先填写 Wi-Fi 名称</view>
       </block>
     </view>
   </view>

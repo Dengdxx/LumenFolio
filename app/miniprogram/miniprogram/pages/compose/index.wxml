@@ -1,11 +1,7 @@
 <view class="page stack">
-  <view class="top-bar">
-    <brand-mark size="bar" />
-    <view class="top-actions">
-      <button class="pill-action blue" bindtap="openGallery" wx:if="{{connected}}">图库</button>
-      <button class="pill-action" bindtap="changeConnection">更换连接</button>
-    </view>
-  </view>
+  <status-info />
+  <view class="notice-banner disk-notice" wx:if="{{diskBusy}}">{{liveActivity}}</view>
+  <view class="notice-banner" wx:elif="{{liveBusy}}">{{liveActivity}}</view>
 
   <view class="hero-header">
     <view class="grow">
@@ -15,7 +11,7 @@
   </view>
 
   <view class="bento-grid">
-    <view class="bento-tile compact tone-mint" hover-class="tap-pressed" hover-stay-time="110" bindtap="choosePicture">
+    <view class="bento-tile compact tone-mint {{busy ? 'is-disabled' : ''}}" hover-class="tap-pressed" hover-stay-time="110" bindtap="choosePicture">
       <view class="bento-top">
         <view class="line-icon icon-folder"></view>
         <view class="bento-tag">选图</view>
@@ -26,7 +22,7 @@
       </view>
     </view>
 
-    <view class="bento-tile compact {{previewMode ? 'tone-blue' : 'tone-yellow'}}" hover-class="tap-pressed" hover-stay-time="110" bindtap="toggleMode">
+    <view class="bento-tile compact {{previewMode ? 'tone-blue' : 'tone-yellow'}} {{busy ? 'is-disabled' : ''}}" hover-class="tap-pressed" hover-stay-time="110" bindtap="toggleMode">
       <view class="bento-top">
         <view class="line-icon icon-palette"></view>
         <view class="bento-tag">视图</view>
@@ -37,18 +33,20 @@
       </view>
     </view>
   </view>
+  <view class="lock-reason" wx:if="{{busy}}">正在上传，完成前不能更换照片、切换模式或调整画面</view>
 
   <view class="panel-card canvas-card stack">
     <view class="row-between">
       <view class="heading">3 : 4 相框画幅</view>
       <view class="row" wx:if="{{picture}}">
-        <button class="chip {{previewMode ? '' : 'selected'}}" data-mode="crop" bindtap="setMode">取景</button>
-        <button class="chip {{previewMode ? 'selected' : ''}}" data-mode="preview" bindtap="setMode">六色预览</button>
+        <button class="chip {{previewMode ? '' : 'selected'}}" data-mode="crop" bindtap="setMode" disabled="{{busy}}">取景</button>
+        <button class="chip {{previewMode ? 'selected' : ''}}" data-mode="preview" bindtap="setMode" disabled="{{busy}}">六色预览</button>
       </view>
       <view class="badge" wx:else>等待选图</view>
     </view>
 
     <block wx:if="{{picture}}">
+      <view class="muted" wx:if="{{!previewMode}}">单指移动照片，双指缩放或旋转。</view>
       <view class="viewport-wrap">
         <view class="viewport">
           <canvas type="2d" id="viewport" class="viewport-canvas" disable-scroll="{{!previewMode}}" bindtouchstart="touchStart" bindtouchmove="touchMove" bindtouchend="touchEnd" bindtouchcancel="touchEnd"></canvas>
@@ -56,25 +54,26 @@
         </view>
       </view>
 
-      <view class="muted" wx:if="{{!previewMode}}">单指拖动平移，双指缩放或任意角度旋转。</view>
       <view class="tool-grid" wx:if="{{!previewMode}}">
         <button class="tool-btn tone-blue" data-turn="-90" bindtap="rotate" disabled="{{busy}}">−90°</button>
         <button class="tool-btn tone-yellow" data-turn="90" bindtap="rotate" disabled="{{busy}}">+90°</button>
         <button class="tool-btn tone-coral" bindtap="reset" disabled="{{busy}}">复位</button>
+        <button class="tool-btn tone-mint fill-btn" bindtap="fillToFrame" disabled="{{busy}}">铺满画框</button>
       </view>
 
       <picker mode="selector" range="{{algorithms}}" value="{{algorithm}}" bindchange="selectAlgorithm" disabled="{{busy}}">
-        <view class="task-bar tone-yellow">
+        <view class="task-bar tone-yellow {{busy ? 'is-disabled' : ''}}">
           <view class="check-circle solid">
             <view class="line-icon sm icon-palette"></view>
           </view>
           <view class="task-content">
-            <view class="task-meta">六色抖动算法 · 点击切换</view>
+            <view class="task-meta">六色抖动算法 · {{algorithm === 1 ? '推荐' : '点击切换'}}</view>
             <view class="task-title">{{algorithms[algorithm]}}</view>
           </view>
           <view class="task-pill">切换 ▾</view>
         </view>
       </picker>
+      <view class="lock-reason" wx:if="{{busy}}">正在上传，完成前不能旋转、复位或切换抖动算法</view>
 
       <view class="ink-strip">
         <view class="ink" wx:for="{{inks}}" wx:key="name">
@@ -98,55 +97,38 @@
       <view class="heading">上传与存储</view>
       <view class="badge {{connected ? 'online' : ''}}">{{connected ? '已连接' : '离线模式'}}</view>
     </view>
-    <view class="muted">{{connected ? '已连接相框，选择目标存储后可一键编码并送屏。' : '当前为离线模式，可完整体验取景与 14 种抖动预览；连接相框后即可上传。'}}</view>
+    <view class="muted">{{connected ? '照片将保存到相框的 SD 卡并显示。' : '当前为离线模式，可完整体验取景与 14 种抖动预览；连接相框后即可上传。'}}</view>
 
     <block wx:if="{{connected}}">
-      <view class="bento-grid">
-        <view
-          class="bento-tile compact {{target === 'artifacts' ? 'tone-apricot active-tile' : 'tone-paper'}}"
-          hover-class="tap-pressed"
-          hover-stay-time="110"
-          data-target="artifacts"
-          bindtap="chooseTarget"
-        >
-          <view class="bento-top">
-            <view class="line-icon icon-flash"></view>
-            <view class="bento-tag">{{target === 'artifacts' ? '已选' : '槽位'}}</view>
-          </view>
-          <view class="bento-body">
-            <view class="bento-time">板载 1 MB 上传槽</view>
-            <view class="bento-name">Flash</view>
-          </view>
-        </view>
-
-        <view
-          class="bento-tile compact {{target === 'sd' ? 'tone-blue active-tile' : 'tone-paper'}} {{!sdMounted ? 'disabled-tile' : ''}}"
-          hover-class="tap-pressed"
-          hover-stay-time="110"
-          data-target="sd"
-          bindtap="chooseTarget"
-        >
-          <view class="bento-top">
-            <view class="line-icon icon-sd"></view>
-            <view class="bento-tag">{{!sdMounted ? '未挂载' : (target === 'sd' ? '已选' : '可选')}}</view>
-          </view>
-          <view class="bento-body">
-            <view class="bento-time">根目录 .bin 文件</view>
-            <view class="bento-name">SD 卡</view>
-          </view>
-        </view>
+      <view class="muted" wx:if="{{!sdMounted && !diskBusy}}">请确认相框已装入 SD 卡，再重新连接。</view>
+      <view class="stack">
+        <view class="muted">照片名称（可选）</view>
+        <input
+          class="field"
+          placeholder-class="field-placeholder"
+          value="{{photoName}}"
+          placeholder="留空自动命名 Film N（最多 95 字节，约 31 个汉字）"
+          maxlength="-1"
+          bindinput="editPhotoName"
+          disabled="{{busy || diskBusy || liveBusy}}"
+        />
+        <view class="error-banner" wx:if="{{photoNameError}}">{{photoNameError}}</view>
       </view>
-
-      <button class="task-bar tone-mint" bindtap="upload" disabled="{{busy || !picture}}">
+      <button class="task-bar tone-mint" bindtap="upload" disabled="{{busy || diskBusy || liveBusy || !picture || !sdMounted || photoNameError}}">
         <view class="check-circle solid">
           <view class="line-icon sm icon-upload"></view>
         </view>
         <view class="task-content">
-          <view class="task-meta">目标：{{target === 'sd' ? 'SD 存储卡' : 'Flash 上传槽'}} · EPD1 编码</view>
-          <view class="task-title">{{busy ? '正在处理…' : '上传到相框'}}</view>
+          <view class="task-meta">SD 存储卡 · 自动选择传输方式</view>
+          <view class="task-title">{{busy ? '正在处理…' : (error && picture ? '重新发送' : '上传到相框')}}</view>
         </view>
-        <view class="task-pill">送屏</view>
+        <view class="task-pill">发送</view>
       </button>
+      <view class="lock-reason" wx:if="{{connected && (busy || diskBusy || liveBusy || !picture || !sdMounted || photoNameError)}}">
+        {{busy ? '正在处理，请稍候' : diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : liveBusy ? '相框正在刷新画面或更新天气，请稍候' : !sdMounted ? '未检测到 SD 卡，请插卡后重新连接' : !picture ? '请先选择一张照片' : photoNameError}}
+      </view>
+
+      <button class="danger-btn" wx:if="{{canCancel}}" bindtap="cancelUpload">取消上传</button>
 
       <view class="progress-shell" wx:if="{{percent >= 0}}">
         <view class="progress-track">
@@ -156,17 +138,7 @@
     </block>
 
     <view class="notice-banner" wx:if="{{progress}}">{{progress}}</view>
+    <button wx:if="{{checkGallery && !busy && connected}}" class="quiet" bindtap="openGallery">查看相框图库</button>
     <view class="error-banner" wx:if="{{error}}">{{error}}</view>
-
-    <button class="task-bar tone-coral" wx:if="{{connected}}" bindtap="openFirmware" disabled="{{busy}}">
-      <view class="check-circle solid">
-        <view class="line-icon sm icon-sparkles"></view>
-      </view>
-      <view class="task-content">
-        <view class="task-meta">无线 OTA 与版本校验</view>
-        <view class="task-title">固件升级</view>
-      </view>
-      <view class="task-pill">进入 ▸</view>
-    </button>
   </view>
 </view>
